@@ -16,14 +16,23 @@ export function countActiveSubagentTasks(
   ).length;
 }
 
+export function clampMaxConcurrentSubagents(value: number): number {
+  return Math.max(1, Math.min(MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT, Math.floor(value)));
+}
+
 export function evaluateSubagentSpawnGate(input: {
   readonly activeSubagentCount: number;
   readonly parentDepth: number;
+  readonly maxActiveSubagentTasks?: number;
 }): SubagentSpawnGateDecision {
-  if (input.activeSubagentCount >= MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT) {
+  const limit =
+    input.maxActiveSubagentTasks !== undefined
+      ? clampMaxConcurrentSubagents(input.maxActiveSubagentTasks)
+      : MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT;
+  if (input.activeSubagentCount >= limit) {
     return {
       allowed: false,
-      reason: `Parent thread already has ${input.activeSubagentCount} active subagent tasks (limit ${MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT}). Wait for a subagent to finish before delegating more.`,
+      reason: `Parent thread already has ${input.activeSubagentCount} active subagent tasks (limit ${limit}). Wait for a subagent to finish before delegating more.`,
     };
   }
   if (input.parentDepth >= MAX_SUBAGENT_DEPTH) {

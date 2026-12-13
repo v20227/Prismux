@@ -12635,9 +12635,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentDepth += 1;
         cursor = parentId;
       }
+      const syncedSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => null),
+      );
       return evaluateSubagentSpawnGate({
         activeSubagentCount: countActiveSubagentTasks(parentRecords.subagents),
         parentDepth,
+        ...(syncedSettings?.chiefMaxConcurrentSubagents !== undefined
+          ? { maxActiveSubagentTasks: syncedSettings.chiefMaxConcurrentSubagents }
+          : {}),
       });
     },
   );

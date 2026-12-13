@@ -33,6 +33,7 @@ import * as AttachmentUpload from "../assets/AttachmentUpload.ts";
 import { attachmentFileExtension, createPendingAttachmentId } from "../attachmentStore.ts";
 import { authenticateRawRouteWithScope } from "../http.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { clampMaxConcurrentSubagents } from "../orchestration-v2/SubagentSpawnGate.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
@@ -501,6 +502,7 @@ const ensureChiefWorkspace = Effect.fn("ChiefHttp.ensureChiefWorkspace")(functio
   readonly forceNewThread?: boolean | undefined;
   readonly preserveProjectDefaults?: boolean | undefined;
   readonly initialNote?: string | undefined;
+  readonly maxConcurrentSubagents?: number | undefined;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
@@ -518,6 +520,14 @@ const ensureChiefWorkspace = Effect.fn("ChiefHttp.ensureChiefWorkspace")(functio
 
   const providers = yield* providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => []));
   const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+  if (input.maxConcurrentSubagents !== undefined && Number.isFinite(input.maxConcurrentSubagents)) {
+    const clamped = clampMaxConcurrentSubagents(input.maxConcurrentSubagents);
+    if (settings?.chiefMaxConcurrentSubagents !== clamped) {
+      yield* serverSettings
+        .updateSettings({ chiefMaxConcurrentSubagents: clamped })
+        .pipe(Effect.orElseSucceed(() => null));
+    }
+  }
   const workspaceTitle = formatChiefWorkspaceTitle(input.secretaryName);
 
   const existingProjectOpt = yield* projectService
@@ -684,6 +694,7 @@ const ensureRoute = HttpRouter.add(
       reasoningEffort: readOptionalString(body, "reasoningEffort"),
       workspaceRoot: readOptionalString(body, "workspaceRoot"),
       preferredThreadId: readOptionalString(body, "preferredThreadId"),
+      maxConcurrentSubagents: readOptionalNumber(body, "maxConcurrentSubagents"),
     });
     return HttpServerResponse.jsonUnsafe(
       {
@@ -744,6 +755,7 @@ const configureRoute = HttpRouter.add(
       reasoningEffort,
       workspaceRoot: readOptionalString(body, "workspaceRoot"),
       preferredThreadId: readOptionalString(body, "preferredThreadId"),
+      maxConcurrentSubagents: readOptionalNumber(body, "maxConcurrentSubagents"),
     });
 
     const nextTitle = formatChiefWorkspaceTitle(secretaryName);
@@ -855,6 +867,7 @@ const dispatchTurnRoute = HttpRouter.add(
       reasoningEffort: readOptionalString(body, "reasoningEffort"),
       workspaceRoot: readOptionalString(body, "workspaceRoot"),
       preferredThreadId: readOptionalString(body, "preferredThreadId"),
+      maxConcurrentSubagents: readOptionalNumber(body, "maxConcurrentSubagents"),
       preserveProjectDefaults: source === "qq_group_owner",
     });
 
@@ -1110,6 +1123,7 @@ const rotateRoute = HttpRouter.add(
       reasoningEffort: readOptionalString(body, "reasoningEffort"),
       workspaceRoot: readOptionalString(body, "workspaceRoot"),
       preferredThreadId: readOptionalString(body, "preferredThreadId"),
+      maxConcurrentSubagents: readOptionalNumber(body, "maxConcurrentSubagents"),
     });
 
     yield* threadManagement

@@ -600,6 +600,8 @@ export class ChiefThreadManager {
           reasoningEffort: nextSlot.reasoningEffort,
           workspaceRoot: this.workspacePath,
           preferredThreadId: nextSlot.serverThreadId,
+          maxConcurrentSubagents: normalizeDelegationPolicy(nextSlot.delegationPolicy)
+            .maxConcurrentSubagents,
         })
         .catch(() => undefined);
     }
@@ -642,6 +644,7 @@ export class ChiefThreadManager {
     };
     this.persistSlotToDisk(nextSlot, this.dialMode);
     this.slot = nextSlot;
+    void this.syncChiefThreadBestEffort(nextSlot).catch(() => undefined);
     return { delegation: nextDelegation, channels: nextChannels };
   }
 
@@ -861,6 +864,8 @@ export class ChiefThreadManager {
           reasoningEffort: slot.reasoningEffort,
           workspaceRoot: slot.workspacePath,
           preferredThreadId: slot.serverThreadId,
+          maxConcurrentSubagents: normalizeDelegationPolicy(slot.delegationPolicy)
+            .maxConcurrentSubagents,
         });
         if (res.ok && res.projectId && res.threadId) {
           this.updateServerBinding({

@@ -20,6 +20,7 @@ import {
   ChiefThreadManager,
 } from "../chief/ChiefThreadManager.js";
 import { isTransientPipeError } from "../cli.js";
+import type { CoreChiefBridgeClient } from "../chief/CoreChiefBridgeClient.js";
 import { HandoffEngine } from "../handoff/HandoffEngine.js";
 import { PersistentPtyPool } from "../pty/PersistentPtyPool.js";
 import { DaemonBusinessService } from "../server/DaemonBusinessRoutes.js";
@@ -41,6 +42,30 @@ after(() => {
 });
 
 describe("Chief custom identity, independent AGENTS.md, HTTP memory routes & headless runner", () => {
+  it("syncs delegation maxConcurrentSubagents to the core bridge on policy update", async () => {
+    const dataDir = createTempDir("prismux-chief-policy-sync-");
+    const manager = new ChiefThreadManager({ dataDir, defaultProvider: "claude-code" });
+    await manager.init();
+
+    const configureRequests: Array<Record<string, unknown>> = [];
+    manager.setCoreBridge({
+      isConfigured: () => true,
+      configure: async (request: Record<string, unknown>) => {
+        configureRequests.push(request);
+        return { ok: true, projectId: "proj-1", threadId: "th-1" };
+      },
+    } as unknown as CoreChiefBridgeClient);
+
+    manager.updateUnifiedPolicy({ delegation: { maxConcurrentSubagents: 2 } });
+    for (let i = 0; i < 50 && configureRequests.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(
+      configureRequests.some((request) => request["maxConcurrentSubagents"] === 2),
+      `expected a configure sync carrying maxConcurrentSubagents=2, got ${JSON.stringify(configureRequests)}`,
+    );
+  });
+
   it("auto-generates chief/AGENTS.md, preserves user prose across renames & engine switches, and builds ChiefSystemContext", async () => {
     const dataDir = createTempDir("prismux-chief-identity-");
     const manager = new ChiefThreadManager({ dataDir, defaultProvider: "claude-code" });

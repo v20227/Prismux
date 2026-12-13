@@ -18,6 +18,7 @@ export interface CoreChiefEnsureRequest {
   readonly reasoningEffort?: string | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly preferredThreadId?: string | undefined;
+  readonly maxConcurrentSubagents?: number | undefined;
 }
 
 export interface CoreChiefEnsureResponse {

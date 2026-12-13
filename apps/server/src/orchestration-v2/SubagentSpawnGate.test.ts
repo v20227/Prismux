@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  clampMaxConcurrentSubagents,
   countActiveSubagentTasks,
   evaluateSubagentSpawnGate,
   MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT,
@@ -30,6 +31,32 @@ describe("evaluateSubagentSpawnGate", () => {
       expect(decision.reason).toContain("active subagent tasks");
       expect(decision.reason).toContain(String(MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT));
     }
+  });
+
+  it("honors a configured lower active cap instead of the hard ceiling", () => {
+    expect(
+      evaluateSubagentSpawnGate({
+        activeSubagentCount: 3,
+        parentDepth: 0,
+        maxActiveSubagentTasks: 4,
+      }),
+    ).toEqual({ allowed: true });
+
+    const decision = evaluateSubagentSpawnGate({
+      activeSubagentCount: 4,
+      parentDepth: 0,
+      maxActiveSubagentTasks: 4,
+    });
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) {
+      expect(decision.reason).toContain("(limit 4)");
+    }
+  });
+
+  it("clamps configured caps into 1..10", () => {
+    expect(clampMaxConcurrentSubagents(0)).toBe(1);
+    expect(clampMaxConcurrentSubagents(99)).toBe(10);
+    expect(clampMaxConcurrentSubagents(4.9)).toBe(4);
   });
 
   it("refuses spawning beyond the recursion depth limit", () => {
