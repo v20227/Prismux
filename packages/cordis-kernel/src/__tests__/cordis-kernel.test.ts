@@ -1727,6 +1727,102 @@ test(
   },
 );
 
+test(
+  "CordisPluginHost sandbox egress localhost-only: non-loopback outbound denied while loopback and RPC still work",
+  { skip: process.platform !== "darwin" ? "sandbox-exec egress policy is macOS-only" : false },
+  async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "prismux-worker-egress-"));
+    const manifest: PluginManifest = {
+      id: "worker-egress",
+      version: "1.0.0",
+      realms: ["daemon"],
+      permissions: [],
+      modelVisible: false,
+    };
+    const pluginEntryPath = join(workDir, "index.mjs");
+    writeFileSync(
+      pluginEntryPath,
+      [
+        `import { connect } from "node:net";`,
+        `export const manifest = ${JSON.stringify(manifest)};`,
+        `const probeConnect = (host, port) => new Promise((resolve) => {`,
+        `  const sock = connect({ host, port });`,
+        `  const timer = setTimeout(() => { sock.destroy(); resolve("timeout"); }, 900);`,
+        `  sock.on("connect", () => { clearTimeout(timer); sock.destroy(); resolve("connected"); });`,
+        `  sock.on("error", (e) => { clearTimeout(timer); resolve(String(e.code ?? e.message)); });`,
+        `});`,
+        `export function apply(ctx) {`,
+        `  ctx.registerRoute("GET", "/plugins/worker-egress/probe", async () => {`,
+        `    await ctx.credentials.set("k", "v");`,
+        `    return {`,
+        `      pid: process.pid,`,
+        `      loopbackClosed: await probeConnect("127.0.0.1", 59998),`,
+        `      nonLoopback: await probeConnect("192.0.2.1", 81),`,
+        `      credentialRoundTrip: (await ctx.credentials.get("k")) === "v",`,
+        `      scopedToken: ctx.host.getScopedDaemonToken(),`,
+        `    };`,
+        `  });`,
+        `}`,
+        ``,
+      ].join("\n"),
+      "utf8",
+    );
+
+    const credentialValues = new Map<string, string>();
+    const credentials: PluginCredentialsHandle = {
+      async get(key) {
+        return credentialValues.get(key) ?? null;
+      },
+      async set(key, value) {
+        credentialValues.set(key, value);
+      },
+      async delete(key) {
+        credentialValues.delete(key);
+      },
+    };
+    const host = new CordisPluginHost("daemon", {
+      pluginDataRoot: join(workDir, "plugin-data"),
+      adapters: {
+        workerIsolation: true,
+        pluginSandboxEgressForPlugin: () => "localhost-only",
+        hostBridgeForPlugin: (pluginId) => ({
+          getScopedDaemonToken: () => `scoped-${pluginId}`,
+        }),
+      },
+    });
+    const record: InstalledPluginRecord = {
+      manifest,
+      packageName: "prismux-plugin-worker-egress",
+      distribution: "managed",
+      enabled: true,
+      installPath: workDir,
+      installedAt: Date.now(),
+    };
+
+    try {
+      await host.mountPluginFromEntry(record, pathToFileURL(pluginEntryPath).href, credentials);
+      const matched = host.matchRoute("GET", "/plugins/worker-egress/probe");
+      const handler = matched?.handler as (body: unknown, meta?: unknown) => Promise<unknown>;
+      const response = (await handler({}, {})) as {
+        pid: number;
+        loopbackClosed: string;
+        nonLoopback: string;
+        credentialRoundTrip: boolean;
+        scopedToken: string;
+      };
+      assert.notEqual(response.pid, process.pid);
+      // Reached the kernel (connection refused) rather than being sandbox-denied.
+      assert.equal(response.loopbackClosed, "ECONNREFUSED");
+      assert.equal(response.nonLoopback, "EPERM");
+      assert.equal(response.credentialRoundTrip, true);
+      assert.equal(response.scopedToken, "scoped-worker-egress");
+    } finally {
+      await host.unmountPlugin("worker-egress");
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("CordisPluginHost hostSnapshotUpdate: startup-hydrated worker plugin sees daemonUrl pushed after host ready", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "prismux-worker-snapshot-"));
   const manifest: PluginManifest = {

@@ -145,6 +145,8 @@ export interface CordisPluginHostAdapters {
   pluginSandboxExec?: boolean;
   /** Extra host paths denied to sandboxed plugin workers (daemon data, master key, ...). */
   pluginSandboxDenyReadPaths?: string[];
+  /** Per-plugin egress policy for the sandbox-exec profile (default "allow"). */
+  pluginSandboxEgressForPlugin?: (pluginId: string) => "allow" | "localhost-only";
 }
 
 export interface CordisPluginHostOptions {
@@ -469,6 +471,7 @@ function buildPluginSandboxProfile(options: {
   dataDir?: string;
   pluginDataRoot?: string;
   denyReadPaths?: string[];
+  egress?: "allow" | "localhost-only";
 }): string {
   // SBPL matches canonical paths (e.g. /private/var/... on macOS), so resolve
   // symlinks the same way WorktreeSandbox does before emitting subpaths.
@@ -508,6 +511,10 @@ function buildPluginSandboxProfile(options: {
     lines.push(
       `(allow file-write* (subpath "${escapeSbplString(canonicalize(options.dataDir))}"))`,
     );
+  }
+  if (options.egress === "localhost-only") {
+    lines.push("(deny network-outbound)");
+    lines.push(`(allow network-outbound (remote ip "localhost:*"))`);
   }
   return lines.join("\n");
 }
@@ -908,6 +915,7 @@ export class CordisPluginHost {
           dataDir: ctx.dataDir,
           pluginDataRoot: this.pluginDataRoot,
           denyReadPaths: this.adapters.pluginSandboxDenyReadPaths,
+          egress: this.adapters.pluginSandboxEgressForPlugin?.(ctx.manifest.id) ?? "allow",
         });
         const cwdCandidate = ctx.dataDir ?? installPath;
         const child: ChildProcess = spawn(

@@ -493,6 +493,10 @@ export class PrismuxDaemon {
           join(options.dataDir, "data"),
           join(options.dataDir, PLUGIN_MASTER_KEY_FILENAME),
         ],
+        pluginSandboxEgressForPlugin: (pluginId) => {
+          const permissions = this.pluginHost.getRecord(pluginId)?.manifest.permissions ?? [];
+          return permissions.includes("network:outbound") ? "allow" : "localhost-only";
+        },
         hostBridgeForPlugin: (pluginId) => {
           const previousToken = this.pluginScopedTokens.get(pluginId);
           if (previousToken !== undefined) {
