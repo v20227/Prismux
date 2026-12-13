@@ -14,7 +14,7 @@ import {
   type HandoffNotePersistPayload,
   type HandoffTranscriptMessage,
 } from "../handoff/HandoffEngine.js";
-import { LifecycleHookBus } from "../hooks/LifecycleHookBus.js";
+import { LifecycleHookBus, registerCredentialAccessGuard } from "../hooks/LifecycleHookBus.js";
 
 const originalElectronEnv = process.env.ELECTRON_RUN_AS_NODE;
 
@@ -594,6 +594,51 @@ test("translates PreToolUse risks into Chinese 3-column ApprovalGuide and enforc
   assert.equal(autoVetoRes.decision, "block");
   assert.equal(autoVetoRes.exitCode, 2);
   assert.match(autoVetoRes.feedback ?? "", /一票否决权/);
+});
+
+test("credential access guard blocks credential-file tool inputs even in auto mode", async () => {
+  const bus = new LifecycleHookBus({ defaultPermissionMode: "auto" });
+  registerCredentialAccessGuard(bus);
+  assert.equal(bus.getRegisteredHooks().length, 1);
+
+  const deniedRead = await bus.emit(
+    createHookContext({ toolName: "read_file", toolInput: { filePath: "/repo/.env" } }),
+  );
+  assert.equal(deniedRead.decision, "block");
+  assert.equal(deniedRead.exitCode, 2);
+
+  const deniedShell = await bus.emit(
+    createHookContext({
+      toolName: "bash",
+      toolInput: { command: "cat ~/.prismux/credentials-master.key" },
+    }),
+  );
+  assert.equal(deniedShell.decision, "block");
+
+  const deniedKey = await bus.emit(
+    createHookContext({ toolName: "read_file", toolInput: { filePath: "/home/u/.ssh/id_rsa" } }),
+  );
+  assert.equal(deniedKey.decision, "block");
+
+  // `.env.example` is a template, not a secret; code content merely mentioning an
+  // env var name is not credential access. Both must stay allowed.
+  const allowedExample = await bus.emit(
+    createHookContext({ toolName: "read_file", toolInput: { filePath: "/repo/.env.example" } }),
+  );
+  assert.equal(allowedExample.decision, "allow");
+
+  const allowedContent = await bus.emit(
+    createHookContext({
+      toolName: "write_file",
+      toolInput: { filePath: "/repo/app.ts", content: "const k = process.env.SECRET" },
+    }),
+  );
+  assert.equal(allowedContent.decision, "allow");
+
+  const allowedNormal = await bus.emit(
+    createHookContext({ toolName: "read_file", toolInput: { filePath: "/repo/README.md" } }),
+  );
+  assert.equal(allowedNormal.decision, "allow");
 });
 
 test("HandoffEngine distills multi-turn transcripts into structured summary, persists notes, and enforces Dial mode guards", async () => {

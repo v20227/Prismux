@@ -46,6 +46,7 @@ import {
 } from "../handoff/HandoffEngine.js";
 import {
   LifecycleHookBus,
+  registerCredentialAccessGuard,
   splitCommandLine,
   type HookDispatchResult,
 } from "../hooks/LifecycleHookBus.js";
@@ -2349,6 +2350,9 @@ export class OvernightFactory {
     this.memoryStore = opts.memoryStore;
     this.handoffEngine = opts.handoffEngine ?? new HandoffEngine();
     this.hookBus = opts.hookBus ?? new LifecycleHookBus({ defaultPermissionMode: "auto" });
+    if (opts.hookBus === undefined) {
+      registerCredentialAccessGuard(this.hookBus);
+    }
     this.sandbox = opts.sandbox ?? new WorktreeSandbox();
     this.policyGuard = opts.policyGuard ?? new AntigravityPolicyGuard();
     this.dispatchRouter = opts.dispatchRouter ?? new TaskDispatchRouter();

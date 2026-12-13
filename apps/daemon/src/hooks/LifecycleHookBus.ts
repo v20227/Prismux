@@ -1493,3 +1493,59 @@ export class LifecycleHookBus {
     };
   }
 }
+
+const CREDENTIAL_PATH_PATTERNS: readonly RegExp[] = [
+  /(?:^|[\/\\])\.env(?:$|[\/\\"'\s,;:])/i,
+  /credentials-master\.key/i,
+  /(?:^|[\/\\])\.npmrc(?:$|[\/\\"'\s,;:])/i,
+  /(?:^|[\/\\])id_(?:rsa|ed25519)(?:$|[\/\\"'\s,;:])/i,
+  /\.(?:pem|key)["'\s,;:]/i,
+];
+
+const TOOL_PATH_KEY_PATTERN = /path|file|command|args|target|dest|source/i;
+
+function collectToolPathStrings(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectToolPathStrings(item, out);
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (TOOL_PATH_KEY_PATTERN.test(key)) collectToolPathStrings(entry, out);
+    }
+  }
+}
+
+// Production PreToolUse guard: credential-file access is denied even in auto mode,
+// where the permission gate alone would let it through. Only path/command-shaped
+// tool input is inspected; code content merely mentioning secrets stays allowed.
+export function registerCredentialAccessGuard(hookBus: LifecycleHookBus): () => void {
+  return hookBus.register(
+    {
+      id: "prismux.credential-access-guard",
+      event: "PreToolUse",
+      onFailure: "block",
+      securityCritical: true,
+      timeoutMs: DEFAULT_HOOK_TIMEOUT_MS,
+    },
+    (context) => {
+      const candidates: string[] = [];
+      collectToolPathStrings(context.toolInput, candidates);
+      const hit = candidates.find((candidate) =>
+        CREDENTIAL_PATH_PATTERNS.some((pattern) =>
+          pattern.test(candidate.replaceAll(".env.example", "")),
+        ),
+      );
+      if (hit === undefined) return undefined;
+      return {
+        decision: "block",
+        exitCode: 2,
+        feedback: `Credential access refused by security hook: tool input references a credential file (${hit.slice(0, 80)}). Access secrets via the credential store instead.`,
+      };
+    },
+  );
+}

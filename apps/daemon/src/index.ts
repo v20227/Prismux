@@ -53,7 +53,7 @@ import { ArtifactResultBackdoor } from "./dispatch/ArtifactResultBackdoor.js";
 import { DesktopIpcDispatchHub } from "./dispatch/DesktopIpcDispatchHub.js";
 import { TaskDispatchRouter } from "./dispatch/TaskDispatchRouter.js";
 import { HandoffEngine } from "./handoff/HandoffEngine.js";
-import { LifecycleHookBus } from "./hooks/LifecycleHookBus.js";
+import { LifecycleHookBus, registerCredentialAccessGuard } from "./hooks/LifecycleHookBus.js";
 import { MemoryHttpService } from "./memory/MemoryHttpHandlers.js";
 import { PluginVersionAutoUpdater } from "./plugins/PluginVersionAutoUpdater.js";
 import { PersistentPtyPool } from "./pty/PersistentPtyPool.js";
@@ -321,6 +321,7 @@ export class PrismuxDaemon {
     this.machineId = options.machineId ?? "local";
     this.ptyPool = new PersistentPtyPool();
     this.hookBus = new LifecycleHookBus();
+    registerCredentialAccessGuard(this.hookBus);
     this.sandbox = new WorktreeSandbox();
 
     const resolvedCoreCommand = options.coreCommand ?? options.t3Command;
