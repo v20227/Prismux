@@ -9,6 +9,7 @@ import {
   DocumentCollector,
   ForwardIdentityGuard,
   MCP_TOOL_TIMEOUT_MS,
+  McpCircuitOpenError,
   McpTimeoutBreaker,
   McpToolTimeoutError,
   SqliteMemoryStore,
@@ -787,6 +788,9 @@ test("McpTimeoutBreaker and withMcpTimeout enforce timeout, abort signal, and cl
     completedCount: 1,
     timeoutCount: 0,
     errorCount: 0,
+    circuitState: "closed",
+    consecutiveFailures: 0,
+    rejectedCount: 0,
   });
 
   // Hanging tool rejects promptly with McpToolTimeoutError and aborts signal.
@@ -834,7 +838,70 @@ test("McpTimeoutBreaker and withMcpTimeout enforce timeout, abort signal, and cl
     completedCount: 1,
     timeoutCount: 1,
     errorCount: 1,
+    circuitState: "closed",
+    consecutiveFailures: 2,
+    rejectedCount: 0,
   });
+});
+
+test("McpTimeoutBreaker circuit opens after consecutive failures and recovers via half-open probe", async () => {
+  const breaker = new McpTimeoutBreaker(5_000, {
+    failureThreshold: 2,
+    resetTimeoutMs: 60,
+    halfOpenMaxProbes: 1,
+  });
+  let executions = 0;
+  const failing = async () => {
+    executions += 1;
+    throw new Error("upstream down");
+  };
+
+  // Two consecutive failures open the circuit.
+  await assert.rejects(() => breaker.run("memory.query", failing), /upstream down/);
+  assert.equal(breaker.getCircuitState(), "closed");
+  await assert.rejects(() => breaker.run("memory.query", failing), /upstream down/);
+  assert.equal(breaker.getCircuitState(), "open");
+  assert.equal(executions, 2);
+
+  // While open, calls reject immediately without executing.
+  await assert.rejects(
+    () => breaker.run("memory.query", failing),
+    (err: unknown) => {
+      assert.ok(err instanceof McpCircuitOpenError);
+      assert.equal(err.circuitState, "open");
+      assert.ok(err.retryAfterMs > 0 && err.retryAfterMs <= 60);
+      return true;
+    },
+  );
+  assert.equal(executions, 2);
+  assert.equal(breaker.getStats().rejectedCount, 1);
+
+  // After the cool-down a failing probe re-opens the circuit.
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.equal(breaker.getCircuitState(), "half-open");
+  await assert.rejects(() => breaker.run("memory.query", failing), /upstream down/);
+  assert.equal(breaker.getCircuitState(), "open");
+  assert.equal(executions, 3);
+
+  // A succeeding probe closes the circuit and resets the failure streak.
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  const recovered = await breaker.run("memory.query", async () => {
+    executions += 1;
+    return "back";
+  });
+  assert.equal(recovered, "back");
+  assert.equal(breaker.getCircuitState(), "closed");
+  const stats = breaker.getStats();
+  assert.equal(stats.consecutiveFailures, 0);
+  assert.equal(stats.completedCount, 1);
+  assert.equal(stats.errorCount, 3);
+  assert.equal(stats.rejectedCount, 1);
+
+  // Success in closed state resets the streak: threshold failures must be consecutive.
+  await assert.rejects(() => breaker.run("memory.query", failing), /upstream down/);
+  await breaker.run("memory.query", async () => "ok");
+  await assert.rejects(() => breaker.run("memory.query", failing), /upstream down/);
+  assert.equal(breaker.getCircuitState(), "closed");
 });
 
 test("SqliteMemoryStore: >4096 vector fallback enforces 0-leak qq_group physical isolation", async () => {

@@ -47,11 +47,42 @@ export interface ScopedQueryConstraints {
   timeoutMs: number;
 }
 
+export type McpCircuitState = "closed" | "open" | "half-open";
+
 export interface McpTimeoutBreakerStats {
   activeCount: number;
   completedCount: number;
   timeoutCount: number;
   errorCount: number;
+  circuitState: McpCircuitState;
+  consecutiveFailures: number;
+  rejectedCount: number;
+}
+
+export interface McpTimeoutBreakerOptions {
+  /** Consecutive failures (timeouts + errors) that open the circuit. Default 3. */
+  failureThreshold?: number;
+  /** How long the circuit stays open before a half-open probe is allowed. Default 30_000ms. */
+  resetTimeoutMs?: number;
+  /** Concurrent probe executions allowed while half-open. Default 1. */
+  halfOpenMaxProbes?: number;
+}
+
+export class McpCircuitOpenError extends Error {
+  readonly toolName: string;
+  readonly retryAfterMs: number;
+  readonly circuitState: McpCircuitState;
+
+  constructor(toolName: string, retryAfterMs: number, circuitState: McpCircuitState) {
+    super(
+      `MCP tool "${toolName}" rejected: circuit is ${circuitState}` +
+        (retryAfterMs > 0 ? `; retry after ${Math.ceil(retryAfterMs)}ms.` : "."),
+    );
+    this.name = "McpCircuitOpenError";
+    this.toolName = toolName;
+    this.retryAfterMs = retryAfterMs;
+    this.circuitState = circuitState;
+  }
 }
 
 /**
@@ -682,22 +713,86 @@ export async function withMcpTimeout<T>(
 }
 
 /**
- * Stateful 60-second timeout circuit breaker wrapper for MCP tool executions.
+ * Stateful timeout circuit breaker for MCP tool executions.
+ *
+ * Closed calls run under a per-call timeout. `failureThreshold` consecutive
+ * failures (timeouts or errors) open the circuit: calls are rejected
+ * immediately with `McpCircuitOpenError` until `resetTimeoutMs` has elapsed,
+ * then a limited number of half-open probes run — success closes the circuit,
+ * failure re-opens it for another cool-down.
  */
 export class McpTimeoutBreaker {
   readonly defaultTimeoutMs: number;
+  readonly failureThreshold: number;
+  readonly resetTimeoutMs: number;
+  readonly halfOpenMaxProbes: number;
   private activeCount = 0;
   private completedCount = 0;
   private timeoutCount = 0;
   private errorCount = 0;
+  private rejectedCount = 0;
+  private consecutiveFailures = 0;
+  private circuitState: McpCircuitState = "closed";
+  private openedAtMs = 0;
+  private halfOpenInFlight = 0;
 
-  constructor(defaultTimeoutMs: number = MCP_TOOL_TIMEOUT_MS) {
+  constructor(
+    defaultTimeoutMs: number = MCP_TOOL_TIMEOUT_MS,
+    options: McpTimeoutBreakerOptions = {},
+  ) {
     if (!Number.isFinite(defaultTimeoutMs) || defaultTimeoutMs <= 0) {
       throw new RangeError(
         `Invalid defaultTimeoutMs (${defaultTimeoutMs}); expected positive finite number.`,
       );
     }
+    const failureThreshold = options.failureThreshold ?? 3;
+    const resetTimeoutMs = options.resetTimeoutMs ?? 30_000;
+    const halfOpenMaxProbes = options.halfOpenMaxProbes ?? 1;
+    if (!Number.isInteger(failureThreshold) || failureThreshold < 1) {
+      throw new RangeError(
+        `Invalid failureThreshold (${failureThreshold}); expected positive integer.`,
+      );
+    }
+    if (!Number.isFinite(resetTimeoutMs) || resetTimeoutMs <= 0) {
+      throw new RangeError(
+        `Invalid resetTimeoutMs (${resetTimeoutMs}); expected positive finite number.`,
+      );
+    }
+    if (!Number.isInteger(halfOpenMaxProbes) || halfOpenMaxProbes < 1) {
+      throw new RangeError(
+        `Invalid halfOpenMaxProbes (${halfOpenMaxProbes}); expected positive integer.`,
+      );
+    }
     this.defaultTimeoutMs = defaultTimeoutMs;
+    this.failureThreshold = failureThreshold;
+    this.resetTimeoutMs = resetTimeoutMs;
+    this.halfOpenMaxProbes = halfOpenMaxProbes;
+  }
+
+  private refreshCircuitState(nowMs: number): McpCircuitState {
+    if (this.circuitState === "open" && nowMs - this.openedAtMs >= this.resetTimeoutMs) {
+      this.circuitState = "half-open";
+      this.halfOpenInFlight = 0;
+    }
+    return this.circuitState;
+  }
+
+  private recordSuccess(wasProbe: boolean): void {
+    this.completedCount += 1;
+    this.consecutiveFailures = 0;
+    if (wasProbe) {
+      this.circuitState = "closed";
+      this.halfOpenInFlight = 0;
+    }
+  }
+
+  private recordFailure(wasProbe: boolean): void {
+    this.consecutiveFailures += 1;
+    if (wasProbe || this.consecutiveFailures >= this.failureThreshold) {
+      this.circuitState = "open";
+      this.openedAtMs = Date.now();
+      this.halfOpenInFlight = 0;
+    }
   }
 
   async run<T>(
@@ -705,10 +800,28 @@ export class McpTimeoutBreaker {
     fn: (signal: AbortSignal) => Promise<T> | T,
     timeoutMs: number = this.defaultTimeoutMs,
   ): Promise<T> {
+    const nowMs = Date.now();
+    const state = this.refreshCircuitState(nowMs);
+    if (state === "open") {
+      this.rejectedCount += 1;
+      throw new McpCircuitOpenError(
+        toolName,
+        Math.max(0, this.resetTimeoutMs - (nowMs - this.openedAtMs)),
+        "open",
+      );
+    }
+    const isProbe = state === "half-open";
+    if (isProbe) {
+      if (this.halfOpenInFlight >= this.halfOpenMaxProbes) {
+        this.rejectedCount += 1;
+        throw new McpCircuitOpenError(toolName, 0, "half-open");
+      }
+      this.halfOpenInFlight += 1;
+    }
     this.activeCount += 1;
     try {
       const result = await withMcpTimeout(toolName, fn, timeoutMs);
-      this.completedCount += 1;
+      this.recordSuccess(isProbe);
       return result;
     } catch (error) {
       if (error instanceof McpToolTimeoutError) {
@@ -716,10 +829,18 @@ export class McpTimeoutBreaker {
       } else {
         this.errorCount += 1;
       }
+      this.recordFailure(isProbe);
       throw error;
     } finally {
       this.activeCount -= 1;
+      if (isProbe && this.circuitState === "half-open") {
+        this.halfOpenInFlight = Math.max(0, this.halfOpenInFlight - 1);
+      }
     }
+  }
+
+  getCircuitState(): McpCircuitState {
+    return this.refreshCircuitState(Date.now());
   }
 
   getStats(): McpTimeoutBreakerStats {
@@ -728,6 +849,9 @@ export class McpTimeoutBreaker {
       completedCount: this.completedCount,
       timeoutCount: this.timeoutCount,
       errorCount: this.errorCount,
+      circuitState: this.refreshCircuitState(Date.now()),
+      consecutiveFailures: this.consecutiveFailures,
+      rejectedCount: this.rejectedCount,
     };
   }
 }

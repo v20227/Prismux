@@ -71,7 +71,11 @@
 - R8：CI 未覆盖 apps/server（534 文件）与 apps/web（777 文件）全量测试套件，
   仅 server 类型检查与三套件（shared/client-runtime/desktop）+ daemon 入门禁；
   oxlint-plugin-prismux 未在本机新作业中运行，以既有 changed-files lint 为准。
-- R9：McpTimeoutBreaker 无熔断状态机（仅 60s 超时+计数）。
+- R9（更新）：McpTimeoutBreaker 已补 open/half-open 状态机——连续失败达
+  阈值（默认 3）开断，冷却（默认 30s）后半开探针，探针成功关闭、失败
+  重开；开断期间立即以 McpCircuitOpenError 拒绝（带 retryAfterMs），
+  stats 暴露状态/连败/拒绝计数。残余：状态为进程内内存态（重启重置），
+  且当前无生产调用方（此前亦仅测试使用），属库级能力补齐而非热路径接线。
 - R10：POSIX 同用户仍可经 `ps eww` 读子进程环境（fd 通道未做）；
   workerData 经 stdin 首行传入已避开 argv，但 daemon/core 令牌走 env 的
   同用户可见性属操作系统固有限制。
