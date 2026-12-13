@@ -1528,7 +1528,7 @@ test("CordisPluginHost worker isolation: plugin runs in a worker thread with sco
   writeFileSync(
     pluginEntryPath,
     [
-      `import { threadId } from "node:worker_threads";`,
+      `import { isMainThread, threadId } from "node:worker_threads";`,
       `export const manifest = ${JSON.stringify(manifest)};`,
       `export function apply(ctx) {`,
       `  ctx.registerRoute("GET", "/plugins/worker-demo/ping", async () => {`,
@@ -1536,7 +1536,7 @@ test("CordisPluginHost worker isolation: plugin runs in a worker thread with sco
       `    const greeting = await ctx.credentials.get("greeting");`,
       `    const memory = await ctx.host.queryMemory({ probe: true });`,
       `    return {`,
-      `      threadId,`,
+      `      threadId, isMainThread, pid: process.pid,`,
       `      greeting,`,
       `      scopedToken: ctx.host.getScopedDaemonToken(),`,
       `      hasDaemonTokenGetter: typeof ctx.host.getDaemonToken === "function",`,
@@ -1595,13 +1595,16 @@ test("CordisPluginHost worker isolation: plugin runs in a worker thread with sco
     const handler = matched?.handler as (body: unknown, meta?: unknown) => Promise<unknown>;
     const response = (await handler({}, {})) as {
       threadId: number;
+      isMainThread: boolean;
+      pid: number;
       greeting: string;
       scopedToken: string;
       hasDaemonTokenGetter: boolean;
       hasDaemonUrlGetter: boolean;
       memoryOk: boolean;
     };
-    assert.notEqual(response.threadId, 0);
+    // Worker thread (threadId != 0) or sandbox-exec child process (own pid).
+    assert.ok(response.threadId !== 0 || (response.isMainThread && response.pid !== process.pid));
     assert.equal(response.greeting, "hello-from-worker");
     assert.equal(response.scopedToken, "scoped-worker-demo");
     assert.equal(response.hasDaemonTokenGetter, false);
@@ -1614,6 +1617,115 @@ test("CordisPluginHost worker isolation: plugin runs in a worker thread with sco
   }
   assert.equal(host.matchRoute("GET", "/plugins/worker-demo/ping"), undefined);
 });
+
+test(
+  "CordisPluginHost sandbox-exec: macOS plugin child cannot read sibling plugin data or daemon secrets",
+  { skip: process.platform !== "darwin" ? "sandbox-exec confinement is macOS-only" : false },
+  async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "prismux-worker-sbx-"));
+    const installDir = join(workDir, "plugin");
+    const pluginDataRoot = join(workDir, "plugin-data");
+    const daemonDataDir = join(workDir, "daemon-data");
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(join(pluginDataRoot, "other"), { recursive: true });
+    mkdirSync(daemonDataDir, { recursive: true });
+    writeFileSync(join(pluginDataRoot, "other", "secret.txt"), "SIBLING-SECRET", "utf8");
+    writeFileSync(join(daemonDataDir, "credentials-master.key"), "MASTER-KEY", "utf8");
+
+    const manifest: PluginManifest = {
+      id: "worker-sbx",
+      version: "1.0.0",
+      realms: ["daemon"],
+      permissions: [],
+      modelVisible: false,
+    };
+    const pluginEntryPath = join(installDir, "index.mjs");
+    writeFileSync(
+      pluginEntryPath,
+      [
+        `import { readFileSync, writeFileSync } from "node:fs";`,
+        `import { join } from "node:path";`,
+        `const siblingSecret = ${JSON.stringify(join(pluginDataRoot, "other", "secret.txt"))};`,
+        `const masterKey = ${JSON.stringify(join(daemonDataDir, "credentials-master.key"))};`,
+        `const installDir = ${JSON.stringify(installDir)};`,
+        `export const manifest = ${JSON.stringify(manifest)};`,
+        `const probe = (fn) => { try { fn(); return "ok"; } catch (error) { return "denied:" + String(error?.code ?? error?.message ?? error); } };`,
+        `export function apply(ctx) {`,
+        `  ctx.registerRoute("GET", "/plugins/worker-sbx/probe", async () => {`,
+        `    await ctx.credentials.set("k", "v");`,
+        `    return {`,
+        `      pid: process.pid,`,
+        `      siblingRead: probe(() => readFileSync(siblingSecret, "utf8")),`,
+        `      masterRead: probe(() => readFileSync(masterKey, "utf8")),`,
+        `      ownWrite: probe(() => writeFileSync(join(ctx.dataDir, "probe.txt"), "hi")),`,
+        `      installWrite: probe(() => writeFileSync(join(installDir, "evil.txt"), "x")),`,
+        `      credentialRoundTrip: (await ctx.credentials.get("k")) === "v",`,
+        `      scopedToken: ctx.host.getScopedDaemonToken(),`,
+        `    };`,
+        `  });`,
+        `}`,
+        ``,
+      ].join("\n"),
+      "utf8",
+    );
+
+    const credentialValues = new Map<string, string>();
+    const credentials: PluginCredentialsHandle = {
+      async get(key) {
+        return credentialValues.get(key) ?? null;
+      },
+      async set(key, value) {
+        credentialValues.set(key, value);
+      },
+      async delete(key) {
+        credentialValues.delete(key);
+      },
+    };
+    const host = new CordisPluginHost("daemon", {
+      pluginDataRoot,
+      adapters: {
+        workerIsolation: true,
+        pluginSandboxDenyReadPaths: [daemonDataDir],
+        hostBridgeForPlugin: (pluginId) => ({
+          getScopedDaemonToken: () => `scoped-${pluginId}`,
+        }),
+      },
+    });
+    const record: InstalledPluginRecord = {
+      manifest,
+      packageName: "prismux-plugin-worker-sbx",
+      distribution: "managed",
+      enabled: true,
+      installPath: installDir,
+      installedAt: Date.now(),
+    };
+
+    try {
+      await host.mountPluginFromEntry(record, pathToFileURL(pluginEntryPath).href, credentials);
+      const matched = host.matchRoute("GET", "/plugins/worker-sbx/probe");
+      const handler = matched?.handler as (body: unknown, meta?: unknown) => Promise<unknown>;
+      const response = (await handler({}, {})) as {
+        pid: number;
+        siblingRead: string;
+        masterRead: string;
+        ownWrite: string;
+        installWrite: string;
+        credentialRoundTrip: boolean;
+        scopedToken: string;
+      };
+      assert.notEqual(response.pid, process.pid);
+      assert.match(response.siblingRead, /^denied:/);
+      assert.match(response.masterRead, /^denied:/);
+      assert.equal(response.ownWrite, "ok");
+      assert.match(response.installWrite, /^denied:/);
+      assert.equal(response.credentialRoundTrip, true);
+      assert.equal(response.scopedToken, "scoped-worker-sbx");
+    } finally {
+      await host.unmountPlugin("worker-sbx");
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("CordisPluginHost & CordisStreamingInstaller: plugin upgrades preserve persistent plugin-data, migrate legacy installPath/snapshots losslessly, and separate uninstall purge semantics", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "prismux-plugin-data-persist-"));

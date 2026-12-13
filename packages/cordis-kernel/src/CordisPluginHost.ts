@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import type {
@@ -139,6 +141,10 @@ export interface CordisPluginHostAdapters {
   revokeHostBridgeForPlugin?: (pluginId: string) => void;
   /** Load plugins in a worker thread with a proxied ctx (default false = in-process). */
   workerIsolation?: boolean;
+  /** On macOS, run the plugin worker as a sandbox-exec confined child process (default true when workerIsolation is on). */
+  pluginSandboxExec?: boolean;
+  /** Extra host paths denied to sandboxed plugin workers (daemon data, master key, ...). */
+  pluginSandboxDenyReadPaths?: string[];
 }
 
 export interface CordisPluginHostOptions {
@@ -251,7 +257,32 @@ interface DeclarativePanelRuntimeRecord {
  * and atomic LIFO cleanup on unmount, uninstall, or `apply()` failure rollback.
  */
 const PLUGIN_WORKER_BOOTSTRAP_CODE = String.raw`
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, workerData as threadWorkerData } from "node:worker_threads";
+let sendMsg;
+let workerData;
+if (parentPort !== null) {
+  sendMsg = (m) => parentPort.postMessage(m);
+  workerData = threadWorkerData;
+} else {
+  sendMsg = (m) => { if (typeof process.send === "function") process.send(m); };
+  workerData = await new Promise((resolve, reject) => {
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    const onData = (chunk) => {
+      buf += chunk;
+      const idx = buf.indexOf("\n");
+      if (idx >= 0) {
+        process.stdin.off("data", onData);
+        resolve(JSON.parse(buf.slice(0, idx)));
+      }
+    };
+    process.stdin.on("data", onData);
+    process.stdin.on("end", () => reject(new Error("plugin worker data channel closed")));
+  });
+}
+const onMessage = parentPort !== null
+  ? (fn) => parentPort.on("message", fn)
+  : (fn) => process.on("message", fn);
 const entryUrl = workerData.entryUrl;
 const manifest = workerData.manifest;
 const realm = workerData.realm;
@@ -268,7 +299,7 @@ function callHost(op, payload) {
   return new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });
-    parentPort.postMessage({ kind: "call", id, op, payload });
+    sendMsg({ kind: "call", id, op, payload });
   });
 }
 function fireHost(op, payload) {
@@ -279,7 +310,7 @@ function registerCallback(fn) {
   callbacks.set(id, fn);
   return id;
 }
-parentPort.on("message", async (msg) => {
+onMessage(async (msg) => {
   if (msg.kind === "result") {
     const entry = pending.get(msg.id);
     if (entry !== undefined) {
@@ -292,14 +323,14 @@ parentPort.on("message", async (msg) => {
   if (msg.kind === "invoke") {
     const fn = callbacks.get(msg.callbackId);
     if (typeof fn !== "function") {
-      parentPort.postMessage({ kind: "invokeResult", id: msg.id, ok: false, error: "callback unavailable" });
+      sendMsg({ kind: "invokeResult", id: msg.id, ok: false, error: "callback unavailable" });
       return;
     }
     try {
       const value = await fn(...(msg.args ?? []));
-      parentPort.postMessage({ kind: "invokeResult", id: msg.id, ok: true, value });
+      sendMsg({ kind: "invokeResult", id: msg.id, ok: true, value });
     } catch (error) {
-      parentPort.postMessage({ kind: "invokeResult", id: msg.id, ok: false, error: String(error?.message ?? error) });
+      sendMsg({ kind: "invokeResult", id: msg.id, ok: false, error: String(error?.message ?? error) });
     }
     return;
   }
@@ -307,7 +338,7 @@ parentPort.on("message", async (msg) => {
     for (let i = disposers.length - 1; i >= 0; i -= 1) {
       try { await disposers[i](msg.reason); } catch {}
     }
-    parentPort.postMessage({ kind: "disposed" });
+    sendMsg({ kind: "disposed" });
   }
 });
 
@@ -412,11 +443,63 @@ try {
     throw new Error("Plugin entry does not export apply(ctx).");
   }
   await candidate.apply(ctx);
-  parentPort.postMessage({ kind: "ready", manifestId: candidate.manifest?.id });
+  sendMsg({ kind: "ready", manifestId: candidate.manifest?.id });
 } catch (error) {
-  parentPort.postMessage({ kind: "applyError", error: String(error?.message ?? error) });
+  sendMsg({ kind: "applyError", error: String(error?.message ?? error) });
 }
 `;
+
+function escapeSbplString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function buildPluginSandboxProfile(options: {
+  installPath?: string;
+  dataDir?: string;
+  pluginDataRoot?: string;
+  denyReadPaths?: string[];
+}): string {
+  // SBPL matches canonical paths (e.g. /private/var/... on macOS), so resolve
+  // symlinks the same way WorktreeSandbox does before emitting subpaths.
+  const canonicalize = (path: string): string => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  const canonAll = (paths: string[]): string[] => paths.map(canonicalize);
+  const denyReadRoots = canonAll([
+    ...(options.pluginDataRoot !== undefined ? [options.pluginDataRoot] : []),
+    ...(options.denyReadPaths ?? []),
+    resolve(homedir(), ".ssh"),
+  ]).filter((entry) => entry.trim().length > 0);
+  const denyWriteRoots = canonAll([
+    ...(options.installPath !== undefined ? [options.installPath] : []),
+    ...(options.pluginDataRoot !== undefined ? [options.pluginDataRoot] : []),
+    ...(options.denyReadPaths ?? []),
+  ]).filter((entry) => entry.trim().length > 0);
+  const lines: string[] = ["(version 1)", "(allow default)"];
+  if (denyReadRoots.length > 0) {
+    lines.push(
+      `(deny file-read* ${denyReadRoots.map((root) => `(subpath "${escapeSbplString(root)}")`).join(" ")})`,
+    );
+  }
+  if (options.dataDir !== undefined && options.dataDir.trim().length > 0) {
+    lines.push(`(allow file-read* (subpath "${escapeSbplString(canonicalize(options.dataDir))}"))`);
+  }
+  if (denyWriteRoots.length > 0) {
+    lines.push(
+      `(deny file-write* ${denyWriteRoots.map((root) => `(subpath "${escapeSbplString(root)}")`).join(" ")})`,
+    );
+  }
+  if (options.dataDir !== undefined && options.dataDir.trim().length > 0) {
+    lines.push(
+      `(allow file-write* (subpath "${escapeSbplString(canonicalize(options.dataDir))}"))`,
+    );
+  }
+  return lines.join("\n");
+}
 
 export class CordisPluginHost {
   private readonly records = new Map<string, InstalledPluginRecord>();
@@ -727,7 +810,7 @@ export class CordisPluginHost {
     const pluginId = record.manifest.id;
     return this.withPluginLock(pluginId, () =>
       this.mountPluginLocked(pluginId, record, credentials, (pluginCtx, scope) =>
-        this.applyModuleInWorker(pluginCtx, scope, entryUrl),
+        this.applyModuleInWorker(pluginCtx, scope, entryUrl, record.installPath),
       ),
     );
   }
@@ -736,6 +819,7 @@ export class CordisPluginHost {
     ctx: CordisPluginContext,
     scope: ReversibleEffectScope,
     entryUrl: string,
+    installPath?: string,
   ): Promise<void> {
     const bridge = ctx.host;
     const syncGetterNames = new Set(["getDaemonUrl", "getDaemonToken", "getScopedDaemonToken"]);
@@ -769,19 +853,117 @@ export class CordisPluginHost {
     }
 
     return new Promise<void>((resolveReady, rejectReady) => {
-      const worker = new Worker(PLUGIN_WORKER_BOOTSTRAP_CODE, {
-        eval: true,
-        // @types/node in this workspace predates the `type` WorkerOption.
-        ...({ type: "module" } as Record<string, unknown>),
-        workerData: {
-          entryUrl,
-          manifest: ctx.manifest,
-          realm: ctx.realm,
-          distribution: ctx.distribution,
+      const workerData = {
+        entryUrl,
+        manifest: ctx.manifest,
+        realm: ctx.realm,
+        distribution: ctx.distribution,
+        dataDir: ctx.dataDir,
+        hostSnapshot,
+      };
+      const useSandboxChild =
+        process.platform === "darwin" &&
+        this.adapters.pluginSandboxExec !== false &&
+        existsSync("/usr/bin/sandbox-exec");
+      let postToWorker: (msg: unknown) => void = () => undefined;
+      let addMessageListener: (cb: (msg: unknown) => void) => () => void = () => () => undefined;
+      let onWorkerError: ((cb: (error: Error) => void) => void) | undefined;
+      let onWorkerExit:
+        | ((cb: (code: number | null, signal: string | null) => void) => void)
+        | undefined;
+      let terminateWorker: () => Promise<void> = async () => undefined;
+
+      if (useSandboxChild) {
+        const profile = buildPluginSandboxProfile({
+          installPath,
           dataDir: ctx.dataDir,
-          hostSnapshot,
-        },
-      } as ConstructorParameters<typeof Worker>[1]);
+          pluginDataRoot: this.pluginDataRoot,
+          denyReadPaths: this.adapters.pluginSandboxDenyReadPaths,
+        });
+        const cwdCandidate = ctx.dataDir ?? installPath;
+        const child: ChildProcess = spawn(
+          "/usr/bin/sandbox-exec",
+          [
+            "-p",
+            profile,
+            process.execPath,
+            "--input-type=module",
+            "--eval",
+            PLUGIN_WORKER_BOOTSTRAP_CODE,
+          ],
+          {
+            stdio: ["pipe", "pipe", "pipe", "ipc"],
+            cwd:
+              cwdCandidate !== undefined && existsSync(cwdCandidate) ? cwdCandidate : process.cwd(),
+            env: {
+              PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+              HOME: process.env["HOME"] ?? homedir(),
+              TMPDIR: process.env["TMPDIR"],
+              LANG: process.env["LANG"],
+            },
+          },
+        );
+        child.stdin?.write(`${JSON.stringify(workerData)}\n`);
+        child.stdout?.on("data", () => undefined);
+        child.stderr?.on("data", (chunk: Buffer) => {
+          for (const line of String(chunk).split("\n")) {
+            if (line.trim().length > 0) {
+              ctx.logger.error(`[plugin:${ctx.manifest.id}] ${line}`);
+            }
+          }
+        });
+        postToWorker = (msg) => {
+          if (child.connected) child.send(msg as never, () => undefined);
+        };
+        addMessageListener = (cb) => {
+          child.on("message", cb);
+          return () => child.off("message", cb);
+        };
+        onWorkerError = (cb) => {
+          child.on("error", cb);
+        };
+        onWorkerExit = (cb) => {
+          child.on("exit", (code, signal) => cb(code, signal));
+        };
+        terminateWorker = async () => {
+          child.stdin?.destroy();
+          if (child.exitCode !== null) return;
+          child.kill("SIGTERM");
+          const exited = new Promise<void>((done) => child.once("exit", () => done()));
+          await Promise.race([
+            exited,
+            new Promise<void>((done) => {
+              const timer = setTimeout(() => done(), 1_500);
+              timer.unref?.();
+            }),
+          ]);
+          if (child.exitCode === null) {
+            child.kill("SIGKILL");
+            await exited.catch(() => undefined);
+          }
+        };
+      } else {
+        const worker = new Worker(PLUGIN_WORKER_BOOTSTRAP_CODE, {
+          eval: true,
+          // @types/node in this workspace predates the `type` WorkerOption.
+          ...({ type: "module" } as Record<string, unknown>),
+          workerData,
+        } as ConstructorParameters<typeof Worker>[1]);
+        postToWorker = (msg) => worker.postMessage(msg);
+        addMessageListener = (cb) => {
+          worker.on("message", cb);
+          return () => worker.off("message", cb);
+        };
+        onWorkerError = (cb) => {
+          worker.on("error", cb);
+        };
+        onWorkerExit = (cb) => {
+          worker.on("exit", (code) => cb(code, null));
+        };
+        terminateWorker = async () => {
+          await worker.terminate().catch(() => undefined);
+        };
+      }
       let settled = false;
       let hostSeq = 0;
       const pending = new Map<
@@ -796,7 +978,7 @@ export class CordisPluginHost {
         new Promise((resolveInvoke, rejectInvoke) => {
           const id = ++hostSeq;
           pending.set(id, { resolve: resolveInvoke, reject: rejectInvoke });
-          worker.postMessage({ kind: "invoke", id, callbackId, args });
+          postToWorker({ kind: "invoke", id, callbackId, args });
         });
       const wrapCallback =
         (callbackId: string) =>
@@ -950,7 +1132,7 @@ export class CordisPluginHost {
       };
 
       let messageQueue: Promise<void> = Promise.resolve();
-      worker.on("message", (msg: unknown) => {
+      addMessageListener((msg: unknown) => {
         messageQueue = messageQueue
           .then(async () => {
             const record = msg as { kind?: unknown };
@@ -1007,9 +1189,9 @@ export class CordisPluginHost {
               };
               try {
                 const value = await dispatchCall(call.op, call.payload ?? {});
-                worker.postMessage({ kind: "result", id: call.id, ok: true, value });
+                postToWorker({ kind: "result", id: call.id, ok: true, value });
               } catch (error) {
-                worker.postMessage({
+                postToWorker({
                   kind: "result",
                   id: call.id,
                   ok: false,
@@ -1020,7 +1202,7 @@ export class CordisPluginHost {
           })
           .catch(() => undefined);
       });
-      worker.on("error", (error) => {
+      onWorkerError?.((error) => {
         if (!settled) {
           settled = true;
           rejectReady(error);
@@ -1028,8 +1210,10 @@ export class CordisPluginHost {
           ctx.logger.error(`Plugin worker "${ctx.manifest.id}" error: ${error.message}`);
         }
       });
-      worker.on("exit", (code) => {
-        const failure = new Error(`Plugin worker "${ctx.manifest.id}" exited (${code}).`);
+      onWorkerExit?.((code, signal) => {
+        const failure = new Error(
+          `Plugin worker "${ctx.manifest.id}" exited (${code ?? signal ?? "unknown"}).`,
+        );
         for (const entry of pending.values()) entry.reject(failure);
         pending.clear();
         if (!settled) {
@@ -1043,20 +1227,21 @@ export class CordisPluginHost {
           await new Promise<void>((resolveDone) => {
             const timer = setTimeout(() => resolveDone(), 5_000);
             timer.unref?.();
+            let removeListener = (): void => undefined;
             const onMessage = (m: unknown) => {
               if ((m as { kind?: unknown }).kind === "disposed") {
                 clearTimeout(timer);
-                worker.off("message", onMessage);
+                removeListener();
                 resolveDone();
               }
             };
-            worker.on("message", onMessage);
-            worker.postMessage({ kind: "dispose", reason: "unmount" });
+            removeListener = addMessageListener(onMessage);
+            postToWorker({ kind: "dispose", reason: "unmount" });
           });
         } catch {
           // Worker may already be dead; termination below is the real cleanup.
         }
-        await worker.terminate().catch(() => undefined);
+        await terminateWorker().catch(() => undefined);
       });
     });
   }

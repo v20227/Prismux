@@ -489,6 +489,10 @@ export class PrismuxDaemon {
       pluginDataRoot,
       adapters: {
         workerIsolation: true,
+        pluginSandboxDenyReadPaths: [
+          join(options.dataDir, "data"),
+          join(options.dataDir, PLUGIN_MASTER_KEY_FILENAME),
+        ],
         hostBridgeForPlugin: (pluginId) => {
           const previousToken = this.pluginScopedTokens.get(pluginId);
           if (previousToken !== undefined) {
