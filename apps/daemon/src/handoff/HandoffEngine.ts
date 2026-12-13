@@ -35,15 +35,26 @@ export type HandoffSummarizer = (input: {
   fallbackSummary: HandoffSummary;
 }) => Promise<Partial<HandoffSummary> | HandoffSummary>;
 
+export type HandoffThreadLauncher = (input: {
+  readonly title: string;
+  readonly prompt: string;
+  readonly workspaceRoot?: string | undefined;
+  readonly branch?: string | undefined;
+  readonly dialMode: DialMode;
+  readonly sourceThreadId: string;
+}) => Promise<{ readonly threadId: string } | null | undefined>;
+
 export interface HandoffEngineOptions {
   defaultDialMode?: DialMode;
   summarizer?: HandoffSummarizer;
   onPersistHandoffNote?: (note: HandoffNotePersistPayload) => Promise<void> | void;
+  threadLauncher?: HandoffThreadLauncher;
 }
 
 export interface HandoffExecutionResult extends HandoffResult {
   continuationPrompt: string;
   persistedNote: boolean;
+  threadLaunched?: boolean;
 }
 
 export class DialModeToolDeniedError extends Error {
@@ -516,12 +527,14 @@ export class HandoffEngine {
   private readonly onPersistHandoffNote:
     | ((note: HandoffNotePersistPayload) => Promise<void> | void)
     | undefined;
+  private readonly threadLauncher: HandoffThreadLauncher | undefined;
   private threadSeq = 0;
 
   constructor(options?: HandoffEngineOptions) {
     this.defaultDialMode = options?.defaultDialMode ?? "agent";
     this.summarizer = options?.summarizer;
     this.onPersistHandoffNote = options?.onPersistHandoffNote;
+    this.threadLauncher = options?.threadLauncher;
   }
 
   getDialMode(threadId: string): DialMode {
@@ -662,7 +675,7 @@ export class HandoffEngine {
   async executeHandoff(request: HandoffExecutionRequest): Promise<HandoffExecutionResult> {
     const dialMode = request.targetDialMode ?? this.defaultDialMode;
     const createdAt = Date.now();
-    const newThreadId = `handoff-${createdAt}-${++this.threadSeq}-${randomUUID().slice(0, 6)}`;
+    let newThreadId = `handoff-${createdAt}-${++this.threadSeq}-${randomUUID().slice(0, 6)}`;
     this.setDialMode(newThreadId, dialMode);
 
     const transcript = request.transcript ?? [];
@@ -707,6 +720,37 @@ export class HandoffEngine {
       }
     }
 
+    // Open a real continuation thread when a launcher is wired (production bridge);
+    // the launched thread's first message carries the distilled prompt. On any
+    // launcher failure the placeholder ID path below preserves prior behavior.
+    let threadLaunched = false;
+    if (this.threadLauncher !== undefined) {
+      const launchPrompt = this.buildContinuationPrompt({
+        sourceThreadId: request.sourceThreadId,
+        newThreadId: "（本次新建）",
+        dialMode,
+        summary,
+        targetWorkspace: request.targetWorkspace,
+        targetBranch: request.targetBranch,
+        additionalContext: request.additionalContext,
+      });
+      const launched = await this.threadLauncher({
+        title: `Handoff · ${summary.goal.slice(0, 48) || "续跑"}`,
+        prompt: launchPrompt,
+        workspaceRoot: request.targetWorkspace,
+        branch: request.targetBranch,
+        dialMode,
+        sourceThreadId: request.sourceThreadId,
+      }).catch(() => null);
+      const launchedThreadId = launched?.threadId?.trim();
+      if (launchedThreadId) {
+        this.threadDialModes.delete(newThreadId);
+        newThreadId = launchedThreadId;
+        this.setDialMode(newThreadId, dialMode);
+        threadLaunched = true;
+      }
+    }
+
     const continuationPrompt = this.buildContinuationPrompt({
       sourceThreadId: request.sourceThreadId,
       newThreadId,
@@ -742,6 +786,7 @@ export class HandoffEngine {
       createdAt,
       continuationPrompt,
       persistedNote,
+      threadLaunched,
     };
     this.handoffHistory.delete(newThreadId);
     this.handoffHistory.set(newThreadId, result);

@@ -641,6 +641,66 @@ test("credential access guard blocks credential-file tool inputs even in auto mo
   assert.equal(allowedNormal.decision, "allow");
 });
 
+test("HandoffEngine launches a real continuation thread via injected launcher and falls back cleanly", async () => {
+  const persistedNotes: HandoffNotePersistPayload[] = [];
+  const launches: Array<{
+    title: string;
+    prompt: string;
+    workspaceRoot?: string | undefined;
+    branch?: string | undefined;
+  }> = [];
+  const engine = new HandoffEngine({
+    onPersistHandoffNote: async (note) => {
+      persistedNotes.push(note);
+    },
+    threadLauncher: async (input) => {
+      launches.push(input);
+      return { threadId: "server-thread-123" };
+    },
+  });
+
+  const launched = await engine.executeHandoff({
+    sourceThreadId: "thread-origin-1",
+    targetDialMode: "oracle",
+    targetWorkspace: "/repo",
+    targetBranch: "feat/handoff",
+    transcript: [{ role: "user", content: "修复 parser.ts 的边界问题" }],
+  });
+  assert.equal(launched.newThreadId, "server-thread-123");
+  assert.equal(launched.threadLaunched, true);
+  assert.equal(engine.getDialMode("server-thread-123"), "oracle");
+  assert.equal(launches.length, 1);
+  assert.match(launches[0]?.prompt ?? "", /parser\.ts/);
+  assert.equal(launches[0]?.workspaceRoot, "/repo");
+  assert.equal(launches[0]?.branch, "feat/handoff");
+  assert.equal(persistedNotes[0]?.newThreadId, "server-thread-123");
+  assert.match(launched.continuationPrompt, /server-thread-123/);
+
+  // Launcher returning null falls back to the generated placeholder ID.
+  const fallbackEngine = new HandoffEngine({
+    threadLauncher: async () => null,
+  });
+  const fallback = await fallbackEngine.executeHandoff({
+    sourceThreadId: "thread-origin-1",
+    transcript: [{ role: "user", content: "继续" }],
+  });
+  assert.equal(fallback.threadLaunched, false);
+  assert.match(fallback.newThreadId, /^handoff-/);
+
+  // Launcher throwing also falls back instead of failing the handoff.
+  const throwingEngine = new HandoffEngine({
+    threadLauncher: async () => {
+      throw new Error("bridge unreachable");
+    },
+  });
+  const thrown = await throwingEngine.executeHandoff({
+    sourceThreadId: "thread-origin-1",
+    transcript: [{ role: "user", content: "继续" }],
+  });
+  assert.equal(thrown.threadLaunched, false);
+  assert.match(thrown.newThreadId, /^handoff-/);
+});
+
 test("HandoffEngine distills multi-turn transcripts into structured summary, persists notes, and enforces Dial mode guards", async () => {
   const transcript: HandoffTranscriptMessage[] = [
     {

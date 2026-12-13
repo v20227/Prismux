@@ -561,6 +561,18 @@ export class PrismuxDaemon {
 
     this.memoryRecallCache = new SessionMemoryRecallCache(this.memoryStore);
     this.handoffEngine = new HandoffEngine({
+      threadLauncher: async (input) => {
+        const bridge = this.coreChiefBridge;
+        if (!bridge.isConfigured() || !input.workspaceRoot) return null;
+        const launched = await bridge.launchWorktreeTask({
+          workspaceRoot: input.workspaceRoot,
+          title: input.title,
+          prompt: input.prompt,
+          ...(input.branch ? { branch: input.branch } : {}),
+          parentThreadId: input.sourceThreadId,
+        });
+        return launched.ok && launched.threadId ? { threadId: launched.threadId } : null;
+      },
       onPersistHandoffNote: async (note) => {
         if (this.running) {
           await this.memoryStore.upsert({
