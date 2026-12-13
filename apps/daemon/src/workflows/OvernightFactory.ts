@@ -511,6 +511,8 @@ export interface OvernightFactoryOptions extends Partial<FactoryInboundConfig> {
   cleanupWorktree?: boolean;
   testTimeoutMs?: number;
   agentTimeoutMs?: number;
+  /** Total Stage B wall-clock budget across all attempts and test runs. */
+  taskDeadlineMs?: number;
   ownerVerified?: boolean;
   machineId?: string;
   now?: () => number;
@@ -526,6 +528,8 @@ export interface FactoryRunOptions {
   cleanupWorktree?: boolean;
   testTimeoutMs?: number;
   agentTimeoutMs?: number;
+  /** Total Stage B wall-clock budget across all attempts and test runs. */
+  taskDeadlineMs?: number;
   ownerVerified?: boolean;
   callerKind?: DispatchCallerKind;
   agentProvider?: string;
@@ -2351,6 +2355,7 @@ export class OvernightFactory {
   private readonly maxSelfHealAttempts: number;
   private readonly cleanupWorktree: boolean;
   private readonly testTimeoutMs: number;
+  private readonly taskDeadlineMs: number | undefined;
   private readonly now: () => number;
 
   private readonly processedMessageIds = new Set<string>();
@@ -2398,6 +2403,12 @@ export class OvernightFactory {
     this.maxSelfHealAttempts = Math.max(1, opts.maxSelfHealAttempts ?? 3);
     this.cleanupWorktree = opts.cleanupWorktree ?? true;
     this.testTimeoutMs = Math.max(500, opts.testTimeoutMs ?? 120_000);
+    this.taskDeadlineMs =
+      opts.taskDeadlineMs !== undefined &&
+      Number.isFinite(opts.taskDeadlineMs) &&
+      opts.taskDeadlineMs > 0
+        ? Math.floor(opts.taskDeadlineMs)
+        : undefined;
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -3135,6 +3146,17 @@ export class OvernightFactory {
     const threadId = stageA.handoff.newThreadId;
     const testTimeoutMs = runOptions?.testTimeoutMs ?? this.testTimeoutMs;
     const maxAttempts = Math.max(1, runOptions?.maxSelfHealAttempts ?? this.maxSelfHealAttempts);
+    const taskDeadlineMs = runOptions?.taskDeadlineMs ?? this.taskDeadlineMs;
+    const taskDeadlineAtMs = taskDeadlineMs !== undefined ? this.now() + taskDeadlineMs : undefined;
+    const remainingTaskMs = (): number | undefined =>
+      taskDeadlineAtMs === undefined ? undefined : Math.max(0, taskDeadlineAtMs - this.now());
+    const assertTaskDeadline = (): void => {
+      if (taskDeadlineAtMs !== undefined && this.now() >= taskDeadlineAtMs) {
+        throw new Error(
+          `OvernightFactory task deadline exceeded (${taskDeadlineMs}ms total budget across attempts and tests).`,
+        );
+      }
+    };
 
     await this.hookBus.emit({
       event: "SessionStart",
@@ -3241,11 +3263,15 @@ export class OvernightFactory {
         if (pre.decision === "block") {
           throw new Error(pre.feedback ?? `PreToolUse blocked command: ${command}`);
         }
+        assertTaskDeadline();
+        const remainingForTest = remainingTaskMs();
         const cmdResult = await this.executeSandboxedCommand(
           command,
           stageA.worktreePath,
           policy,
-          testTimeoutMs,
+          remainingForTest !== undefined
+            ? Math.min(testTimeoutMs, remainingForTest)
+            : testTimeoutMs,
           runOptions?.signal,
         );
         await this.hookBus.emit({
@@ -3272,6 +3298,7 @@ export class OvernightFactory {
       if (runOptions?.signal?.aborted) {
         throw new OvernightTaskCancelledError();
       }
+      assertTaskDeadline();
       attemptsUsed = attempt;
       runOptions?.onProgress?.({
         stage: "running_agent",
@@ -3294,9 +3321,15 @@ export class OvernightFactory {
         testCommand: stageA.repoTarget.testCommand,
         ...(lastTestFailure !== undefined ? { lastTestFailure } : {}),
         ...(routedMeta?.provider ? { routedProvider: routedMeta.provider } : {}),
-        ...(runOptions?.agentTimeoutMs !== undefined
-          ? { timeoutMs: runOptions.agentTimeoutMs }
-          : {}),
+        ...(() => {
+          const remainingMs = remainingTaskMs();
+          const configuredMs = runOptions?.agentTimeoutMs;
+          const effectiveMs =
+            remainingMs !== undefined
+              ? Math.min(configuredMs ?? remainingMs, remainingMs)
+              : configuredMs;
+          return effectiveMs !== undefined ? { timeoutMs: effectiveMs } : {};
+        })(),
         ...(routedMeta?.modelId ? { routedModelId: routedMeta.modelId } : {}),
         ...(runOptions?.signal ? { signal: runOptions.signal } : {}),
         onLog: (message, level = "info") => {

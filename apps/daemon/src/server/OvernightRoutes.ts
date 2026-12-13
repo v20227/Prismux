@@ -7525,6 +7525,7 @@ export class OvernightRouteService {
           : {}),
         maxSelfHealAttempts: this.circuitBreaker.getMaxRetries(),
         agentTimeoutMs: this.circuitBreaker.getTaskTimeoutMs(),
+        taskDeadlineMs: this.circuitBreaker.getTaskTimeoutMs(),
         ownerVerified: true,
         enableOracleReview: config.strategy.oracleReviewEnabled,
         outboundMailer,

@@ -32,16 +32,16 @@
 
 ## §4/§5 点名缺口（表外）
 
-| 项                                                                       | 处置                                                                                                                      | 证据      |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | --------- |
-| argv 明文令牌（--auth-token/--prismux-token）                            | 已关闭：令牌改经子进程环境传递，daemon CLI 支持 env fallback 并保留 argv 兼容                                             | `1a65885` |
-| 本地全新 macOS 机器构建/打包阻塞（tar 强推、vec0.dylib SHA、安装器放行） | 已关闭：三处修复；对应上游 PR #42 仍 OPEN 未合并，本地链含同一修复                                                        | `48cee46` |
-| 打包缺件静默成功（daemon/sqlite-vec 缺失仍出残缺包）                     | 已关闭：默认硬失败，env 豁免                                                                                              | `1ef3aba` |
-| 安全绕行提交曾以 PR #43 提出                                             | 已按用户要求撤回关闭并删远端分支，补丁备份于 `~/Downloads/Prismux-security-fix-withdrawn.patch`；内容已在本地链 `351e4fb` | `351e4fb` |
-| CollectorAndGuard 的 McpTimeoutBreaker 无 open/half-open 状态机          | 未做，记录为残余 R9                                                                                                       | —         |
-| 盲区 2：熔断无任务总 deadline/资源阈值、写盘失败静默吞                   | 未做，记录 R3                                                                                                             | —         |
-| §5.1 ScopedMemoryQueryCache 4 层 TTL 未接线                              | 未做，记录 R6                                                                                                             | —         |
-| §4.4 EffectOutbox lease_expires_at 列未读写、卡死行阻塞同线程            | 未做，记录 R7                                                                                                             | —         |
+| 项                                                                       | 处置                                                                                                                      | 证据                 |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| argv 明文令牌（--auth-token/--prismux-token）                            | 已关闭：令牌改经子进程环境传递，daemon CLI 支持 env fallback 并保留 argv 兼容                                             | `1a65885`            |
+| 本地全新 macOS 机器构建/打包阻塞（tar 强推、vec0.dylib SHA、安装器放行） | 已关闭：三处修复；对应上游 PR #42 仍 OPEN 未合并，本地链含同一修复                                                        | `48cee46`            |
+| 打包缺件静默成功（daemon/sqlite-vec 缺失仍出残缺包）                     | 已关闭：默认硬失败，env 豁免                                                                                              | `1ef3aba`            |
+| 安全绕行提交曾以 PR #43 提出                                             | 已按用户要求撤回关闭并删远端分支，补丁备份于 `~/Downloads/Prismux-security-fix-withdrawn.patch`；内容已在本地链 `351e4fb` | `351e4fb`            |
+| CollectorAndGuard 的 McpTimeoutBreaker 无 open/half-open 状态机          | 未做，记录为残余 R9                                                                                                       | —                    |
+| 盲区 2：熔断无任务总 deadline/资源阈值、写盘失败静默吞                   | 已关闭主体（总 deadline + 写盘失败暴露）；资源阈值维度见 R3 残余                                                          | 本提交（见 R3 更新） |
+| §5.1 ScopedMemoryQueryCache 4 层 TTL 未接线                              | 未做，记录 R6                                                                                                             | —                    |
+| §4.4 EffectOutbox lease_expires_at 列未读写、卡死行阻塞同线程            | 未做，记录 R7                                                                                                             | —                    |
 
 ## 残余台账（明确未实现，不冒充完成）
 
@@ -49,8 +49,11 @@
   未接线，worker 在非 macOS 回退线程模式。依据用户指令"只做 Mac 的内容"。
 - R2：PersistentPtyPool 仍为 spawn+pipe 非真 PTY（resize 仅改环境变量）；
   落盘回放已关，重放终端控制序列保真度受传输层限制。
-- R3：夜间熔断无任务级总 deadline（按次 agent 调用计时）与 CPU/内存/磁盘
-  资源阈值；熔断状态写盘失败仍静默吞。
+- R3（更新）：任务级总 deadline 已实现——Stage B 全部轮次与测试运行共享
+  `taskDeadlineMs` 总预算（生产由 Routes 以熔断器 taskTimeoutMinutes 注入），
+  每轮 agent 超时按剩余预算截断，耗尽即停不再重试；熔断状态写盘失败不再
+  静默：计数并经 snapshot.persistError/persistFailureCount 暴露、支持
+  onPersistError 回调。残余：无 CPU/内存/磁盘资源阈值维度。
 - R4：定时任务全局最小间隔 60s 不变，15 分钟规则仅限个人 AGY interval 型
   （与 AGENTS.md 三档边界口径一致），宣称层面的"≥15 分钟"未全面落地。
 - R5：沙箱出口代理仅覆盖测试命令/agent CLI 的 env 与 SBPL 端口注入；

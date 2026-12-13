@@ -1269,3 +1269,89 @@ test("egress proxy starts before Stage B, feeds spec env, and stops afterwards",
     "egress proxy must be stopped after Stage B",
   );
 });
+
+test("task-level deadline caps per-attempt timeouts and stops retries after the total budget", async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), "prismux-factory-deadline-"));
+  tempDirs.push(rootDir);
+  const repoDir = join(rootDir, "deadline-repo");
+  mkdirSync(repoDir, { recursive: true });
+  runGitRepo(repoDir, ["init", "-b", "main"]);
+  runGitRepo(repoDir, ["config", "user.name", "Deadline Test"]);
+  runGitRepo(repoDir, ["config", "user.email", "deadline@prismux.local"]);
+  writeFileSync(join(repoDir, "app.mjs"), "export const v = 1;\n", "utf8");
+  runGitRepo(repoDir, ["add", "app.mjs"]);
+  runGitRepo(repoDir, ["commit", "-m", "init"]);
+
+  let fakeNow = new Date(2026, 10, 23, 3, 15, 0).getTime();
+  const attemptCalls: number[] = [];
+  const observedTimeouts: Array<number | undefined> = [];
+  const factory = new OvernightFactory({
+    worktreeBaseDir: join(rootDir, "wt"),
+    cleanupWorktree: true,
+    maxSelfHealAttempts: 3,
+    now: () => fakeNow,
+    defaultRepoTarget: {
+      repoPath: repoDir,
+      testCommand: `"${process.execPath}" -e "process.exit(1)"`,
+    },
+    codingExecutor: async (ctx) => {
+      attemptCalls.push(ctx.attempt);
+      observedTimeouts.push(ctx.timeoutMs);
+      // Simulate an attempt that burns the whole total budget.
+      fakeNow += 61_000;
+      return { summary: "noop attempt" };
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      factory.runEmailPipeline(
+        {
+          messageId: "<factory-deadline-001@gmail.com>",
+          from: "fish@gmail.com",
+          to: ["fish+factory@gmail.com"],
+          subject: "#factory Deadline probe",
+          textBody: "deadline probe",
+        },
+        {
+          ignoreTriggerCheck: true,
+          taskDeadlineMs: 60_000,
+          agentTimeoutMs: 120_000,
+        },
+      ),
+    /task deadline exceeded/,
+  );
+  // Per-attempt timeout was capped by the remaining total budget, and no
+  // further attempt (or test run) happened after the budget was exhausted.
+  assert.deepEqual(observedTimeouts, [60_000]);
+  assert.deepEqual(attemptCalls, [1]);
+});
+
+test("circuit breaker persistence failures are counted and surfaced instead of swallowed", async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), "prismux-breaker-persist-"));
+  tempDirs.push(rootDir);
+  const blockerFile = join(rootDir, "blocker");
+  writeFileSync(blockerFile, "not a directory", "utf8");
+
+  const persistErrors: Error[] = [];
+  const fixedNow = new Date(2026, 11, 2, 10, 0, 0).getTime();
+  const breaker = new OvernightCircuitBreaker({
+    filePath: join(blockerFile, "overnight-circuit-breaker.json"),
+    now: () => fixedNow,
+    onPersistError: (error) => {
+      persistErrors.push(error);
+    },
+  });
+
+  const started = breaker.recordRunStarted(fixedNow);
+  assert.equal(started.state.dailyRuns, 1);
+  assert.ok(started.persistError !== null && started.persistError.length > 0);
+  assert.equal(started.persistFailureCount, 1);
+  assert.equal(persistErrors.length, 1);
+
+  const finished = breaker.recordRunFinished({ succeeded: true, nowMs: fixedNow + 1_000 });
+  assert.equal(finished.persistFailureCount, 2);
+  assert.equal(persistErrors.length, 2);
+  // In-memory state still advances despite the unwritable state file.
+  assert.equal(finished.state.consecutiveFailures, 0);
+});

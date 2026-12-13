@@ -55,6 +55,10 @@ export interface OvernightCircuitBreakerSnapshot {
   remainingDailyRuns: number;
   cooldownRemainingMs: number;
   pauseRemainingMs: number;
+  /** Last persistence failure message, or null when the last write succeeded. */
+  persistError: string | null;
+  /** Cumulative count of failed persistence attempts this process lifetime. */
+  persistFailureCount: number;
 }
 
 export interface OvernightCircuitBreakerDecision {
@@ -70,6 +74,8 @@ export interface OvernightCircuitBreakerOptions {
   filePath?: string;
   config?: Partial<OvernightCircuitBreakerConfig>;
   now?: () => number;
+  /** Called when persisting state fails (in-memory state still advances). */
+  onPersistError?: (error: Error) => void;
 }
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -150,8 +156,12 @@ export class OvernightCircuitBreaker {
   private readonly now: () => number;
   private config: OvernightCircuitBreakerConfig;
   private state: OvernightCircuitBreakerState;
+  private readonly onPersistError: ((error: Error) => void) | undefined;
+  private persistError: string | null = null;
+  private persistFailureCount = 0;
 
   constructor(options: OvernightCircuitBreakerOptions = {}) {
+    this.onPersistError = options.onPersistError;
     this.filePath =
       options.filePath ??
       (options.dataDir ? join(options.dataDir, "data", CIRCUIT_BREAKER_FILENAME) : undefined);
@@ -203,6 +213,8 @@ export class OvernightCircuitBreaker {
       remainingDailyRuns,
       cooldownRemainingMs,
       pauseRemainingMs,
+      persistError: this.persistError,
+      persistFailureCount: this.persistFailureCount,
     };
   }
 
@@ -388,8 +400,18 @@ export class OvernightCircuitBreaker {
     if (!this.filePath) return;
     try {
       writeJsonAtomic(this.filePath, this.state);
-    } catch {
-      // Non-fatal persistence failure
+      this.persistError = null;
+    } catch (error) {
+      // Non-fatal for in-memory operation, but no longer silent: the failure is
+      // counted, exposed on the snapshot, and reported to the host callback.
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.persistError = failure.message;
+      this.persistFailureCount += 1;
+      try {
+        this.onPersistError?.(failure);
+      } catch {
+        // A throwing host callback must not break circuit-breaker bookkeeping.
+      }
     }
   }
 }
