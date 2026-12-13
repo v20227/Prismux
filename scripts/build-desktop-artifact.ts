@@ -923,6 +923,18 @@ export class SqliteVecNativeToolError extends Schema.TaggedError<SqliteVecNative
   }
 }
 
+export class PrismuxDaemonStagingError extends Schema.TaggedError<PrismuxDaemonStagingError>()(
+  "PrismuxDaemonStagingError",
+  {
+    reason: Schema.Literal("daemon-build-missing"),
+    searchedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Refusing to package without the Prismux daemon: build not found at ${this.searchedPath}. Run \`pnpm --filter @prismux/daemon build\` first, or set PRISMUX_ALLOW_MISSING_DAEMON=1 for partial dev builds.`;
+  }
+}
+
 export class LinuxIconResizeError extends Schema.TaggedError<LinuxIconResizeError>()(
   "LinuxIconResizeError",
   {
@@ -3157,6 +3169,7 @@ const stagePrismuxDaemon = Effect.fn("desktopArtifact.stagePrismuxDaemon")(funct
   readonly targetDir: string;
   readonly depsTargetDir: string;
   readonly appVersion: string;
+  readonly allowMissing?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -3164,10 +3177,16 @@ const stagePrismuxDaemon = Effect.fn("desktopArtifact.stagePrismuxDaemon")(funct
   const daemonDistDir = path.join(prismuxRoot, "apps/daemon/dist");
   const daemonEntryPath = path.join(daemonDistDir, "cli.js");
   if (!(yield* fs.exists(daemonEntryPath).pipe(Effect.orElseSucceed(() => false)))) {
-    yield* Effect.logWarning(
-      `[desktop-artifact] Prismux daemon build not found at ${daemonEntryPath}; skipping prismux-daemon extraResource.`,
-    );
-    return false;
+    if (input.allowMissing === true) {
+      yield* Effect.logWarning(
+        `[desktop-artifact] Prismux daemon build not found at ${daemonEntryPath}; skipping prismux-daemon extraResource (PRISMUX_ALLOW_MISSING_DAEMON=1).`,
+      );
+      return false;
+    }
+    return yield* new PrismuxDaemonStagingError({
+      reason: "daemon-build-missing",
+      searchedPath: daemonEntryPath,
+    });
   }
 
   yield* fs.makeDirectory(input.targetDir, { recursive: true });
@@ -3230,6 +3249,8 @@ const stagePrismuxDaemon = Effect.fn("desktopArtifact.stagePrismuxDaemon")(funct
   );
   return true;
 });
+
+export { stagePrismuxDaemon };
 
 export function sqliteVecNativeLibraryName(platform: typeof BuildPlatform.Type): string {
   if (platform === "win") return "vec0.dll";
@@ -4868,6 +4889,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     targetDir: path.join(stageProdResourcesDir, "prismux-daemon"),
     depsTargetDir: prismuxDaemonDepsTargetDir,
     appVersion,
+    ...(process.env["PRISMUX_ALLOW_MISSING_DAEMON"] === "1" ? { allowMissing: true } : {}),
   });
   let sqliteVecBundled = false;
   if (options.platform === "win" && options.arch === "x64") {
@@ -4880,14 +4902,25 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
     sqliteVecBundled = true;
   } else if (prismuxDaemonBundled) {
-    const stagedOptional = yield* stageSqliteVecNative({
-      repoRoot,
-      platform: options.platform,
-      arch: options.arch,
-      targetDir: path.join(stageProdResourcesDir, "native", "sqlite-vec"),
-      daemonDepsTargetDir: prismuxDaemonDepsTargetDir,
-    }).pipe(Effect.option);
-    sqliteVecBundled = Option.isSome(stagedOptional);
+    if (process.env["PRISMUX_ALLOW_MISSING_SQLITE_VEC"] === "1") {
+      const stagedOptional = yield* stageSqliteVecNative({
+        repoRoot,
+        platform: options.platform,
+        arch: options.arch,
+        targetDir: path.join(stageProdResourcesDir, "native", "sqlite-vec"),
+        daemonDepsTargetDir: prismuxDaemonDepsTargetDir,
+      }).pipe(Effect.option);
+      sqliteVecBundled = Option.isSome(stagedOptional);
+    } else {
+      yield* stageSqliteVecNative({
+        repoRoot,
+        platform: options.platform,
+        arch: options.arch,
+        targetDir: path.join(stageProdResourcesDir, "native", "sqlite-vec"),
+        daemonDepsTargetDir: prismuxDaemonDepsTargetDir,
+      });
+      sqliteVecBundled = true;
+    }
   }
   let windowsToolsBundled = false;
   if (options.platform === "win") {

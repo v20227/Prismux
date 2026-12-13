@@ -71,6 +71,8 @@ import {
   WSL_RUNTIME_ARCHIVE_NAME,
   findForbiddenPreinstalledOfficialPlugins,
   removeDirectoryWithRetry,
+  PrismuxDaemonStagingError,
+  stagePrismuxDaemon,
   stageSqliteVecNative,
   stageWindowsSevenZipTool,
   wslRuntimeArchiveStem,
@@ -2186,6 +2188,54 @@ it.effect(
           ),
         ),
       );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "stagePrismuxDaemon fails closed when the daemon build is missing and only warns when explicitly allowed",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "prismux-daemon-stage-" });
+      const targetDir = path.join(root, "prod-resources", "prismux-daemon");
+      const depsTargetDir = path.join(root, "prod-resources", "prismux-daemon-deps");
+
+      // Missing daemon build (no apps/daemon/dist/cli.js) must fail closed by default
+      const missingError = yield* stagePrismuxDaemon({
+        repoRoot: root,
+        targetDir,
+        depsTargetDir,
+        appVersion: "0.0.0-test",
+      }).pipe(Effect.flip);
+      assert.instanceOf(missingError, PrismuxDaemonStagingError);
+      assert.equal(missingError.reason, "daemon-build-missing");
+      assert.isTrue(missingError.message.includes("PRISMUX_ALLOW_MISSING_DAEMON=1"));
+
+      // Explicit opt-in preserves the old warn-and-skip partial-dev-build behavior
+      const skipped = yield* stagePrismuxDaemon({
+        repoRoot: root,
+        targetDir,
+        depsTargetDir,
+        appVersion: "0.0.0-test",
+        allowMissing: true,
+      });
+      assert.isFalse(skipped);
+      assert.isFalse(yield* fs.exists(path.join(targetDir, "cli.js")));
+
+      // Present daemon build stages cli.js + manifest
+      const daemonDistDir = path.join(root, "apps", "daemon", "dist");
+      yield* fs.makeDirectory(daemonDistDir, { recursive: true });
+      yield* fs.writeFileString(path.join(daemonDistDir, "cli.js"), "// daemon entry\n");
+      const staged = yield* stagePrismuxDaemon({
+        repoRoot: root,
+        targetDir,
+        depsTargetDir,
+        appVersion: "0.0.0-test",
+      });
+      assert.isTrue(staged);
+      assert.isTrue(yield* fs.exists(path.join(targetDir, "cli.js")));
+      assert.isTrue(yield* fs.exists(path.join(targetDir, "package.json")));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
