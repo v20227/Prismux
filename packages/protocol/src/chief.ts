@@ -318,6 +318,8 @@ export interface ChiefActiveSubagentSummary {
   projectName?: string;
   title: string;
   status: string;
+  /** Latest orchestration run status (absent on older servers); terminal values evidence run outcome. */
+  latestRunStatus?: string;
   provider?: string;
   model?: string;
   branch?: string;

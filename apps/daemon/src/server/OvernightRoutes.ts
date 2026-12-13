@@ -39,7 +39,10 @@ import {
 import type { ChiefSessionManager } from "../chief/ChiefSessionManager.js";
 import type { ChiefThreadManager } from "../chief/ChiefThreadManager.js";
 import type { ChiefIngressDispatcher } from "../chief/ChiefIngressDispatcher.js";
-import type { CoreChiefBridgeClient } from "../chief/CoreChiefBridgeClient.js";
+import type {
+  CoreChiefBridgeClient,
+  CoreChiefStatusResponse,
+} from "../chief/CoreChiefBridgeClient.js";
 import type { DesktopIpcDispatchHub } from "../dispatch/DesktopIpcDispatchHub.js";
 import {
   AntigravityGuardDeniedError,
@@ -2474,6 +2477,105 @@ function renderOAuthCallbackHtml(options: { ok: boolean; title: string; detail: 
  * Self-contained Overnight Factory control service managing non-secret JSON config,
  * write-only AES-256-GCM credentials, Gmail OAuth2, IMAP/SMTP, and Tencent Agent Mail CLI.
  */
+export interface LaunchedThreadCircuitOutcome {
+  readonly succeeded: boolean;
+  readonly cancelled?: boolean;
+}
+
+const LAUNCHED_THREAD_WATCH_POLL_MS = 15_000;
+const LAUNCHED_THREAD_WATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+const LAUNCHED_THREAD_ACTIVE_STATUSES = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+export async function watchLaunchedThreadCircuitOutcome(input: {
+  readonly threadId: string;
+  readonly fetchStatus: () => Promise<CoreChiefStatusResponse>;
+  readonly onFinished: (outcome: LaunchedThreadCircuitOutcome) => void;
+  readonly pollIntervalMs?: number;
+  readonly timeoutMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}): Promise<void> {
+  const now = input.now ?? Date.now;
+  const sleep =
+    input.sleep ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      }));
+  const pollIntervalMs = input.pollIntervalMs ?? LAUNCHED_THREAD_WATCH_POLL_MS;
+  const startedAtMs = now();
+  const deadlineMs = startedAtMs + (input.timeoutMs ?? LAUNCHED_THREAD_WATCH_TIMEOUT_MS);
+  let sawActive = false;
+  for (;;) {
+    let status: CoreChiefStatusResponse | null = null;
+    try {
+      status = await input.fetchStatus();
+    } catch {
+      status = null;
+    }
+    if (status?.ok === true) {
+      const entry = status.activeSubagents.find((item) => item.threadId === input.threadId);
+      if (entry === undefined) {
+        // Missing across a grace window means the thread ended unobserved: neutral finish.
+        if (sawActive || now() - startedAtMs > pollIntervalMs * 2) {
+          input.onFinished({ succeeded: false, cancelled: true });
+          return;
+        }
+      } else if (entry.latestRunStatus !== undefined) {
+        if (entry.latestRunStatus === "completed") {
+          input.onFinished({ succeeded: true });
+          return;
+        }
+        if (entry.latestRunStatus === "cancelled") {
+          input.onFinished({ succeeded: false, cancelled: true });
+          return;
+        }
+        if (
+          entry.latestRunStatus === "failed" ||
+          entry.latestRunStatus === "interrupted" ||
+          entry.latestRunStatus === "rolled_back"
+        ) {
+          input.onFinished({ succeeded: false });
+          return;
+        }
+        if (LAUNCHED_THREAD_ACTIVE_STATUSES.has(entry.latestRunStatus)) {
+          sawActive = true;
+        }
+      } else if (entry.status === "completed") {
+        input.onFinished({ succeeded: true });
+        return;
+      } else if (entry.status === "cancelled") {
+        input.onFinished({ succeeded: false, cancelled: true });
+        return;
+      } else if (
+        entry.status === "failed" ||
+        entry.status === "interrupted" ||
+        entry.status === "rolled_back"
+      ) {
+        input.onFinished({ succeeded: false });
+        return;
+      } else if (LAUNCHED_THREAD_ACTIVE_STATUSES.has(entry.status)) {
+        sawActive = true;
+      } else if (sawActive && entry.status === "idle") {
+        // Older servers expose no run outcome: active -> idle is a neutral finish.
+        input.onFinished({ succeeded: false, cancelled: true });
+        return;
+      }
+    }
+    if (now() >= deadlineMs) {
+      input.onFinished({ succeeded: false });
+      return;
+    }
+    await sleep(pollIntervalMs);
+  }
+}
+
 export class OvernightRouteService {
   private readonly dataDir: string;
   private readonly configPath: string;
@@ -7172,6 +7274,35 @@ export class OvernightRouteService {
               persistNow: true,
             });
             this.appendRun(launchedRecord);
+            const bridge = this.coreChiefBridge;
+            if (bridge !== undefined) {
+              void watchLaunchedThreadCircuitOutcome({
+                threadId: launched.threadId,
+                fetchStatus: () => bridge.getStatus(),
+                onFinished: (outcome) => {
+                  const completedAt = this.now();
+                  this.circuitBreaker.recordRunFinished({
+                    succeeded: outcome.succeeded,
+                    ...(outcome.cancelled === true ? { cancelled: true } : {}),
+                    nowMs: completedAt,
+                  });
+                  const record = this.runs.find((run) => run.id === runId);
+                  if (record !== undefined && record.status === "running") {
+                    record.status = outcome.cancelled
+                      ? "cancelled"
+                      : outcome.succeeded
+                        ? "completed"
+                        : "failed";
+                    record.stage = record.status;
+                    record.completedAt = completedAt;
+                    if (record.status === "failed" && record.errorMessage === null) {
+                      record.errorMessage = "夜间工场可见线程运行失败（由熔断器轮询判定）。";
+                    }
+                    this.persistRuns();
+                  }
+                },
+              }).catch(() => undefined);
+            }
             executedCount += 1;
             newRuns.push(launchedRecord);
             await adapter.acknowledgeProcessed?.(email.messageId);

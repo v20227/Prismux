@@ -1227,6 +1227,26 @@ const statusRoute = HttpRouter.add(
         ) {
           return null;
         }
+        const shellRecords = yield* threadManagement
+          .getThreadRecords(entry.id, ["runs"])
+          .pipe(Effect.orElseSucceed(() => null));
+        const latestRun =
+          shellRecords?.runs.find(
+            (run) =>
+              shell?.latestRunId !== null &&
+              shell?.latestRunId !== undefined &&
+              run.id === shell.latestRunId,
+          ) ??
+          (shellRecords?.runs ?? []).reduce<
+            NonNullable<typeof shellRecords>["runs"][number] | undefined
+          >(
+            (latest, run) =>
+              latest === undefined ||
+              DateTime.toEpochMillis(run.requestedAt) > DateTime.toEpochMillis(latest.requestedAt)
+                ? run
+                : latest,
+            undefined,
+          );
         let displayTitle = entry.title;
         if (entry.projectId !== project.id) {
           const targetProjectOpt = yield* projectService
@@ -1241,6 +1261,7 @@ const statusRoute = HttpRouter.add(
           projectId: entry.projectId,
           title: displayTitle,
           status: shell?.activityRunStatus ?? shell?.status ?? "idle",
+          ...(latestRun ? { latestRunStatus: latestRun.status } : {}),
           provider: shell?.modelSelection.instanceId ?? "antigravity",
           model: shell?.modelSelection.model ?? "default",
           ...(shell?.branch ? { branch: shell.branch } : {}),

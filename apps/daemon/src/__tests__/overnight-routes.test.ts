@@ -28,14 +28,120 @@ import {
   parseAgentMailListMessages,
   parseAgentMailMeOutput,
   resolveEffectiveSmtpFromAddress,
+  watchLaunchedThreadCircuitOutcome,
+  type LaunchedThreadCircuitOutcome,
 } from "../server/OvernightRoutes.js";
 import { ChiefThreadManager } from "../chief/ChiefThreadManager.js";
+import type { CoreChiefStatusResponse } from "../chief/CoreChiefBridgeClient.js";
+import { OvernightCircuitBreaker } from "../workflows/OvernightCircuitBreaker.js";
 
 const assert: typeof NodeAssert = NodeAssert;
 const { describe, it } = NodeTest;
 const FIXED_TEST_EPOCH_MS = 1_763_000_000_000;
 
 describe("OvernightRouteService & /v1/overnight/* API (encrypted credentials, OAuth2, whitelist & mail)", () => {
+  const makeWatcherStatus = (
+    entries: ReadonlyArray<{
+      readonly status: string;
+      readonly latestRunStatus?: string;
+    }>,
+  ): CoreChiefStatusResponse => ({
+    ok: true,
+    mainThreadRunning: false,
+    activeSubagents: entries.map((entry) => ({
+      threadId: "th-1",
+      projectId: "proj-1",
+      title: "夜间工场线程",
+      status: entry.status,
+      ...(entry.latestRunStatus !== undefined ? { latestRunStatus: entry.latestRunStatus } : {}),
+      updatedAt: FIXED_TEST_EPOCH_MS,
+    })),
+    publicStatuses: [],
+  });
+
+  const makeWatcherHarness = (statuses: ReadonlyArray<CoreChiefStatusResponse>) => {
+    let nowMs = FIXED_TEST_EPOCH_MS;
+    let index = 0;
+    const outcomes: LaunchedThreadCircuitOutcome[] = [];
+    return {
+      outcomes,
+      run: async (
+        onFinished: (outcome: LaunchedThreadCircuitOutcome) => void = (outcome) => {
+          outcomes.push(outcome);
+        },
+      ) =>
+        watchLaunchedThreadCircuitOutcome({
+          threadId: "th-1",
+          fetchStatus: async () =>
+            statuses[Math.min(index++, statuses.length - 1)] as CoreChiefStatusResponse,
+          onFinished,
+          pollIntervalMs: 1_000,
+          timeoutMs: 60_000,
+          now: () => nowMs,
+          sleep: async (ms) => {
+            nowMs += ms;
+          },
+        }),
+    };
+  };
+
+  it("v5 launched-thread watcher reports terminal run outcomes to the circuit breaker path", async () => {
+    const running = makeWatcherStatus([{ status: "running", latestRunStatus: "running" }]);
+
+    const completed = makeWatcherHarness([
+      running,
+      makeWatcherStatus([{ status: "idle", latestRunStatus: "completed" }]),
+    ]);
+    await completed.run();
+    assert.deepEqual(completed.outcomes, [{ succeeded: true }]);
+
+    const failed = makeWatcherHarness([
+      running,
+      makeWatcherStatus([{ status: "idle", latestRunStatus: "failed" }]),
+    ]);
+    await failed.run();
+    assert.deepEqual(failed.outcomes, [{ succeeded: false }]);
+
+    const cancelled = makeWatcherHarness([
+      makeWatcherStatus([]),
+      running,
+      makeWatcherStatus([{ status: "idle", latestRunStatus: "cancelled" }]),
+    ]);
+    await cancelled.run();
+    assert.deepEqual(cancelled.outcomes, [{ succeeded: false, cancelled: true }]);
+
+    // Older servers without latestRunStatus: active -> idle is a neutral finish.
+    const legacy = makeWatcherHarness([
+      makeWatcherStatus([{ status: "running" }]),
+      makeWatcherStatus([{ status: "idle" }]),
+    ]);
+    await legacy.run();
+    assert.deepEqual(legacy.outcomes, [{ succeeded: false, cancelled: true }]);
+  });
+
+  it("v5 watcher failures feed consecutive-failure tripping (recordRunFinished blind spot regression)", async () => {
+    const breaker = new OvernightCircuitBreaker({ now: () => FIXED_TEST_EPOCH_MS });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const attemptNow = FIXED_TEST_EPOCH_MS + attempt * 1_000;
+      breaker.recordRunStarted(attemptNow);
+      const harness = makeWatcherHarness([
+        makeWatcherStatus([{ status: "running", latestRunStatus: "running" }]),
+        makeWatcherStatus([{ status: "idle", latestRunStatus: "failed" }]),
+      ]);
+      await harness.run((outcome) => {
+        breaker.recordRunFinished({
+          succeeded: outcome.succeeded,
+          ...(outcome.cancelled === true ? { cancelled: true } : {}),
+          nowMs: attemptNow,
+        });
+      });
+    }
+    const snapshot = breaker.getSnapshot(FIXED_TEST_EPOCH_MS + 3_000);
+    assert.equal(snapshot.state.consecutiveFailures, 3);
+    assert.equal(snapshot.tripped, true);
+    assert.ok(snapshot.state.pausedUntil !== null);
+  });
+
   it("persists non-secret config in JSON and seals all mail secrets write-only into overnight-factory.enc", async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pmx-overnight-cred-"));
     try {
