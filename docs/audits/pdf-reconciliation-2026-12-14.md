@@ -56,8 +56,12 @@
 - R5：沙箱出口代理仅覆盖测试命令/agent CLI 的 env 与 SBPL 端口注入；
   插件 worker egress 已按权限收紧，但插件出站到任意端点（有 network:outbound
   时）仍放行，无域名级策略。
-- R6：ScopedMemoryQueryCache（256 槽/300s TTL/4 级命中）仍零生产引用；
-  Embedding 需外部兼容端点配置，未配置时诚实降级纯 FTS（非内置模型）。
+- R6（更新）：ScopedMemoryQueryCache 已接线进 SqliteMemoryStore.query
+  生产路径——仅 transport 校验作用域（显式 trustedCallerScope）入缓存，
+  optionScope 编码 namespaces/kinds/limit/mode，命中响应 clone 防污染，
+  upsert/upsertBatch/softDelete/compact(有清除时) 全量失效，
+  `getQueryCacheStats()` 暴露计数，config.queryCache 可关。残余：Embedding
+  仍需外部兼容端点配置，未配置时诚实降级纯 FTS（非内置模型）。
 - R7：无真正断点续跑——daemon/server 重启将未完成运行标失败/Cancelled
   （孤儿已计入熔断，靠手动重跑）；Outbox lease_expires_at 未实现回收。
 - R8：CI 未覆盖 apps/server（534 文件）与 apps/web（777 文件）全量测试套件，

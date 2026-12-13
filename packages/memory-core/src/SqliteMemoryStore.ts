@@ -30,6 +30,11 @@ import {
   type SqliteVecLoadStatus,
 } from "./sqliteVecResolver.js";
 import type { EmbeddingProvider } from "./embeddingProvider.js";
+import {
+  ScopedMemoryQueryCache,
+  type ScopedQueryCacheOptions,
+  type ScopedQueryCacheStats,
+} from "./SessionMemoryRecallCache.js";
 import type { ListEntriesOptions, MemoryStore, MemoryStoreConfig } from "./types.js";
 import { generateUlid } from "./ulid.js";
 
@@ -71,6 +76,12 @@ export interface MemoryCompactResult {
 export interface SqliteMemoryStoreConfig extends MemoryStoreConfig {
   /** Optional built-in embedding generator; when absent, recall stays FTS-only. */
   embeddingProvider?: EmbeddingProvider;
+  /**
+   * Scope-isolated short-TTL query result cache (default: enabled, 256 slots / 300s).
+   * Only transport-verified queries (explicit trustedCallerScope) are cached;
+   * every mutation invalidates the whole cache. Pass false to disable.
+   */
+  queryCache?: ScopedMemoryQueryCache<MemoryQueryResponse> | ScopedQueryCacheOptions | false;
   /** Whether to attempt loading the `sqlite-vec` extension (default: true). */
   loadVectorExtension?: boolean;
   /** Optional explicit extension shared-library path override (for testing/packaging). */
@@ -454,6 +465,7 @@ export class SqliteMemoryStore implements MemoryStore {
   private vecSource: SqliteVecCandidateSource | null = null;
   private vecLoadError: string | null = null;
   private maintenanceTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly queryCache: ScopedMemoryQueryCache<MemoryQueryResponse> | null;
 
   constructor(config: SqliteMemoryStoreConfig) {
     if (!Number.isInteger(config.embeddingDimensions) || config.embeddingDimensions <= 0) {
@@ -462,6 +474,20 @@ export class SqliteMemoryStore implements MemoryStore {
       );
     }
     this.config = config;
+    this.queryCache =
+      config.queryCache === false
+        ? null
+        : config.queryCache instanceof ScopedMemoryQueryCache
+          ? config.queryCache
+          : new ScopedMemoryQueryCache<MemoryQueryResponse>(config.queryCache ?? {});
+  }
+
+  getQueryCacheStats(): ScopedQueryCacheStats | null {
+    return this.queryCache?.stats() ?? null;
+  }
+
+  private invalidateQueryCache(): void {
+    this.queryCache?.invalidateAll();
   }
 
   isVectorSearchEnabled(): boolean {
@@ -948,7 +974,9 @@ export class SqliteMemoryStore implements MemoryStore {
       embedding ?? (await this.generateEmbeddings([`${input.title}\n${input.content}`]))[0];
     const prepared = this.validateAndNormalizeUpsert(input, effectiveEmbedding);
     const now = Date.now();
-    return runInTransaction(db, () => this.upsertSingleInTransaction(db, prepared, now));
+    const result = runInTransaction(db, () => this.upsertSingleInTransaction(db, prepared, now));
+    this.invalidateQueryCache();
+    return result;
   }
 
   /**
@@ -985,13 +1013,15 @@ export class SqliteMemoryStore implements MemoryStore {
       this.validateAndNormalizeUpsert(item.input, item.embedding ?? generatedByIndex.get(index)),
     );
     const now = Date.now();
-    return runInTransaction(db, () => {
-      const results: MemoryEntry[] = new Array(preparedItems.length);
+    const results = runInTransaction(db, () => {
+      const entries: MemoryEntry[] = new Array(preparedItems.length);
       for (let i = 0; i < preparedItems.length; i += 1) {
-        results[i] = this.upsertSingleInTransaction(db, preparedItems[i]!, now);
+        entries[i] = this.upsertSingleInTransaction(db, preparedItems[i]!, now);
       }
-      return results;
+      return entries;
     });
+    this.invalidateQueryCache();
+    return results;
   }
 
   async softDelete(id: string, deletedAt?: number): Promise<boolean> {
@@ -1001,7 +1031,7 @@ export class SqliteMemoryStore implements MemoryStore {
       throw new RangeError(`Invalid deletedAt timestamp: ${String(deletedAt)}`);
     }
 
-    return runInTransaction(db, () => {
+    const deleted = runInTransaction(db, () => {
       const existingRow = this.prepareCached(
         db,
         "SELECT rowid, deleted_at FROM memory_entries WHERE id = ? LIMIT 1",
@@ -1029,6 +1059,10 @@ export class SqliteMemoryStore implements MemoryStore {
 
       return true;
     });
+    if (deleted) {
+      this.invalidateQueryCache();
+    }
+    return deleted;
   }
 
   async getById(id: string, trustedCallerScope: CallerScope): Promise<MemoryEntry | null> {
@@ -1341,6 +1375,30 @@ export class SqliteMemoryStore implements MemoryStore {
     const candidateLimit = Math.min(SQLITE_VEC_MAX_K, Math.max(limit * 10, 100));
     const cleanedQuery = request.query.replace(/\0/g, "").trim();
 
+    // Only transport-verified queries (explicit trustedCallerScope) may use the
+    // result cache; payload-derived scopes are never keyed into it.
+    const cacheOptionScope = `ns=${[...(request.namespaces ?? [])].sort().join(",")}|kinds=${[...(request.kinds ?? [])].sort().join(",")}|limit=${limit}|mode=${mode}`;
+    const cacheLookup = (embedding: readonly number[] | null): MemoryQueryResponse | null => {
+      if (this.queryCache === null || trustedCallerScope === undefined) {
+        return null;
+      }
+      try {
+        const hit = this.queryCache.get(cleanedQuery, trustedCallerScope, {
+          optionScope: cacheOptionScope,
+          embedding,
+        });
+        return hit?.[0] !== undefined ? structuredClone(hit[0]) : null;
+      } catch {
+        return null;
+      }
+    };
+    const cachedBeforeEmbedding = cacheLookup(
+      queryEmbedding !== undefined ? Array.from(queryEmbedding) : null,
+    );
+    if (cachedBeforeEmbedding !== null) {
+      return cachedBeforeEmbedding;
+    }
+
     let effectiveQueryEmbedding = queryEmbedding;
     if (
       effectiveQueryEmbedding === undefined &&
@@ -1360,6 +1418,14 @@ export class SqliteMemoryStore implements MemoryStore {
     }
 
     if (validatedQueryVec !== undefined && mode !== "fts") {
+      const cachedWithEmbedding = cacheLookup(Array.from(validatedQueryVec));
+      if (cachedWithEmbedding !== null) {
+        return cachedWithEmbedding;
+      }
+    }
+
+    let response: MemoryQueryResponse | undefined;
+    if (validatedQueryVec !== undefined && mode !== "fts") {
       const vecHits = this.executeVectorQuery(
         db,
         validatedQueryVec,
@@ -1370,41 +1436,60 @@ export class SqliteMemoryStore implements MemoryStore {
 
       if (mode === "vector" || cleanedQuery.length === 0) {
         const sliced = this.enforceScopeFilter(vecHits, scopeClause).slice(0, limit);
-        return {
+        response = {
           hits: sliced,
           totalCandidates: vecHits.length,
           degradedToFtsOnly: false,
         };
+      } else {
+        const ftsHits = this.executeLexicalQuery(
+          db,
+          cleanedQuery,
+          scopeClause,
+          kindClause,
+          candidateLimit,
+        );
+
+        const fused = this.fuseRrf(ftsHits, vecHits);
+        const safeFused = this.enforceScopeFilter(fused, scopeClause);
+        response = {
+          hits: safeFused.slice(0, limit),
+          totalCandidates: safeFused.length,
+          degradedToFtsOnly: false,
+        };
       }
+    }
 
-      const ftsHits = this.executeLexicalQuery(
-        db,
-        cleanedQuery,
-        scopeClause,
-        kindClause,
-        candidateLimit,
-      );
+    if (response === undefined) {
+      const lexicalHits =
+        cleanedQuery.length > 0
+          ? this.executeLexicalQuery(db, cleanedQuery, scopeClause, kindClause, candidateLimit)
+          : [];
+      const safeLexical = this.enforceScopeFilter(lexicalHits, scopeClause);
 
-      const fused = this.fuseRrf(ftsHits, vecHits);
-      const safeFused = this.enforceScopeFilter(fused, scopeClause);
-      return {
-        hits: safeFused.slice(0, limit),
-        totalCandidates: safeFused.length,
-        degradedToFtsOnly: false,
+      response = {
+        hits: safeLexical.slice(0, limit),
+        totalCandidates: safeLexical.length,
+        degradedToFtsOnly: true,
       };
     }
 
-    const lexicalHits =
-      cleanedQuery.length > 0
-        ? this.executeLexicalQuery(db, cleanedQuery, scopeClause, kindClause, candidateLimit)
-        : [];
-    const safeLexical = this.enforceScopeFilter(lexicalHits, scopeClause);
-
-    return {
-      hits: safeLexical.slice(0, limit),
-      totalCandidates: safeLexical.length,
-      degradedToFtsOnly: true,
-    };
+    if (this.queryCache !== null && trustedCallerScope !== undefined) {
+      try {
+        this.queryCache.put(cleanedQuery, [structuredClone(response)], trustedCallerScope, {
+          optionScope: cacheOptionScope,
+          embedding:
+            validatedQueryVec !== undefined
+              ? Array.from(validatedQueryVec)
+              : queryEmbedding !== undefined
+                ? Array.from(queryEmbedding)
+                : null,
+        });
+      } catch {
+        // Cache failures must never break recall.
+      }
+    }
+    return response;
   }
 
   private scheduleDailyMaintenance(): void {
@@ -1506,6 +1591,10 @@ export class SqliteMemoryStore implements MemoryStore {
           Number(oldSnapshotsRes.changes ?? 0) + Number(overflowSnapshotsRes.changes ?? 0),
       };
     });
+
+    if (purgedTombstones > 0) {
+      this.invalidateQueryCache();
+    }
 
     let walCheckpointed = false;
     let incrementalVacuumRan = false;
