@@ -1150,3 +1150,108 @@ test("executeSandboxedCommand enforces sandbox-exec write isolation on macOS", a
   assert.notEqual(outside.exitCode, 0);
   assert.equal(existsSync(outsideFile), false);
 });
+
+test("egress proxy starts before Stage B, feeds spec env, and stops afterwards", async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), "prismux-factory-egress-"));
+  tempDirs.push(rootDir);
+  const repoDir = join(rootDir, "math-toolbox");
+  const worktreesDir = join(rootDir, "factory-worktrees");
+  mkdirSync(repoDir, { recursive: true });
+  runGitRepo(repoDir, ["init", "-b", "main"]);
+  runGitRepo(repoDir, ["config", "user.name", "Prismux Test"]);
+  runGitRepo(repoDir, ["config", "user.email", "test@prismux.local"]);
+  writeFileSync(
+    join(repoDir, "math.mjs"),
+    ["export function add(a, b) {", "  return a + b;", "}", ""].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    join(repoDir, "math.test.mjs"),
+    [
+      'import assert from "node:assert/strict";',
+      'import { test } from "node:test";',
+      'import { add } from "./math.mjs";',
+      "",
+      'test("add computes arithmetic sum", () => {',
+      "  assert.equal(add(2, 3), 5);",
+      "});",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  runGitRepo(repoDir, ["add", "math.mjs", "math.test.mjs"]);
+  runGitRepo(repoDir, ["commit", "-m", "chore: initial math module"]);
+
+  const memoryStore = new SqliteMemoryStore({
+    dbPath: join(rootDir, "data", "memory.db"),
+    machineId: "factory-egress-test",
+    embeddingDimensions: 768,
+    enableWal: true,
+  });
+  await memoryStore.initialize();
+  cleanups.push(async () => {
+    await memoryStore.close();
+  });
+  await memoryStore.upsert({
+    namespace: "workspace/math-toolbox",
+    kind: "fact",
+    title: "math-toolbox architecture",
+    content: "Pure ESM math module verified with node:test.",
+    sourceRef: "repo:math-toolbox:spec",
+    importance: 0.9,
+    machineId: "factory-egress-test",
+  });
+
+  let capturedProxyPort: number | undefined;
+  const factory = new OvernightFactory({
+    mode: "gmail-oauth2",
+    matchAliasOrTag: "#factory",
+    memoryStore,
+    worktreeBaseDir: worktreesDir,
+    cleanupWorktree: true,
+    egressEnabled: true,
+    allowedDomains: ["example.com"],
+    defaultRepoTarget: {
+      repoPath: repoDir,
+      repoSlug: "math-toolbox",
+      workspaceNamespace: "workspace/math-toolbox",
+      testCommand: "node --test math.test.mjs",
+    },
+    codingExecutor: async (ctx) => {
+      capturedProxyPort = ctx.sandboxPolicy.egress.proxyPort;
+      assert.equal(typeof capturedProxyPort, "number");
+      assert.equal(ctx.isolationSpec.env["HTTPS_PROXY"], `http://127.0.0.1:${capturedProxyPort}`);
+      assert.equal(ctx.isolationSpec.env["HTTP_PROXY"], `http://127.0.0.1:${capturedProxyPort}`);
+      await ctx.tools.writeFile(
+        "math.mjs",
+        [
+          "// egress lifecycle regression fixture",
+          "export function add(a, b) {",
+          "  return a + b;",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      return {
+        summary: "egress proxy lifecycle fixture change",
+        modifiedFiles: ["math.mjs"],
+      };
+    },
+  });
+
+  const result = await factory.runEmailPipeline({
+    messageId: "<factory-egress-001@gmail.com>",
+    from: "Fish <fish@gmail.com>",
+    to: ["fish+factory@gmail.com"],
+    subject: "[Idea] #factory Tidy math module",
+    labels: ["INBOX", "#factory"],
+    receivedAt: new Date(2026, 10, 23, 3, 15, 0).getTime(),
+    textBody: "请整理 math.mjs 并确保 node --test math.test.mjs 通过。",
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(typeof capturedProxyPort, "number");
+  await assert.rejects(
+    () => fetch(`http://127.0.0.1:${capturedProxyPort}/`),
+    "egress proxy must be stopped after Stage B",
+  );
+});

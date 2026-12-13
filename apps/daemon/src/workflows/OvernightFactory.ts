@@ -52,6 +52,7 @@ import {
 } from "../hooks/LifecycleHookBus.js";
 import {
   WorktreeSandbox,
+  type SandboxEgressProxy,
   type SandboxIsolationSpec,
   type WorktreeSandboxPolicy,
 } from "../sandbox/WorktreeSandbox.js";
@@ -2971,6 +2972,9 @@ export class OvernightFactory {
     };
   }
 
+  // Egress proxy lifecycle: when the run policy enables egress, a local proxy is
+  // started before Stage B and stopped on every exit path; its port is written
+  // back into the inner policy so specs/env/SBPL all point at the live proxy.
   private async runStageB(
     jobId: string,
     email: InboundEmailMessage,
@@ -2985,6 +2989,59 @@ export class OvernightFactory {
     runOptions: FactoryRunOptions | undefined,
     onWorktreeCreated: () => void,
     routedMeta?: { provider: string; modelId: string },
+  ): Promise<{
+    baseBranch: string;
+    baseCommitSha: string;
+    commitSha: string;
+    diff: string;
+    changedFiles: FactoryChangedFileStat[];
+    testOutput: string;
+    testPassed: boolean;
+    attemptsUsed: number;
+    codingSummary?: string;
+    tokenStats?: Partial<MorningReportTokenStats>;
+  }> {
+    const policyForEgress = this.sandbox.createPolicy({
+      worktreePath: stageA.worktreePath,
+      writableTempDirs: runOptions?.writableTempDirs ?? this.writableTempDirs,
+      egressEnabled: runOptions?.egressEnabled ?? this.egressEnabled,
+      allowedDomains: runOptions?.allowedDomains ?? this.allowedDomains,
+    });
+    if (!policyForEgress.egress.enabled) {
+      return this.runStageBInner(jobId, email, stageA, runOptions, onWorktreeCreated, routedMeta);
+    }
+    const egressProxy = this.sandbox.createEgressProxy(policyForEgress);
+    await egressProxy.start();
+    try {
+      return await this.runStageBInner(
+        jobId,
+        email,
+        stageA,
+        runOptions,
+        onWorktreeCreated,
+        routedMeta,
+        egressProxy,
+      );
+    } finally {
+      await egressProxy.stop().catch(() => undefined);
+    }
+  }
+
+  private async runStageBInner(
+    jobId: string,
+    email: InboundEmailMessage,
+    stageA: {
+      cleanedEmailText: string;
+      repoTarget: FactoryRepoTarget;
+      memoryHits: MemoryQueryHit[];
+      branchName: string;
+      worktreePath: string;
+      handoff: HandoffExecutionResult;
+    },
+    runOptions: FactoryRunOptions | undefined,
+    onWorktreeCreated: () => void,
+    routedMeta?: { provider: string; modelId: string },
+    egressProxy?: SandboxEgressProxy,
   ): Promise<{
     baseBranch: string;
     baseCommitSha: string;
@@ -3054,6 +3111,9 @@ export class OvernightFactory {
       egressEnabled: runOptions?.egressEnabled ?? this.egressEnabled,
       allowedDomains: runOptions?.allowedDomains ?? this.allowedDomains,
     });
+    if (egressProxy !== undefined) {
+      policy.egress.proxyPort = egressProxy.getPort();
+    }
     const isolationSpec = this.sandbox.buildIsolationSpec(policy, process.execPath, []);
 
     const sessionId = `factory-sess-${jobId}`;

@@ -360,10 +360,13 @@ test("buildIsolationSpec generates valid specs for Linux bwrap, macOS sandbox-ex
   const darwinProxySpec = buildIsolationSpec(darwinProxyPolicy, "curl", ["https://github.com"]);
   assert.ok(darwinProxySpec.sbplProfile !== undefined);
   assert.match(darwinProxySpec.sbplProfile, /\(deny network-outbound\)/);
+  // sandbox-exec only accepts `localhost` (or `*`) as the remote host; an
+  // `127.0.0.1` literal makes the whole profile fail to load.
   assert.match(
     darwinProxySpec.sbplProfile,
-    /\(allow network-outbound \(remote ip "127\.0\.0\.1:28080"\)\)/,
+    /\(allow network-outbound \(remote ip "localhost:28080"\)\)/,
   );
+  assert.equal(darwinProxySpec.sbplProfile.includes("127.0.0.1:"), false);
 
   // 3. Windows restricted token + env sanitization & isolation
   const winPolicyOffline = sandbox.createPolicy({

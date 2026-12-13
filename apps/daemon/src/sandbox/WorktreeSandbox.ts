@@ -338,12 +338,10 @@ function buildSbplProfile(policy: WorktreeSandboxPolicy, proxyPort: number | und
   if (!policy.egress.enabled) {
     lines.push("(deny network-outbound)");
     if (proxyPort !== undefined) {
-      lines.push(`(allow network-outbound (remote ip "127.0.0.1:${proxyPort}"))`);
       lines.push(`(allow network-outbound (remote ip "localhost:${proxyPort}"))`);
     }
   } else if (proxyPort !== undefined) {
     lines.push("(deny network-outbound)");
-    lines.push(`(allow network-outbound (remote ip "127.0.0.1:${proxyPort}"))`);
     lines.push(`(allow network-outbound (remote ip "localhost:${proxyPort}"))`);
   }
 
