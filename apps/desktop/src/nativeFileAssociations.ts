@@ -637,7 +637,10 @@ export function sanitizeSuggestedFileName(
   rawName: string | null | undefined,
   fallbackPath: string,
 ): string {
-  const fallback = NodePath.basename(fallbackPath).replace(CONTROL_CHARS_RE, "").trim() || "file";
+  const fallback =
+    NodePath.basename(fallbackPath.replace(/[/\\]+/g, "/"))
+      .replace(CONTROL_CHARS_RE, "")
+      .trim() || "file";
   if (typeof rawName !== "string") return fallback;
   const cleaned = NodePath.basename(rawName.replace(/[/\\]+/g, "/"))
     .replace(CONTROL_CHARS_RE, "")
@@ -703,7 +706,7 @@ export function normalizeFriendlyBrowserName(
     return trimmed;
   }
   if (typeof executablePath === "string" && executablePath.trim().length > 0) {
-    const exeName = NodePath.basename(executablePath.trim()).toLowerCase();
+    const exeName = NodePath.basename(executablePath.trim().replace(/[/\\]+/g, "/")).toLowerCase();
     const known = KNOWN_BROWSER_NAMES[exeName];
     if (known) return known;
     const stem = exeName.replace(/\.exe$/i, "");

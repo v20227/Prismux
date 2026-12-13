@@ -510,6 +510,8 @@ it.effect("closes connections beyond a forward's limit without tunnelling them",
                 socket.once("data", () => resolve(socket));
                 socket.write(Uint8Array.of(1));
               });
+              // Over-limit sockets are reset by the tunnel; that is not a test failure.
+              socket.on("error", () => undefined);
             }),
         ),
         (socket) => Effect.sync(() => socket.destroy()),
@@ -521,6 +523,7 @@ it.effect("closes connections beyond a forward's limit without tunnelling them",
         new Promise<boolean>((resolve) => {
           const socket = NodeNet.connect(forward.localPort, "127.0.0.1");
           socket.on("close", () => resolve(true));
+          socket.on("error", () => resolve(true));
           socket.on("data", () => resolve(false));
           socket.write(Uint8Array.of(2));
         }),

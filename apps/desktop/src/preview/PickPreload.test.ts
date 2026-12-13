@@ -29,9 +29,13 @@ const startAnnotation = (labels?: Record<string, string>): ShadowRoot => {
       disconnect() {}
     },
   );
-  // jsdom has no popover API.
-  HTMLElement.prototype.showPopover ??= () => {};
-  HTMLElement.prototype.hidePopover ??= () => {};
+  // jsdom has no popover API; emulate top-layer insertion so shadow focus works.
+  HTMLElement.prototype.showPopover ??= function () {
+    if (!this.isConnected) document.body.appendChild(this);
+  };
+  HTMLElement.prototype.hidePopover ??= function () {
+    this.remove();
+  };
   using attachShadow = vi.spyOn(Element.prototype, "attachShadow");
   for (const listener of ipcListeners.get(START_PICK_CHANNEL) ?? [])
     listener({}, undefined, false, undefined, labels);
@@ -64,6 +68,12 @@ it("keeps the tool while typing a tool key in the comment", () => {
   const comment = shadowRoot.querySelector("textarea");
   if (!comment) throw new Error("comment textarea not found");
 
+  // The editor panel starts hidden; a user can only type (and focus) once it is shown.
+  for (const hidden of shadowRoot.querySelectorAll<HTMLElement>("div")) {
+    if (hidden.style.display === "none" || hidden.classList.contains("hidden")) {
+      hidden.style.display = "flex";
+    }
+  }
   comment.focus();
   comment.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true, composed: true }));
 

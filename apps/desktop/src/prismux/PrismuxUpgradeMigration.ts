@@ -155,7 +155,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function normalizePathForCompare(targetPath: string, platform: NodeJS.Platform): string {
   const resolved = NodePath.resolve(targetPath);
   const trimmed = resolved.replace(/[\\/]+$/, "");
-  return platform === "win32" ? trimmed.toLowerCase() : trimmed;
+  return platform === "win32" ? trimmed.replaceAll("/", "\\").toLowerCase() : trimmed;
 }
 
 function isSameOrInsidePath(

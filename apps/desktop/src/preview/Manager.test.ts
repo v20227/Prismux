@@ -572,6 +572,7 @@ const makeTestPictureInPictureWindow = (loadURL: () => Promise<void> = async () 
     off: vi.fn((event: string) => {
       webContentsListeners.delete(event);
     }),
+    ipc: { on: vi.fn(), off: vi.fn() },
     send,
   };
   const pictureInPictureWindow = {

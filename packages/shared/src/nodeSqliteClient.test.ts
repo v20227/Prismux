@@ -31,6 +31,19 @@ const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }))
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 
+// The checkpoint worker only starts on SQLite >= 3.51 (NOOP checkpoint support);
+// Node 24.12 bundles 3.50.4, where the writer checkpoints alone by design.
+const sqliteNoopCheckpointSupported = ((): boolean => {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  try {
+    const version = String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? "0");
+    const [major = 0, minor = 0] = version.split(".").map(Number);
+    return major > 3 || (major === 3 && minor >= 51);
+  } finally {
+    db.close();
+  }
+})();
+
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   class RecordedWorker extends actual.Worker {
@@ -974,63 +987,69 @@ it.effect.each([
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
 );
 
-it.effect("keeps writes moving while an outside reader pins the WAL, then trims the WAL", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-pinned-wal-" });
-    const filename = path.join(directory, "state.sqlite");
-    // Stands in for `sqlite3 statev2.sqlite` or a backup script reading the database.
-    const outside = yield* Effect.acquireRelease(
-      Effect.sync(() => new NodeSqlite.DatabaseSync(filename)),
-      (db) =>
-        Effect.sync(() => {
-          if (db.isTransaction) db.exec("COMMIT");
-          db.close();
-        }),
-    );
-    outside.exec("PRAGMA journal_mode = WAL; CREATE TABLE blobs(data BLOB NOT NULL)");
-    const walSize = fs.stat(`${filename}-wal`).pipe(
-      Effect.map((info) => Number(info.size)),
-      Effect.orDie,
-    );
-    const limit = 8 * 1024 * 1024;
-    const payload = new Uint8Array(1024 * 1024).fill(7);
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql.unsafe(`PRAGMA journal_size_limit = ${limit}`);
-      yield* sql`INSERT INTO blobs VALUES (${payload})`;
-      outside.exec("BEGIN");
-      outside.prepare("SELECT COUNT(*) FROM blobs").get();
-      for (let write = 0; write < 24; write++) yield* sql`INSERT INTO blobs VALUES (${payload})`;
-      assert.isAbove(yield* walSize, limit);
-      outside.exec("COMMIT");
-      const checkpointer = checkpointWorkers.at(-1)!;
-      const caughtUp = Effect.callback<void>((resume) => {
-        const onMessage = (message: { type?: unknown; log?: unknown; checkpointed?: unknown }) => {
-          if (
-            message?.type === "checked" &&
-            typeof message.log === "number" &&
-            message.log > 0 &&
-            message.log === message.checkpointed
-          ) {
-            resume(Effect.void);
-          }
-        };
-        checkpointer.on("message", onMessage);
-        checkpointer.ref();
-        return Effect.sync(() => {
-          checkpointer.off("message", onMessage);
-          checkpointer.unref();
+it.effect.skipIf(!sqliteNoopCheckpointSupported)(
+  "keeps writes moving while an outside reader pins the WAL, then trims the WAL",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-pinned-wal-" });
+      const filename = path.join(directory, "state.sqlite");
+      // Stands in for `sqlite3 statev2.sqlite` or a backup script reading the database.
+      const outside = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeSqlite.DatabaseSync(filename)),
+        (db) =>
+          Effect.sync(() => {
+            if (db.isTransaction) db.exec("COMMIT");
+            db.close();
+          }),
+      );
+      outside.exec("PRAGMA journal_mode = WAL; CREATE TABLE blobs(data BLOB NOT NULL)");
+      const walSize = fs.stat(`${filename}-wal`).pipe(
+        Effect.map((info) => Number(info.size)),
+        Effect.orDie,
+      );
+      const limit = 8 * 1024 * 1024;
+      const payload = new Uint8Array(1024 * 1024).fill(7);
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql.unsafe(`PRAGMA journal_size_limit = ${limit}`);
+        yield* sql`INSERT INTO blobs VALUES (${payload})`;
+        outside.exec("BEGIN");
+        outside.prepare("SELECT COUNT(*) FROM blobs").get();
+        for (let write = 0; write < 24; write++) yield* sql`INSERT INTO blobs VALUES (${payload})`;
+        assert.isAbove(yield* walSize, limit);
+        outside.exec("COMMIT");
+        const checkpointer = checkpointWorkers.at(-1)!;
+        const caughtUp = Effect.callback<void>((resume) => {
+          const onMessage = (message: {
+            type?: unknown;
+            log?: unknown;
+            checkpointed?: unknown;
+          }) => {
+            if (
+              message?.type === "checked" &&
+              typeof message.log === "number" &&
+              message.log > 0 &&
+              message.log === message.checkpointed
+            ) {
+              resume(Effect.void);
+            }
+          };
+          checkpointer.on("message", onMessage);
+          checkpointer.ref();
+          return Effect.sync(() => {
+            checkpointer.off("message", onMessage);
+            checkpointer.unref();
+          });
         });
-      });
-      // The worker checkpoints the released frames; the next write restarts the WAL at the limit.
-      yield* Effect.all([caughtUp, sql`DELETE FROM blobs WHERE rowid = 1`], { concurrency: 2 });
-      yield* sql`DELETE FROM blobs WHERE rowid = 2`;
-      assert.isAtMost(yield* walSize, limit);
-      assert.deepEqual(yield* sql`SELECT COUNT(*) FROM blobs`.values, [[23]]);
-    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        // The worker checkpoints the released frames; the next write restarts the WAL at the limit.
+        yield* Effect.all([caughtUp, sql`DELETE FROM blobs WHERE rowid = 1`], { concurrency: 2 });
+        yield* sql`DELETE FROM blobs WHERE rowid = 2`;
+        assert.isAtMost(yield* walSize, limit);
+        assert.deepEqual(yield* sql`SELECT COUNT(*) FROM blobs`.values, [[23]]);
+      }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect(

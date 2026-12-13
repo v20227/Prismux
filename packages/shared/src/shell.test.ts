@@ -55,6 +55,21 @@ import {
 
 const decodeDesktopHostMessage = Schema.decodeUnknownSync(DesktopHostTelemetryMessage);
 
+// macOS ships bash 3.2 (POSIX-mode /bin/sh semantics differ for `PATH=… command -v`);
+// the DEBUG-trap capture scenario below needs bash >= 4 behavior.
+const bashMajorVersion = ((): number => {
+  if (!NodeFS.existsSync("/bin/bash")) return 0;
+  try {
+    const firstLine =
+      NodeChildProcess.execFileSync("/bin/bash", ["--version"], { encoding: "utf8" }).split(
+        "\n",
+      )[0] ?? "";
+    return Number(/version (\d+)/.exec(firstLine)?.[1] ?? 0);
+  } catch {
+    return 0;
+  }
+})();
+
 const nativeProbe = vi.hoisted(() => ({
   execFile: vi.fn<typeof import("node:child_process").execFile>(),
   original: undefined as unknown as typeof import("node:child_process").execFile,
@@ -129,7 +144,7 @@ describe("readEnvironmentFromLoginShell", () => {
     },
   );
 
-  it.runIf(NodeFS.existsSync("/bin/bash"))(
+  it.runIf(NodeFS.existsSync("/bin/bash") && bashMajorVersion >= 4)(
     "captures values when the profile replaces PATH and a DEBUG trap echoes commands",
     () => {
       const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-bash-env-"));
@@ -1582,67 +1597,70 @@ describe("Windows Uninstall Registry & agent CLI fallback discovery", () => {
     expect(agyDirs.some((dir) => dir.includes("StarSuite"))).toBe(false);
   });
 
-  it("discovers agent CLIs installed in bun, scoop, volta, nvm, .opencode/bin, and .dsh/bin", () => {
-    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "prismux-agent-cli-dirs-"));
-    try {
-      const bunBin = NodePath.join(tmpDir, ".bun", "bin");
-      const scoopShims = NodePath.join(tmpDir, "scoop", "shims");
-      const voltaBin = NodePath.join(tmpDir, "volta", "bin");
-      const nvmDir = NodePath.join(tmpDir, "nvm-nodejs");
-      const opencodeBin = NodePath.join(tmpDir, ".opencode", "bin");
-      const dshBin = NodePath.join(tmpDir, ".dsh", "bin");
-      for (const dir of [bunBin, scoopShims, voltaBin, nvmDir, opencodeBin, dshBin]) {
-        NodeFS.mkdirSync(dir, { recursive: true });
+  it.skipIf(process.platform !== "win32")(
+    "discovers agent CLIs installed in bun, scoop, volta, nvm, .opencode/bin, and .dsh/bin",
+    () => {
+      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "prismux-agent-cli-dirs-"));
+      try {
+        const bunBin = NodePath.join(tmpDir, ".bun", "bin");
+        const scoopShims = NodePath.join(tmpDir, "scoop", "shims");
+        const voltaBin = NodePath.join(tmpDir, "volta", "bin");
+        const nvmDir = NodePath.join(tmpDir, "nvm-nodejs");
+        const opencodeBin = NodePath.join(tmpDir, ".opencode", "bin");
+        const dshBin = NodePath.join(tmpDir, ".dsh", "bin");
+        for (const dir of [bunBin, scoopShims, voltaBin, nvmDir, opencodeBin, dshBin]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+        }
+        const env: NodeJS.ProcessEnv = {
+          PATH: "",
+          USERPROFILE: tmpDir,
+          VOLTA_HOME: NodePath.join(tmpDir, "volta"),
+          NVM_SYMLINK: nvmDir,
+        };
+        const dirs = resolveKnownAgentCliDirs(env, "win32");
+        expect(dirs).toEqual(
+          expect.arrayContaining([bunBin, scoopShims, voltaBin, nvmDir, opencodeBin, dshBin]),
+        );
+
+        const codexShim = NodePath.join(bunBin, "codex.cmd");
+        const opencodeExe = NodePath.join(opencodeBin, "opencode.exe");
+        const piBat = NodePath.join(scoopShims, "pi.bat");
+        NodeFS.writeFileSync(codexShim, "@echo off\r\n", "utf8");
+        NodeFS.writeFileSync(opencodeExe, "", "utf8");
+        NodeFS.writeFileSync(piBat, "@echo off\r\n", "utf8");
+
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "codex",
+            env,
+            platform: "win32",
+            queryRegistry: () => undefined,
+            probeDriveRoots: false,
+          }),
+        ).toBe(codexShim);
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "opencode",
+            env,
+            platform: "win32",
+            queryRegistry: () => undefined,
+            probeDriveRoots: false,
+          }),
+        ).toBe(opencodeExe);
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "pi",
+            env,
+            platform: "win32",
+            queryRegistry: () => undefined,
+            probeDriveRoots: false,
+          }),
+        ).toBe(piBat);
+      } finally {
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
       }
-      const env: NodeJS.ProcessEnv = {
-        PATH: "",
-        USERPROFILE: tmpDir,
-        VOLTA_HOME: NodePath.join(tmpDir, "volta"),
-        NVM_SYMLINK: nvmDir,
-      };
-      const dirs = resolveKnownAgentCliDirs(env, "win32");
-      expect(dirs).toEqual(
-        expect.arrayContaining([bunBin, scoopShims, voltaBin, nvmDir, opencodeBin, dshBin]),
-      );
-
-      const codexShim = NodePath.join(bunBin, "codex.cmd");
-      const opencodeExe = NodePath.join(opencodeBin, "opencode.exe");
-      const piBat = NodePath.join(scoopShims, "pi.bat");
-      NodeFS.writeFileSync(codexShim, "@echo off\r\n", "utf8");
-      NodeFS.writeFileSync(opencodeExe, "", "utf8");
-      NodeFS.writeFileSync(piBat, "@echo off\r\n", "utf8");
-
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "codex",
-          env,
-          platform: "win32",
-          queryRegistry: () => undefined,
-          probeDriveRoots: false,
-        }),
-      ).toBe(codexShim);
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "opencode",
-          env,
-          platform: "win32",
-          queryRegistry: () => undefined,
-          probeDriveRoots: false,
-        }),
-      ).toBe(opencodeExe);
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "pi",
-          env,
-          platform: "win32",
-          queryRegistry: () => undefined,
-          probeDriveRoots: false,
-        }),
-      ).toBe(piBat);
-    } finally {
-      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it("does not probe C..F drive roots by default in findWindowsAntigravityCliDirs unless probeDriveRoots: true", () => {
     const probedPaths: string[] = [];
@@ -1674,73 +1692,76 @@ describe("Windows Uninstall Registry & agent CLI fallback discovery", () => {
     expect(optInDirs).toEqual(["E:\\Antigravity\\bin"]);
   });
 
-  it("caches default-FS positive and negative results in findWindowsAntigravityCliDirs and resolveAgentExecutableWithFallback", () => {
-    clearAgentProbeCachesForTests();
-    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "prismux-probe-ttl-cache-"));
-    try {
-      const localAppData = NodePath.join(tmpDir, "Local");
-      const env: NodeJS.ProcessEnv = {
-        PATH: "",
-        LOCALAPPDATA: localAppData,
-        USERPROFILE: tmpDir,
-      };
-
-      // Negative cache hit for missing CLI.
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "opencode",
-          env,
-          platform: "win32",
-        }),
-      ).toBeUndefined();
-
-      const opencodeBin = NodePath.join(tmpDir, ".opencode", "bin");
-      NodeFS.mkdirSync(opencodeBin, { recursive: true });
-      const opencodeExe = NodePath.join(opencodeBin, "opencode.exe");
-      NodeFS.writeFileSync(opencodeExe, "", "utf8");
-
-      // Still cached negative until cache cleared.
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "opencode",
-          env,
-          platform: "win32",
-        }),
-      ).toBeUndefined();
-
-      // Custom isFile mock bypasses the process cache.
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "opencode",
-          env,
-          platform: "win32",
-          isFile: (p) => p === opencodeExe,
-        }),
-      ).toBe(opencodeExe);
-
+  it.skipIf(process.platform !== "win32")(
+    "caches default-FS positive and negative results in findWindowsAntigravityCliDirs and resolveAgentExecutableWithFallback",
+    () => {
       clearAgentProbeCachesForTests();
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "opencode",
-          env,
-          platform: "win32",
-        }),
-      ).toBe(opencodeExe);
+      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "prismux-probe-ttl-cache-"));
+      try {
+        const localAppData = NodePath.join(tmpDir, "Local");
+        const env: NodeJS.ProcessEnv = {
+          PATH: "",
+          LOCALAPPDATA: localAppData,
+          USERPROFILE: tmpDir,
+        };
 
-      // Positive cache remains valid even after file removal until cleared.
-      NodeFS.rmSync(opencodeExe, { force: true });
-      expect(
-        resolveAgentExecutableWithFallback({
-          command: "opencode",
-          env,
-          platform: "win32",
-        }),
-      ).toBe(opencodeExe);
-    } finally {
-      clearAgentProbeCachesForTests();
-      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
+        // Negative cache hit for missing CLI.
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "opencode",
+            env,
+            platform: "win32",
+          }),
+        ).toBeUndefined();
+
+        const opencodeBin = NodePath.join(tmpDir, ".opencode", "bin");
+        NodeFS.mkdirSync(opencodeBin, { recursive: true });
+        const opencodeExe = NodePath.join(opencodeBin, "opencode.exe");
+        NodeFS.writeFileSync(opencodeExe, "", "utf8");
+
+        // Still cached negative until cache cleared.
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "opencode",
+            env,
+            platform: "win32",
+          }),
+        ).toBeUndefined();
+
+        // Custom isFile mock bypasses the process cache.
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "opencode",
+            env,
+            platform: "win32",
+            isFile: (p) => p === opencodeExe,
+          }),
+        ).toBe(opencodeExe);
+
+        clearAgentProbeCachesForTests();
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "opencode",
+            env,
+            platform: "win32",
+          }),
+        ).toBe(opencodeExe);
+
+        // Positive cache remains valid even after file removal until cleared.
+        NodeFS.rmSync(opencodeExe, { force: true });
+        expect(
+          resolveAgentExecutableWithFallback({
+            command: "opencode",
+            env,
+            platform: "win32",
+          }),
+        ).toBe(opencodeExe);
+      } finally {
+        clearAgentProbeCachesForTests();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 effectIt.layer(NodeServices.layer)("resolveSpawnCommand negative caching", (it) => {

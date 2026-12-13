@@ -226,6 +226,12 @@ jobs:
       - name: Run daemon unit tests (darwin-native)
         run: pnpm --filter @prismux/daemon test
 
+      - name: Run core-shared, client-runtime & desktop unit tests (darwin-native)
+        run: |
+          pnpm --filter @prismux/core-shared test
+          pnpm --filter @prismux/client-runtime test
+          pnpm --filter @prismux/desktop test
+
       - name: Build macOS desktop artifact (arm64 dmg)
         run: |
           PATH="$PWD/node_modules/.bin:$PATH" node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64

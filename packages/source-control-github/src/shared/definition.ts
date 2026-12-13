@@ -72,6 +72,7 @@ export const definition = defineSourceControl({
     cliLabel: "GitHub CLI",
     loginCommand: "gh auth login",
     tokenEnvVar: "GH_TOKEN",
+    appSignIn: APP_SIGN_IN,
     tokenAccess: "read and write access to pull requests and contents",
     newTokenUrl: (host) => `https://${host}/settings/personal-access-tokens/new`,
   },
