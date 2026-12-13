@@ -888,7 +888,15 @@ test("createDefaultOvernightCodingExecutor preserves native CLI identity, hard-b
   );
   assert.equal(codexRes.status, "completed");
   assert.equal(capturedInvocations.length, 1);
-  assert.equal(capturedInvocations[0]?.command, "/mock/bin/codex");
+  assert.equal(
+    capturedInvocations[0]?.command,
+    process.platform === "darwin" ? "sandbox-exec" : "/mock/bin/codex",
+  );
+  if (process.platform === "darwin") {
+    assert.equal(capturedInvocations[0]?.args[0], "-p");
+    assert.ok(capturedInvocations[0]?.args.includes("/mock/bin/codex"));
+    assert.equal(capturedInvocations[0]?.env.PRISMUX_SANDBOX_MODE, "sandbox-exec");
+  }
   assert.ok(capturedInvocations[0]?.args.includes("exec"));
   assert.ok(capturedInvocations[0]?.args.includes("gpt-5.4-codex"));
   assert.equal(capturedInvocations[0]?.env.ELECTRON_RUN_AS_NODE, undefined);
@@ -919,7 +927,13 @@ test("createDefaultOvernightCodingExecutor preserves native CLI identity, hard-b
   );
   assert.equal(agyRes.status, "completed");
   assert.equal(capturedInvocations.length, 2);
-  assert.equal(capturedInvocations[1]?.command, "/mock/bin/agy");
+  assert.equal(
+    capturedInvocations[1]?.command,
+    process.platform === "darwin" ? "sandbox-exec" : "/mock/bin/agy",
+  );
+  if (process.platform === "darwin") {
+    assert.ok(capturedInvocations[1]?.args.includes("/mock/bin/agy"));
+  }
   assert.ok(capturedInvocations[1]?.args.includes("-p"));
   assert.ok(capturedInvocations[1]?.args.includes("--print-timeout"));
   assert.ok(capturedInvocations[1]?.args.includes("120s"));

@@ -2264,9 +2264,24 @@ export function createDefaultOvernightCodingExecutor(
       "info",
     );
 
-    const runRes = await spawnRunner({
+    // Wrap the agent CLI itself in the OS sandbox on macOS (sandbox-exec):
+    // the spec is rebuilt for the real CLI argv so the profile's write/network
+    // policy binds the child process, not just its environment.
+    const isolationSpecForSpawn = ctx.sandbox.buildIsolationSpec(
+      ctx.sandboxPolicy,
       executablePath,
-      args: plan.args,
+      plan.args,
+    );
+    const spawnExecutablePath =
+      isolationSpecForSpawn.backend === "sandbox-exec"
+        ? isolationSpecForSpawn.command
+        : executablePath;
+    const spawnArgs =
+      isolationSpecForSpawn.backend === "sandbox-exec" ? isolationSpecForSpawn.args : plan.args;
+
+    const runRes = await spawnRunner({
+      executablePath: spawnExecutablePath,
+      args: spawnArgs,
       cwd: ctx.worktreePath,
       env: ctx.isolationSpec.env,
       ...(plan.stdinPrompt !== undefined ? { stdinPrompt: plan.stdinPrompt } : {}),
