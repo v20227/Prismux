@@ -1497,6 +1497,11 @@ export class PrismuxDaemon {
 
       this.readyInfo = info;
       this.running = true;
+      // Plugins hydrated before the HTTP server bound captured an undefined
+      // daemonUrl snapshot; push the real URL to their workers now.
+      for (const mountedPluginId of this.pluginHost.getMountedPluginIds()) {
+        this.pluginHost.updatePluginHostSnapshot(mountedPluginId, { daemonUrl: info.httpUrl });
+      }
       this.resourceMonitorService.start();
       this.overnightRouteService.startSchedulerIfEnabled();
       this.chiefSessionManager.startPeriodicCleanup();

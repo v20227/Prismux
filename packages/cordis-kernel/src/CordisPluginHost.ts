@@ -289,6 +289,8 @@ const realm = workerData.realm;
 const distribution = workerData.distribution;
 const dataDir = workerData.dataDir;
 const hostSnapshot = workerData.hostSnapshot ?? {};
+let daemonUrlValue = hostSnapshot.daemonUrl;
+let scopedTokenValue = hostSnapshot.scopedToken;
 let nextId = 1;
 let nextCallbackId = 1;
 const pending = new Map();
@@ -334,6 +336,11 @@ onMessage(async (msg) => {
     }
     return;
   }
+  if (msg.kind === "hostSnapshotUpdate") {
+    if ("daemonUrl" in msg) daemonUrlValue = msg.daemonUrl;
+    if ("scopedToken" in msg) scopedTokenValue = msg.scopedToken;
+    return;
+  }
   if (msg.kind === "dispose") {
     for (let i = disposers.length - 1; i >= 0; i -= 1) {
       try { await disposers[i](msg.reason); } catch {}
@@ -343,8 +350,12 @@ onMessage(async (msg) => {
 });
 
 const host = {};
-if (hostSnapshot.daemonUrl !== undefined) host.getDaemonUrl = () => hostSnapshot.daemonUrl;
-if (hostSnapshot.scopedToken !== undefined) host.getScopedDaemonToken = () => hostSnapshot.scopedToken;
+if (hostSnapshot.hasDaemonUrlGetter === true || daemonUrlValue !== undefined) {
+  host.getDaemonUrl = () => daemonUrlValue;
+}
+if (hostSnapshot.hasScopedTokenGetter === true || scopedTokenValue !== undefined) {
+  host.getScopedDaemonToken = () => scopedTokenValue;
+}
 for (const method of hostSnapshot.asyncMethods ?? []) {
   host[method] = (...args) => callHost("hostMethod", { method, args });
 }
@@ -507,6 +518,7 @@ export class CordisPluginHost {
   private readonly realm: PluginRealm;
   private readonly adapters: CordisPluginHostAdapters;
   private readonly pluginDataRoot: string | undefined;
+  private readonly pluginWorkerPosters = new Map<string, (msg: unknown) => void>();
 
   private readonly routes = new Map<string, RegisteredRouteEntry>();
   private readonly hooks = new Map<string, RegisteredPluginHookEntry>();
@@ -569,6 +581,22 @@ export class CordisPluginHost {
 
   isMounted(pluginId: string): boolean {
     return this.scopes.has(pluginId);
+  }
+
+  getMountedPluginIds(): string[] {
+    return Array.from(this.scopes.keys());
+  }
+
+  updatePluginHostSnapshot(
+    pluginId: string,
+    update: { daemonUrl?: string; scopedToken?: string },
+  ): boolean {
+    const post = this.pluginWorkerPosters.get(pluginId);
+    if (post === undefined) {
+      return false;
+    }
+    post({ kind: "hostSnapshotUpdate", ...update });
+    return true;
   }
 
   getRoutes(): readonly RegisteredRouteEntry[] {
@@ -827,15 +855,16 @@ export class CordisPluginHost {
     const asyncMethods: string[] = [];
     if (bridge !== undefined) {
       const bridgeRecord = bridge as unknown as Record<string, unknown>;
-      const snapshotGetter = (name: string, targetKey: string): void => {
+      const snapshotGetter = (name: string, targetKey: string, hasKey: string): void => {
         const fn = bridgeRecord[name];
         if (typeof fn === "function") {
+          hostSnapshot[hasKey] = true;
           const value = (fn as (this: unknown) => unknown).call(bridge);
           if (value !== undefined) hostSnapshot[targetKey] = value;
         }
       };
-      snapshotGetter("getDaemonUrl", "daemonUrl");
-      snapshotGetter("getScopedDaemonToken", "scopedToken");
+      snapshotGetter("getDaemonUrl", "daemonUrl", "hasDaemonUrlGetter");
+      snapshotGetter("getScopedDaemonToken", "scopedToken", "hasScopedTokenGetter");
       // Deliberately no daemonToken snapshot: worker plugins only ever receive
       // the per-plugin scoped token, never the full daemon token.
       for (const [name, value] of Object.entries(bridgeRecord)) {
@@ -964,6 +993,7 @@ export class CordisPluginHost {
           await worker.terminate().catch(() => undefined);
         };
       }
+      this.pluginWorkerPosters.set(ctx.manifest.id, postToWorker);
       let settled = false;
       let hostSeq = 0;
       const pending = new Map<
@@ -1223,6 +1253,7 @@ export class CordisPluginHost {
       });
 
       scope.add(async () => {
+        this.pluginWorkerPosters.delete(ctx.manifest.id);
         try {
           await new Promise<void>((resolveDone) => {
             const timer = setTimeout(() => resolveDone(), 5_000);

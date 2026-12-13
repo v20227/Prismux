@@ -1727,6 +1727,87 @@ test(
   },
 );
 
+test("CordisPluginHost hostSnapshotUpdate: startup-hydrated worker plugin sees daemonUrl pushed after host ready", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "prismux-worker-snapshot-"));
+  const manifest: PluginManifest = {
+    id: "worker-snapshot",
+    version: "1.0.0",
+    realms: ["daemon"],
+    permissions: [],
+    modelVisible: false,
+  };
+  const pluginEntryPath = join(workDir, "index.mjs");
+  writeFileSync(
+    pluginEntryPath,
+    [
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      `export function apply(ctx) {`,
+      `  ctx.registerRoute("GET", "/plugins/worker-snapshot/url", async () => ({`,
+      `    daemonUrl: typeof ctx.host.getDaemonUrl === "function" ? (ctx.host.getDaemonUrl() ?? null) : "missing-getter",`,
+      `    scopedToken: ctx.host.getScopedDaemonToken(),`,
+      `  }));`,
+      `}`,
+      ``,
+    ].join("\n"),
+    "utf8",
+  );
+
+  const credentials: PluginCredentialsHandle = {
+    async get() {
+      return null;
+    },
+    async set() {},
+    async delete() {},
+  };
+  // Simulate startup hydration: bridge exists but daemonUrl is not bound yet.
+  let boundDaemonUrl: string | undefined;
+  const host = new CordisPluginHost("daemon", {
+    pluginDataRoot: join(workDir, "plugin-data"),
+    adapters: {
+      workerIsolation: true,
+      hostBridgeForPlugin: (pluginId) => ({
+        getDaemonUrl: () => boundDaemonUrl,
+        getScopedDaemonToken: () => `scoped-${pluginId}`,
+      }),
+    },
+  });
+  const record: InstalledPluginRecord = {
+    manifest,
+    packageName: "prismux-plugin-worker-snapshot",
+    distribution: "managed",
+    enabled: true,
+    installPath: workDir,
+    installedAt: Date.now(),
+  };
+
+  try {
+    await host.mountPluginFromEntry(record, pathToFileURL(pluginEntryPath).href, credentials);
+    const matched = host.matchRoute("GET", "/plugins/worker-snapshot/url");
+    const handler = matched?.handler as (body: unknown, meta?: unknown) => Promise<unknown>;
+
+    const before = (await handler({}, {})) as { daemonUrl: string | null; scopedToken: string };
+    assert.equal(before.daemonUrl, null);
+    assert.equal(before.scopedToken, "scoped-worker-snapshot");
+
+    boundDaemonUrl = "http://127.0.0.1:43123";
+    assert.equal(
+      host.updatePluginHostSnapshot("worker-snapshot", { daemonUrl: boundDaemonUrl }),
+      true,
+    );
+
+    const after = (await handler({}, {})) as { daemonUrl: string | null; scopedToken: string };
+    assert.equal(after.daemonUrl, "http://127.0.0.1:43123");
+    assert.equal(after.scopedToken, "scoped-worker-snapshot");
+    assert.equal(
+      host.updatePluginHostSnapshot("no-such-plugin", { daemonUrl: boundDaemonUrl }),
+      false,
+    );
+  } finally {
+    await host.unmountPlugin("worker-snapshot");
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test("CordisPluginHost & CordisStreamingInstaller: plugin upgrades preserve persistent plugin-data, migrate legacy installPath/snapshots losslessly, and separate uninstall purge semantics", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "prismux-plugin-data-persist-"));
   const pluginsDir = join(workDir, "plugins");
