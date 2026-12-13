@@ -49,6 +49,16 @@ export const BINARY_SHA256_MANIFEST = {
       allowedSha256: ["5923730861b86c707cca5602b5f91092f9e52a46706dbc6e269fd4bb9c4498e8"],
       description: "sqlite-vec Linux x64 native extension (vec0.so)",
     },
+    "sqlite-vec-darwin-arm64/vec0.dylib": {
+      version: "0.1.9",
+      allowedSha256: ["193e480c50b59a55977d166f4aaf0e1bc8832d6963516e5950f39e4d2ce0b793"],
+      description: "sqlite-vec macOS arm64 native extension (vec0.dylib)",
+    },
+    "sqlite-vec-darwin-x64/vec0.dylib": {
+      version: "0.1.9",
+      allowedSha256: ["d39d33d16d302d57440d9a9cdbe3cc095e8324aa96b979b5171f545a6346996d"],
+      description: "sqlite-vec macOS x64 native extension (vec0.dylib)",
+    },
   } satisfies Record<string, PinnedBinaryAllowlist>,
   sevenZip: {
     version: "24.09",

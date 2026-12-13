@@ -254,6 +254,54 @@ describe("Prismux installDownloadedUpdate security & lifecycle", () => {
     });
   });
 
+  it("accepts verified .dmg updates on darwin without NSIS arguments and rejects other extensions", async () => {
+    await withTempUpdatesEnv(async ({ updatesDir }) => {
+      const dmgPath = NodePath.join(updatesDir, "Prismux-0.1.1-arm64.dmg");
+      await NodeFSP.writeFile(dmgPath, "dmg-verified-payload");
+      const dmgHash = await computeFileSha256Hex(dmgPath);
+
+      const spawnedArgs: Array<readonly string[]> = [];
+      const makeDeps = (filePath: string, sha256: string): PrismuxInstallDownloadedUpdateDeps => ({
+        platform: "darwin",
+        portableMode: false,
+        allowedUpdatesDirs: [updatesDir],
+        resolveAuthoritativeDownload: () =>
+          Effect.succeed({ downloadedFilePath: filePath, downloadedSha256: sha256 }),
+        showItemInFolder: () => {},
+        stopManagedProcesses: () => Effect.void,
+        spawnInstaller: (_filePath, args) => {
+          spawnedArgs.push(args);
+        },
+        scheduleQuit: () => Effect.void,
+        markQuitting: () => Effect.void,
+      });
+
+      const result = await Effect.runPromise(
+        executePrismuxInstallDownloadedUpdate(
+          { filePath: dmgPath, expectedSha256: dmgHash, silent: true },
+          makeDeps(dmgPath, dmgHash),
+        ),
+      );
+      assert.isTrue(result.ok);
+      assert.equal(result.mode, "installer-launched");
+      assert.deepEqual(spawnedArgs, [[]]);
+
+      const badScript = NodePath.join(updatesDir, "update.bat");
+      await NodeFSP.writeFile(badScript, "@echo off\r\necho pwned");
+      const badHash = sha256Of("@echo off\r\necho pwned");
+      const extError = await Effect.runPromise(
+        Effect.flip(
+          executePrismuxInstallDownloadedUpdate(
+            { filePath: badScript, expectedSha256: badHash },
+            makeDeps(badScript, badHash),
+          ),
+        ),
+      );
+      assert.equal(extError.reason, "invalid_extension");
+      assert.deepEqual(spawnedArgs, [[]]);
+    });
+  });
+
   it("opens folder without launching NSIS in portable mode", async () => {
     await withTempUpdatesEnv(async ({ portableUpdatesDir }) => {
       const portablePkg = NodePath.join(
@@ -320,7 +368,8 @@ describe("Prismux installDownloadedUpdate security & lifecycle", () => {
         executePrismuxInstallDownloadedUpdate(
           { filePath: installerExe, expectedSha256, silent: true },
           {
-            platform: process.platform,
+            // NSIS 升级语义专属用例：钉死 win32 平台，darwin 分支由上方 .dmg 用例覆盖。
+            platform: "win32",
             portableMode: false,
             allowedUpdatesDirs: [updatesDir],
             resolveAuthoritativeDownload: () =>
@@ -376,7 +425,7 @@ describe("Prismux installDownloadedUpdate security & lifecycle", () => {
         executePrismuxInstallDownloadedUpdate(
           { filePath: installerExe, expectedSha256 },
           {
-            platform: process.platform,
+            platform: "win32",
             portableMode: false,
             allowedUpdatesDirs: [updatesDir],
             resolveAuthoritativeDownload: () =>

@@ -461,15 +461,20 @@ export const executePrismuxInstallDownloadedUpdate = Effect.fn(
   }
 
   const extension = NodePath.extname(realFilePath).toLowerCase();
+  const isDarwin = deps.platform === "darwin";
   const allowedExtension = deps.portableMode
     ? extension === ".exe" || extension === ".zip"
-    : extension === ".exe";
+    : isDarwin
+      ? extension === ".exe" || extension === ".dmg" || extension === ".zip"
+      : extension === ".exe";
   if (!allowedExtension) {
     return yield* new PrismuxInstallDownloadedUpdateError({
       reason: "invalid_extension",
       detail: deps.portableMode
         ? `Rejected unsupported portable update file extension "${extension || "(none)"}"; expected .exe or .zip.`
-        : `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .exe.`,
+        : isDarwin
+          ? `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .dmg or .zip.`
+          : `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .exe.`,
     });
   }
 
@@ -508,8 +513,13 @@ export const executePrismuxInstallDownloadedUpdate = Effect.fn(
     yield* deps.destroyWindowsAndTray();
   }
 
-  // 始终传递 --updated（静默安装同时附加 /S），确保 NSIS 升级阶段走无阻塞退出与覆盖路径
-  const installerArgs = request.silent === true ? ["--updated", "/S"] : ["--updated"];
+  // Windows 始终传递 --updated（静默安装同时附加 /S），确保 NSIS 升级阶段走无阻塞退出与覆盖路径；
+  // macOS 无 NSIS 静默安装语义，打包镜像经 shell.openPath 打开后由用户拖拽安装，不传任何参数。
+  const installerArgs = isDarwin
+    ? []
+    : request.silent === true
+      ? ["--updated", "/S"]
+      : ["--updated"];
   const launched = yield* Effect.try({
     try: () => {
       deps.spawnInstaller(realFilePath, installerArgs);
@@ -674,6 +684,11 @@ export const installPrismuxDownloadedUpdate = DesktopIpc.makeIpcMethod({
         yield* electronWindow.destroyAll.pipe(Effect.ignore);
       }),
       spawnInstaller: (filePath, args) => {
+        if (environment.platform === "darwin") {
+          // .dmg/.zip 不是可执行文件：交给系统打开挂载，用户完成拖拽安装后重启。
+          void Electron.shell.openPath(filePath);
+          return;
+        }
         const child = NodeChildProcess.spawn(filePath, [...args], {
           cwd: NodePath.dirname(filePath),
           detached: true,
