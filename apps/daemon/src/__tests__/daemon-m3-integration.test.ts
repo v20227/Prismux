@@ -8,7 +8,8 @@ import type { CordisPluginModule } from "@prismux/cordis-kernel";
 import type { InstalledPluginRecord } from "@prismux/protocol";
 import { WebSocket } from "ws";
 import { parseDaemonCliArgs, resolveDefaultDataDir } from "../cli.js";
-import { PrismuxDaemon } from "../index.js";
+import { SqliteMemoryStore } from "@prismux/memory-core";
+import { PrismuxDaemon, queryMemoryForPluginBridge } from "../index.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -355,4 +356,58 @@ test("cli.ts reads daemon/core tokens from env when argv omits them (argv keeps 
   const blankEnvParsed = parseDaemonCliArgs(["start"], { PRISMUX_DAEMON_AUTH_TOKEN: "  " });
   assert.equal(blankEnvParsed.authToken, undefined);
   assert.equal(blankEnvParsed.coreToken, undefined);
+});
+
+test("plugin bridge queryMemory never honors a plugin-asserted owner scope", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pmx-plugin-bridge-"));
+  tempDirs.push(dir);
+  const store = new SqliteMemoryStore({
+    dbPath: join(dir, "memory.db"),
+    machineId: "bridge-test",
+    embeddingDimensions: 768,
+    enableWal: false,
+  });
+  await store.initialize();
+  try {
+    await store.upsert({
+      namespace: "private/chief",
+      kind: "fact",
+      title: "Owner Secret Preference",
+      content: "the owner private quokka passphrase token",
+      machineId: "bridge-test",
+    });
+    await store.upsert({
+      namespace: "social/qq-group-424242",
+      kind: "fact",
+      title: "Group Fact",
+      content: "group visible quokka fact",
+      machineId: "bridge-test",
+    });
+
+    // Plugin claiming owner_chief without a group namespace gets nothing.
+    const forged = await queryMemoryForPluginBridge(store, {
+      callerScope: "owner_chief",
+      query: "quokka passphrase",
+    });
+    assert.deepEqual(forged.hits, []);
+
+    // Owner claim with a group namespace downgrades to that group's locked scope:
+    // the private entry must not appear, the group entry may.
+    const downgraded = await queryMemoryForPluginBridge(store, {
+      callerScope: "owner_chief",
+      query: "quokka",
+      namespaces: ["social/qq-group-424242"],
+    });
+    assert.ok(downgraded.hits.every((hit) => hit.entry.namespace === "social/qq-group-424242"));
+    assert.ok(downgraded.hits.some((hit) => hit.entry.title === "Group Fact"));
+
+    // Explicit group scope passes through with physical locking.
+    const grouped = await queryMemoryForPluginBridge(store, {
+      callerScope: "qq_group:424242",
+      query: "quokka passphrase",
+    });
+    assert.ok(grouped.hits.every((hit) => hit.entry.namespace === "social/qq-group-424242"));
+  } finally {
+    await store.close();
+  }
 });

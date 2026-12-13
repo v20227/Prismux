@@ -385,7 +385,10 @@ export interface QqGroupComplianceSnapshot {
 export interface PluginHostBridge {
   /** Local Daemon HTTP base URL (e.g. `http://127.0.0.1:<port>`). */
   readonly getDaemonUrl?: () => string | undefined;
-  /** Local Daemon Bearer token for loopback requests. */
+  /**
+   * Local Daemon Bearer token for loopback requests (standalone/out-of-process hosts only).
+   * The in-process hosted bridge intentionally omits it: plugins use scoped bridge calls instead of the full owner token.
+   */
   readonly getDaemonToken?: () => string | undefined;
   /** Authoritative single source of truth for QQ group subscription compliance & responder allowlist lock. */
   readonly getQqGroupCompliance?: () =>

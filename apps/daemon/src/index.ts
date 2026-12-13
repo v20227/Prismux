@@ -30,7 +30,10 @@ import {
   BRAND,
   DEFAULT_APP_VERSION,
   type ChiefProviderKind,
+  type CallerScope,
   type InstalledPluginRecord,
+  type MemoryQueryRequest,
+  type MemoryQueryResponse,
   type PluginQqOutboundHandlers,
   type PrismuxPluginModule,
 } from "@prismux/protocol";
@@ -168,6 +171,27 @@ export function resolveDaemonPackageVersion(): string {
     cursor = parent;
   }
   return DEFAULT_APP_VERSION;
+}
+
+// Plugin-bridge memory binding: a plugin payload may only ever receive group-locked
+// recall. An `owner_chief` claim is never trusted from plugin code; it downgrades to
+// the qq_group scope implied by the requested namespaces, or to no hits at all.
+export async function queryMemoryForPluginBridge(
+  memoryStore: SqliteMemoryStore,
+  request: MemoryQueryRequest,
+): Promise<MemoryQueryResponse> {
+  const claimed = request.callerScope;
+  if (claimed !== undefined && claimed.startsWith("qq_group:")) {
+    return memoryStore.query(request, claimed as CallerScope);
+  }
+  if (claimed === "owner_chief") {
+    const groupNamespace = request.namespaces?.find((ns) => ns.startsWith("social/qq-group-"));
+    if (groupNamespace !== undefined) {
+      const groupId = groupNamespace.slice("social/qq-group-".length);
+      return memoryStore.query(request, `qq_group:${groupId}` as CallerScope);
+    }
+  }
+  return { hits: [], totalCandidates: 0, degradedToFtsOnly: true };
 }
 
 /**
@@ -472,7 +496,6 @@ export class PrismuxDaemon {
       adapters: {
         hostBridge: {
           getDaemonUrl: () => this.readyInfo?.httpUrl,
-          getDaemonToken: () => this.options.authToken,
           getQqGroupCompliance: () => {
             const slot = this.chiefManager.getSlot();
             return evaluateQqGroupComplianceSnapshot({
@@ -483,7 +506,7 @@ export class PrismuxDaemon {
               policyGuard: this.subscriptionOrchestrationGuard,
             });
           },
-          queryMemory: async (request) => this.memoryStore.query(request),
+          queryMemory: async (request) => queryMemoryForPluginBridge(this.memoryStore, request),
           askChief: async (request) => this.chiefResponder.reply(request),
           sendQqPrivateMessage: async (userId, text, meta) => {
             if (!this.qqOutboundHandlers) {
