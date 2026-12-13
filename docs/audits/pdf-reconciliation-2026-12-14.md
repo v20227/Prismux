@@ -62,8 +62,12 @@
   upsert/upsertBatch/softDelete/compact(有清除时) 全量失效，
   `getQueryCacheStats()` 暴露计数，config.queryCache 可关。残余：Embedding
   仍需外部兼容端点配置，未配置时诚实降级纯 FTS（非内置模型）。
-- R7：无真正断点续跑——daemon/server 重启将未完成运行标失败/Cancelled
-  （孤儿已计入熔断，靠手动重跑）；Outbox lease_expires_at 未实现回收。
+- R7（更新）：Outbox lease_expires_at 已实现回收——claim 写过期时刻、
+  执行中心跳续租（60s 租约/20s 心跳）、runOnce 前回收过期行（process-bound
+  取消、其余重排队），谓词不再将过期 running 视为阻塞。残余：无真正断点
+  续跑——daemon/server 重启仍将未完成运行标失败/Cancelled（孤儿已计入
+  熔断，靠手动重跑）；Outbox 为单机设计，lease 回收解决的是卡死行阻塞
+  同线程的问题，不提供跨进程接管语义之外的恢复保证。
 - R8：CI 未覆盖 apps/server（534 文件）与 apps/web（777 文件）全量测试套件，
   仅 server 类型检查与三套件（shared/client-runtime/desktop）+ daemon 入门禁；
   oxlint-plugin-prismux 未在本机新作业中运行，以既有 changed-files lint 为准。

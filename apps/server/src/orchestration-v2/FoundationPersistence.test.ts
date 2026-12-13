@@ -3413,17 +3413,18 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
     }),
   );
 
-  it.effect("does not reclaim a running effect after its process-local lease expires", () =>
+  it.effect("reclaims a running effect after its lease expires and executes it again", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const sql = yield* SqlClient.SqlClient;
-      const commandId = CommandId.make("command:foundation-no-live-reclaim");
-      const threadId = ThreadId.make("thread:foundation-no-live-reclaim");
-      const firstEffectId = "effect:foundation-no-live-reclaim:first";
-      const secondEffectId = "effect:foundation-no-live-reclaim:second";
+      const commandId = CommandId.make("command:foundation-lease-reclaim");
+      const threadId = ThreadId.make("thread:foundation-lease-reclaim");
+      const firstEffectId = "effect:foundation-lease-reclaim:first";
+      const secondEffectId = "effect:foundation-lease-reclaim:second";
       const firstStarted = yield* Deferred.make<void>();
       const releaseFirst = yield* Deferred.make<void>();
       const executions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const firstRuns = yield* Ref.make(0);
       yield* outbox.enqueue([
         {
           id: firstEffectId,
@@ -3443,19 +3444,19 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         EffectWorker.OrchestrationEffectExecutorV2,
         EffectWorker.OrchestrationEffectExecutorV2.of({
           execute: (effect) =>
-            Ref.update(executions, (current) => [...current, effect.id]).pipe(
-              Effect.andThen(
-                effect.id === firstEffectId
-                  ? Deferred.succeed(firstStarted, undefined).pipe(
-                      Effect.andThen(Deferred.await(releaseFirst)),
-                    )
-                  : Effect.void,
-              ),
-            ),
+            Effect.gen(function* () {
+              yield* Ref.update(executions, (current) => [...current, effect.id]);
+              if (effect.id !== firstEffectId) return;
+              const run = yield* Ref.updateAndGet(firstRuns, (count) => count + 1);
+              if (run > 1) return;
+              yield* Effect.yieldNow;
+              yield* Deferred.succeed(firstStarted, undefined);
+              yield* Deferred.await(releaseFirst);
+            }),
         }),
       );
       const layerWorker = EffectWorker.layerWithOptions({
-        workerId: "no-live-reclaim-worker",
+        workerId: "lease-reclaim-worker",
       }).pipe(
         Layer.provide(
           Layer.merge(Layer.succeed(EffectOutbox.EffectOutboxV2, outbox), layerExecutor),
@@ -3466,19 +3467,29 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const firstFiber = yield* worker.runOnce().pipe(Effect.forkChild);
         yield* Deferred.await(firstStarted);
+        // Simulate the owning worker dying: its lease expires with no heartbeat.
         yield* sql`
           UPDATE orchestration_v2_effect_outbox
           SET lease_expires_at = '1970-01-01T00:00:00.000Z'
           WHERE effect_id = ${firstEffectId}
         `;
-
-        assert.isFalse(yield* worker.runOnce());
+        const reclaimed = yield* outbox.reclaimExpiredLeases;
+        assert.equal(reclaimed.requeued, 1);
+        assert.equal(reclaimed.cancelled, 0);
         assert.deepEqual(yield* Ref.get(executions), [firstEffectId]);
 
         yield* Deferred.succeed(releaseFirst, undefined);
-        assert.isTrue(yield* Fiber.join(firstFiber));
+        // The original execution now settles against a lease it no longer owns.
+        yield* Effect.exit(Fiber.await(firstFiber));
+
         assert.isTrue(yield* worker.runOnce());
-        assert.deepEqual(yield* Ref.get(executions), [firstEffectId, secondEffectId]);
+        assert.deepEqual(yield* Ref.get(executions), [firstEffectId, firstEffectId]);
+        assert.isTrue(yield* worker.runOnce());
+        assert.deepEqual(yield* Ref.get(executions), [
+          firstEffectId,
+          firstEffectId,
+          secondEffectId,
+        ]);
       }).pipe(Effect.provide(layerWorker));
     }),
   );

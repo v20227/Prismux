@@ -728,8 +728,9 @@ export const layerExecutor: Layer.Layer<
   }),
 );
 
-// A running effect blocks later work on its thread and its lease is never reclaimed in-process,
-// so a stop that hangs must give up and fall through to the normal retry/fail path.
+// A running effect blocks later work on its thread. Its lease is heartbeat-renewed while
+// executing and reclaimed after expiry, so a stop that hangs must give up and fall through
+// to the normal retry/fail path instead of waiting for lease expiry.
 const DELEGATED_TASKS_STOP_TIMEOUT = Duration.seconds(30);
 
 const boundExecution =
@@ -762,8 +763,9 @@ export class OrchestrationEffectWorkerError extends Schema.TaggedError<Orchestra
 
 const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerError);
 
-// Only the claiming worker settles its row, and a running row blocks every later effect on its
-// thread until the server restarts. onError masks interruption, so retries must restore it.
+// Only the claiming worker settles its row. A running row blocks later effects on its thread
+// until it settles or its heartbeat-renewed lease expires and is reclaimed.
+// onError masks interruption, so retries must restore it.
 const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
   SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
 const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
@@ -905,6 +907,14 @@ export const layerWithOptions = (
       // The worker probes for work repeatedly, including when the outbox is empty.
       const runOnce = Effect.fnUntraced(
         function* (filter: ClaimFilter = {}) {
+          // Reclaim expired leases first so a stuck running row cannot block its
+          // thread forever; failure here must not stop ordinary claiming.
+          const reclaimExit = yield* Effect.exit(outbox.reclaimExpiredLeases);
+          if (Exit.isFailure(reclaimExit)) {
+            yield* Effect.logWarning("Failed to reclaim expired effect leases", {
+              cause: Cause.pretty(reclaimExit.cause),
+            });
+          }
           const claimExit = yield* Effect.exit(outbox.claimNext({ workerId, ...filter }));
           yield* increment(orchestrationEffectClaimsTotal, {
             result: Exit.isFailure(claimExit)
@@ -948,8 +958,17 @@ export const layerWithOptions = (
           const execution = executor
             .execute(effect, { willRetry: effect.attemptCount < maxAttempts })
             .pipe(boundExecution(effect), Effect.as("executed" as const));
+          // Heartbeat the lease while executing so long turns are never reclaimed;
+          // renew failures are ignored here — settlement checks ownership anyway.
+          const heartbeat = yield* Effect.forkChild(
+            outbox.renewLease({ effectId: effect.id, workerId }).pipe(
+              Effect.catchCause(() => Effect.void),
+              Effect.repeat(Schedule.spaced(EffectOutbox.EFFECT_LEASE_HEARTBEAT_INTERVAL)),
+            ),
+          );
           const exit = yield* Effect.exit(Effect.raceFirst(execution, cancellation)).pipe(
             Effect.ensuring(outbox.clearCancellation(effect.id)),
+            Effect.ensuring(Fiber.interrupt(heartbeat)),
           );
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
             return true;

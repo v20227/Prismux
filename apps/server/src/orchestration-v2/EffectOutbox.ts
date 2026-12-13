@@ -183,6 +183,15 @@ export type OrchestrationEffectStatusV2 = typeof OrchestrationEffectStatusV2.Typ
 
 /** Receipts deduplicate retries, and restart re-enqueues need far less than a week. Retain failed rows to keep deleted-thread worktrees. */
 export const SETTLED_EFFECT_RETENTION = Duration.days(7);
+
+/**
+ * A claimed (running) effect must renew its lease this often; expiry lets the
+ * reclaim pass requeue replay-safe effects and cancel process-bound ones
+ * instead of blocking the thread forever. The claiming worker heartbeats at
+ * `EFFECT_LEASE_HEARTBEAT_INTERVAL` while executing.
+ */
+export const EFFECT_LEASE_DURATION = Duration.seconds(60);
+export const EFFECT_LEASE_HEARTBEAT_INTERVAL = Duration.seconds(20);
 const PRUNE_BATCH_SIZE = 500;
 
 export interface OrchestrationEffectV2 {
@@ -194,6 +203,8 @@ export interface OrchestrationEffectV2 {
   readonly attemptCount: number;
   readonly availableAt: string;
   readonly leaseOwner: string | null;
+  /** ISO timestamp until which the claiming worker owns this effect; null for legacy rows. */
+  readonly leaseExpiresAt?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly completedAt: string | null;
@@ -263,6 +274,19 @@ export interface EffectOutboxV2Shape {
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
+  /** Extends the caller's lease on a running effect; false when the lease was lost. */
+  readonly renewLease: (input: {
+    readonly effectId: string;
+    readonly workerId: string;
+  }) => Effect.Effect<boolean, EffectOutboxError>;
+  /**
+   * Reclaims running rows whose lease expired: process-bound effects are
+   * cancelled, everything else is requeued pending for another attempt.
+   */
+  readonly reclaimExpiredLeases: Effect.Effect<
+    { readonly requeued: number; readonly cancelled: number },
+    EffectOutboxError
+  >;
   readonly succeed: (input: {
     readonly effectId: string;
     readonly workerId: string;
@@ -295,6 +319,7 @@ type EffectRow = {
   readonly attempt_count: number;
   readonly available_at: string;
   readonly lease_owner: string | null;
+  readonly lease_expires_at: string | null;
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;
@@ -317,6 +342,7 @@ const rowToEffect = (row: EffectRow) =>
       attemptCount: row.attempt_count,
       availableAt: row.available_at,
       leaseOwner: row.lease_owner,
+      leaseExpiresAt: row.lease_expires_at,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       completedAt: row.completed_at,
@@ -352,6 +378,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       availableBefore?: string,
       excludeRestartContinuations = false,
       maxRunningTitleGenerations?: number,
+      leaseNowIso?: string,
     ) =>
       sql`
         ${
@@ -365,7 +392,18 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           FROM orchestration_v2_effect_outbox AS active
           WHERE active.thread_id = candidate.thread_id
             AND (
-              active.status = 'running'
+              (
+                active.status = 'running'
+                AND (
+                  active.lease_expires_at IS NULL
+                  OR ${(() => {
+                    const leaseNow = leaseNowIso ?? availableBefore;
+                    return leaseNow === undefined
+                      ? sql`1 = 1`
+                      : sql`active.lease_expires_at > ${leaseNow}`;
+                  })()}
+                )
+              )
               OR (
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
@@ -515,6 +553,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'cancelled',
               lease_owner = NULL,
+              lease_expires_at = NULL,
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${reason}
@@ -561,6 +600,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           SET
             status = 'cancelled',
             lease_owner = NULL,
+              lease_expires_at = NULL,
             completed_at = ${now},
             updated_at = ${now},
             last_error = 'Cancelled because the server process ended before the effect completed.'
@@ -573,6 +613,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           SET
             status = 'pending',
             lease_owner = NULL,
+              lease_expires_at = NULL,
             available_at = ${now},
             updated_at = ${now},
             last_error = 'Requeued after the previous server process ended.'
@@ -592,6 +633,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({ workerId, excludeRestartContinuations = false, maxRunningTitleGenerations }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
+          const leaseExpiresAtIso = DateTime.formatIso(
+            DateTime.addDuration(now, EFFECT_LEASE_DURATION),
+          );
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
           const claimStatement = sql<EffectRow>`
             UPDATE orchestration_v2_effect_outbox
@@ -599,6 +643,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               status = 'running',
               attempt_count = attempt_count + 1,
               lease_owner = ${workerId},
+              lease_expires_at = ${leaseExpiresAtIso},
               updated_at = ${nowIso},
               last_error = NULL
             WHERE effect_id = (
@@ -645,10 +690,16 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({
           maxRunningTitleGenerations,
         }: { readonly maxRunningTitleGenerations?: number } = {}) {
+          const leaseNowIso = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly available_at: string | null }>`
             SELECT MIN(candidate.available_at) AS available_at
             FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(undefined, false, maxRunningTitleGenerations)}
+            WHERE ${claimableCandidatePredicate(
+              undefined,
+              false,
+              maxRunningTitleGenerations,
+              leaseNowIso,
+            )}
           `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
           const availableAt = rows[0]?.available_at;
           if (availableAt === undefined || availableAt === null) return Option.none();
@@ -675,6 +726,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'succeeded',
               lease_owner = NULL,
+              lease_expires_at = NULL,
               completed_at = ${now},
               updated_at = ${now},
               last_error = NULL
@@ -710,6 +762,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               status = 'pending',
               available_at = ${availableAt},
               lease_owner = NULL,
+              lease_expires_at = NULL,
               updated_at = ${nowIso},
               last_error = ${error}
             WHERE effect_id = ${effectId}
@@ -738,6 +791,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'failed',
               lease_owner = NULL,
+              lease_expires_at = NULL,
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${error}
@@ -759,6 +813,83 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
             ),
           ),
+      ),
+      renewLease: Effect.fn("EffectOutbox.renewLease")(
+        function* ({
+          effectId,
+          workerId,
+        }: {
+          readonly effectId: string;
+          readonly workerId: string;
+        }) {
+          const now = yield* DateTime.now;
+          const nowIso = DateTime.formatIso(now);
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET
+              lease_expires_at = ${DateTime.formatIso(DateTime.addDuration(now, EFFECT_LEASE_DURATION))},
+              updated_at = ${nowIso}
+            WHERE effect_id = ${effectId}
+              AND status = 'running'
+              AND lease_owner = ${workerId}
+            RETURNING effect_id
+          `;
+          return rows.length === 1;
+        },
+        (effect, { effectId }) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "renew-lease", effectId, cause }),
+            ),
+          ),
+      ),
+      reclaimExpiredLeases: Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(now);
+        const cancelledRows = yield* sql<{ readonly effect_id: string }>`
+          UPDATE orchestration_v2_effect_outbox
+          SET
+            status = 'cancelled',
+            lease_owner = NULL,
+            lease_expires_at = NULL,
+            completed_at = ${nowIso},
+            updated_at = ${nowIso},
+            last_error = 'Lease expired while running; cancelled because this effect cannot be safely replayed.'
+          WHERE status = 'running'
+            AND lease_expires_at IS NOT NULL
+            AND lease_expires_at <= ${nowIso}
+            AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+          RETURNING effect_id
+        `;
+        // Reclaim must guarantee progress: anything not process-bound is requeued,
+        // even types absent from the process-loss replay-safe list.
+        const requeuedRows = yield* sql<{ readonly effect_id: string }>`
+          UPDATE orchestration_v2_effect_outbox
+          SET
+            status = 'pending',
+            lease_owner = NULL,
+            lease_expires_at = NULL,
+            available_at = ${nowIso},
+            updated_at = ${nowIso},
+            last_error = 'Lease expired while running; requeued for another attempt.'
+          WHERE status = 'running'
+            AND lease_expires_at IS NOT NULL
+            AND lease_expires_at <= ${nowIso}
+            AND effect_type NOT IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+          RETURNING effect_id
+        `;
+        if (cancelledRows.length > 0) {
+          for (const { effect_id } of cancelledRows) {
+            cancellationSignals.delete(effect_id);
+          }
+          yield* signalSettled(cancelledRows.map(({ effect_id }) => effect_id));
+        }
+        if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);
+        return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
+      }).pipe(
+        Effect.mapError(
+          (cause) => new EffectOutboxError({ operation: "reclaim-expired-leases", cause }),
+        ),
       ),
       pruneSettled: Effect.gen(function* () {
         const cutoff = DateTime.formatIso(
