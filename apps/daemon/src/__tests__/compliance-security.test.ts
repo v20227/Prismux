@@ -181,6 +181,8 @@ async function closeWs(ws: WebSocket): Promise<void> {
 
 test("P1-5 DEFAULT_UPDATE_POLICY.autoCheckEnabled defaults to false and AppUpdater produces strictly 0 cold-start calls", async () => {
   assert.equal(DEFAULT_UPDATE_POLICY.autoCheckEnabled, false);
+  // Plugin auto-upgrade must also default off: no outbound registry calls on cold start.
+  assert.equal(DEFAULT_UPDATE_POLICY.pluginAutoUpgradeEnabled, false);
 
   let outboundHits = 0;
   const mockServer = await startMockHttpServer((_req, res) => {
@@ -214,6 +216,7 @@ test("P1-5 DEFAULT_UPDATE_POLICY.autoCheckEnabled defaults to false and AppUpdat
   });
 
   assert.equal(updater.getPolicy().autoCheckEnabled, false);
+  assert.equal(updater.getPolicy().pluginAutoUpgradeEnabled, false);
   assert.equal(updater.getStatus().autoCheckEnabled, false);
   assert.equal(updater.getStatus().nextAutoCheckAt, null);
 

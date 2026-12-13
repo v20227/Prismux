@@ -67,7 +67,7 @@ export interface UpdatePolicyConfig {
   pluginRegistryOverride: PluginRegistryOverride;
   timeoutMs: number;
   autoCheckEnabled?: boolean;
-  /** Whether installed official managed plugins auto-upgrade when Prismux updates (defaults to true). */
+  /** Whether installed official managed plugins auto-upgrade when Prismux updates (defaults to false: zero cold-start outbound). */
   pluginAutoUpgradeEnabled?: boolean;
 }
 
@@ -80,7 +80,7 @@ export const DEFAULT_UPDATE_POLICY: UpdatePolicyConfig = {
   pluginRegistryOverride: "auto",
   timeoutMs: 15_000,
   autoCheckEnabled: false,
-  pluginAutoUpgradeEnabled: true,
+  pluginAutoUpgradeEnabled: false,
 } as const;
 
 export const UPDATE_ENDPOINTS = {

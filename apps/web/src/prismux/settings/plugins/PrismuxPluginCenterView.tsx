@@ -118,9 +118,9 @@ export function parsePluginRegistryOverrideFromUpdaterStatus(
 }
 
 export function parsePluginAutoUpgradeEnabledFromUpdaterStatus(payload: unknown): boolean {
-  if (typeof payload !== "object" || payload === null) return true;
+  if (typeof payload !== "object" || payload === null) return false;
   const policy = (payload as Record<string, unknown>).policy;
-  if (typeof policy !== "object" || policy === null) return true;
+  if (typeof policy !== "object" || policy === null) return false;
   const raw = (policy as Record<string, unknown>).pluginAutoUpgradeEnabled;
   return raw !== false;
 }
@@ -219,7 +219,7 @@ export function PrismuxPluginCenterView({
   const [npmInput, setNpmInput] = useState("");
   const [registryOverride, setRegistryOverride] = useState<PluginRegistryOverrideValue>("auto");
   const [savingRegistry, setSavingRegistry] = useState(false);
-  const [pluginAutoUpgradeEnabled, setPluginAutoUpgradeEnabled] = useState(true);
+  const [pluginAutoUpgradeEnabled, setPluginAutoUpgradeEnabled] = useState(false);
   const [savingAutoUpgrade, setSavingAutoUpgrade] = useState(false);
   const [creatorGuideOpen, setCreatorGuideOpen] = useState(false);
   const localFileInputRef = useRef<HTMLInputElement>(null);
