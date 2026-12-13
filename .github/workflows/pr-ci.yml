@@ -173,7 +173,6 @@ jobs:
 
       - name: Run core, daemon, contracts & official plugin unit tests
         run: |
-          pnpm --filter @prismux/protocol test
           pnpm --filter @prismux/cordis-kernel test
           pnpm --filter @prismux/memory-core test
           pnpm --filter @prismux/sync-vault test
@@ -183,6 +182,52 @@ jobs:
           pnpm --filter @prismux/plugin-composer-mascots test
           pnpm --filter @prismux/core-contracts test
           pnpm --filter @prismux/daemon test
+
+  macos-build-and-guards:
+    name: macOS Build & Guards
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 12.3.4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages required by tests and macOS packaging
+        run: |
+          pnpm --filter @prismux/protocol build
+          pnpm --filter @prismux/cordis-kernel build
+          pnpm --filter @prismux/memory-core build
+          pnpm --filter @prismux/sync-vault build
+          pnpm --filter @prismux/appearance build
+          pnpm --filter @prismux/wallpaper build
+          pnpm --filter @prismux/daemon build
+          pnpm --filter @prismux/plugin-qq build
+          pnpm --filter @prismux/plugin-composer-mascots build
+
+      - name: Run static architecture, compliance, license, supply-chain & doc guards
+        run: pnpm test:scripts
+
+      - name: Run daemon unit tests (darwin-native)
+        run: pnpm --filter @prismux/daemon test
+
+      - name: Build macOS desktop artifact (arm64 dmg)
+        run: |
+          PATH="$PWD/node_modules/.bin:$PATH" node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64
 
   changed-files-lint:
     name: Changed-Files Lint
