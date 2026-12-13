@@ -129,6 +129,8 @@ export function buildPrismuxDaemonChildEnv(input: {
   readonly coreServerPid?: number | undefined;
   readonly coreHttpUrl?: string | undefined;
   readonly coreWsUrl?: string | undefined;
+  readonly authToken?: string | undefined;
+  readonly coreToken?: string | undefined;
 }): NodeJS.ProcessEnv {
   const normalizedHttpUrl = input.coreHttpUrl
     ? normalizeCoreHttpUrl(input.coreHttpUrl)
@@ -142,7 +144,9 @@ export function buildPrismuxDaemonChildEnv(input: {
       ? input.coreServerPid
       : undefined;
   const trimmedResourcesPath = input.resourcesPath?.trim();
-  return {
+  const trimmedAuthToken = input.authToken?.trim();
+  const trimmedCoreToken = input.coreToken?.trim();
+  const env: NodeJS.ProcessEnv = {
     ...input.hostEnv,
     ELECTRON_RUN_AS_NODE: "1",
     PRISMUX_CATALOG_PATH: input.catalogPath,
@@ -158,6 +162,19 @@ export function buildPrismuxDaemonChildEnv(input: {
         }
       : {}),
   };
+  // Tokens travel via child env only, never argv (world-readable in process listings).
+  // Inherited host values are dropped unless explicitly re-issued for this child.
+  if (trimmedAuthToken) {
+    env["PRISMUX_DAEMON_AUTH_TOKEN"] = trimmedAuthToken;
+  } else {
+    delete env["PRISMUX_DAEMON_AUTH_TOKEN"];
+  }
+  if (trimmedCoreToken) {
+    env["PRISMUX_CORE_TOKEN"] = trimmedCoreToken;
+  } else {
+    delete env["PRISMUX_CORE_TOKEN"];
+  }
+  return env;
 }
 
 function appendTailBuffer(current: string, chunk: string, maxChars: number): string {
@@ -708,8 +725,6 @@ const make = Effect.gen(function* () {
           DAEMON_HOST,
           "--port",
           String(port),
-          "--auth-token",
-          token,
         ];
         const normalizedCoreUrl = input?.coreUrl
           ? normalizeCoreWebSocketUrl(input.coreUrl)
@@ -723,9 +738,6 @@ const make = Effect.gen(function* () {
             : undefined;
         if (normalizedCoreUrl) {
           args.push("--prismux-url", normalizedCoreUrl);
-        }
-        if (input?.coreToken) {
-          args.push("--prismux-token", input.coreToken);
         }
 
         const catalogPath = environment.isPackaged
@@ -752,6 +764,8 @@ const make = Effect.gen(function* () {
           coreServerPid: initialCorePid,
           coreHttpUrl: normalizedCoreHttpUrl,
           coreWsUrl: normalizedCoreUrl,
+          authToken: token,
+          coreToken: input?.coreToken,
         });
 
         const daemonCwd = resolvePrismuxDaemonCwd({

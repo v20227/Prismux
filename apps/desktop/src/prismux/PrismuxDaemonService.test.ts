@@ -174,4 +174,32 @@ describe("PrismuxDaemonService packaged CWD and env isolation", () => {
     );
     assert.equal(env["ELECTRON_RUN_AS_NODE"], "1");
   });
+
+  it("forwards daemon/core tokens via child env only and drops inherited stale values", () => {
+    const env = PrismuxDaemonService.buildPrismuxDaemonChildEnv({
+      hostEnv: {
+        PATH: "/usr/bin",
+        PRISMUX_DAEMON_AUTH_TOKEN: "stale-auth",
+        PRISMUX_CORE_TOKEN: "stale-core",
+      },
+      catalogPath: "/tmp/catalog.json",
+      mainPid: 4242,
+      authToken: "fresh-auth",
+      coreToken: "fresh-core",
+    });
+    assert.equal(env["PRISMUX_DAEMON_AUTH_TOKEN"], "fresh-auth");
+    assert.equal(env["PRISMUX_CORE_TOKEN"], "fresh-core");
+
+    const withoutTokens = PrismuxDaemonService.buildPrismuxDaemonChildEnv({
+      hostEnv: {
+        PATH: "/usr/bin",
+        PRISMUX_DAEMON_AUTH_TOKEN: "stale-auth",
+        PRISMUX_CORE_TOKEN: "stale-core",
+      },
+      catalogPath: "/tmp/catalog.json",
+      mainPid: 4242,
+    });
+    assert.equal("PRISMUX_DAEMON_AUTH_TOKEN" in withoutTokens, false);
+    assert.equal("PRISMUX_CORE_TOKEN" in withoutTokens, false);
+  });
 });

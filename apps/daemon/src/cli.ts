@@ -170,6 +170,16 @@ export function parseDaemonCliArgs(
     }
   }
 
+  // Tokens normally arrive via child env (never argv); argv stays for manual launches.
+  if (authToken === undefined) {
+    const envAuthToken = env.PRISMUX_DAEMON_AUTH_TOKEN?.trim();
+    if (envAuthToken) authToken = envAuthToken;
+  }
+  if (coreToken === undefined) {
+    const envCoreToken = env.PRISMUX_CORE_TOKEN?.trim();
+    if (envCoreToken) coreToken = envCoreToken;
+  }
+
   return {
     command,
     headless,

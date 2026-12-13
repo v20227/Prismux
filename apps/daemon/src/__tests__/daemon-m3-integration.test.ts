@@ -336,3 +336,23 @@ test("cli.ts portable mode detection converges to sibling data/ directory or fal
   assert.equal(envHomeParsed.isPortable, false);
   assert.equal(envHomeParsed.dataDir, isolatedHomeDir);
 });
+
+test("cli.ts reads daemon/core tokens from env when argv omits them (argv keeps precedence)", () => {
+  const envParsed = parseDaemonCliArgs(["start"], {
+    PRISMUX_DAEMON_AUTH_TOKEN: "env-auth-token",
+    PRISMUX_CORE_TOKEN: "env-core-token",
+  });
+  assert.equal(envParsed.authToken, "env-auth-token");
+  assert.equal(envParsed.coreToken, "env-core-token");
+
+  const argvParsed = parseDaemonCliArgs(
+    ["start", "--auth-token", "argv-auth-token", "--prismux-token", "argv-core-token"],
+    { PRISMUX_DAEMON_AUTH_TOKEN: "env-auth-token", PRISMUX_CORE_TOKEN: "env-core-token" },
+  );
+  assert.equal(argvParsed.authToken, "argv-auth-token");
+  assert.equal(argvParsed.coreToken, "argv-core-token");
+
+  const blankEnvParsed = parseDaemonCliArgs(["start"], { PRISMUX_DAEMON_AUTH_TOKEN: "  " });
+  assert.equal(blankEnvParsed.authToken, undefined);
+  assert.equal(blankEnvParsed.coreToken, undefined);
+});
