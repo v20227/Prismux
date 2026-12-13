@@ -20,7 +20,12 @@ import {
   EncryptedPluginCredentialStore,
   type CordisPluginModule,
 } from "@prismux/cordis-kernel";
-import { SessionMemoryRecallCache, SqliteMemoryStore } from "@prismux/memory-core";
+import {
+  createEmbeddingProviderFromEnv,
+  parseEmbeddingDimensionsEnv,
+  SessionMemoryRecallCache,
+  SqliteMemoryStore,
+} from "@prismux/memory-core";
 import {
   BRAND,
   DEFAULT_APP_VERSION,
@@ -377,11 +382,13 @@ export class PrismuxDaemon {
         }
       },
     });
+    const embeddingProvider = createEmbeddingProviderFromEnv(process.env);
     this.memoryStore = new SqliteMemoryStore({
       dbPath: join(options.dataDir, "data", "memory.db"),
       machineId: this.machineId,
-      embeddingDimensions: 768,
+      embeddingDimensions: parseEmbeddingDimensionsEnv(process.env) ?? 768,
       enableWal: true,
+      ...(embeddingProvider ? { embeddingProvider } : {}),
     });
     this.chiefSessionManager = new ChiefSessionManager({
       dataDir: options.dataDir,

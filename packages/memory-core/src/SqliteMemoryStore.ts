@@ -27,6 +27,7 @@ import {
   type SqliteVecCandidateSource,
   type SqliteVecLoadStatus,
 } from "./sqliteVecResolver.js";
+import type { EmbeddingProvider } from "./embeddingProvider.js";
 import type { ListEntriesOptions, MemoryStore, MemoryStoreConfig } from "./types.js";
 import { generateUlid } from "./ulid.js";
 
@@ -66,6 +67,8 @@ export interface MemoryCompactResult {
 }
 
 export interface SqliteMemoryStoreConfig extends MemoryStoreConfig {
+  /** Optional built-in embedding generator; when absent, recall stays FTS-only. */
+  embeddingProvider?: EmbeddingProvider;
   /** Whether to attempt loading the `sqlite-vec` extension (default: true). */
   loadVectorExtension?: boolean;
   /** Optional explicit extension shared-library path override (for testing/packaging). */
@@ -699,6 +702,30 @@ export class SqliteMemoryStore implements MemoryStore {
     ).run(id, namespace, title, content);
   }
 
+  // Best-effort vector generation: provider absence/failure/dimension mismatch
+  // degrades that entry (or query) to FTS-only instead of failing the write.
+  private async generateEmbeddings(
+    texts: readonly string[],
+  ): Promise<Array<Float32Array | undefined>> {
+    const provider = this.config.embeddingProvider;
+    if (provider === undefined || !this.vecEnabled) {
+      return texts.map(() => undefined);
+    }
+    try {
+      const vectors = await provider.embed(texts);
+      return texts.map((_, index) => {
+        const vector = vectors[index];
+        return vector !== undefined &&
+          vector.length === this.config.embeddingDimensions &&
+          vector.every((value) => Number.isFinite(value))
+          ? vector
+          : undefined;
+      });
+    } catch {
+      return texts.map(() => undefined);
+    }
+  }
+
   private validateAndNormalizeUpsert(
     input: MemoryUpsertInput,
     embedding?: Float32Array | number[],
@@ -909,7 +936,9 @@ export class SqliteMemoryStore implements MemoryStore {
     embedding?: Float32Array | number[],
   ): Promise<MemoryEntry> {
     const db = this.requireDb();
-    const prepared = this.validateAndNormalizeUpsert(input, embedding);
+    const effectiveEmbedding =
+      embedding ?? (await this.generateEmbeddings([`${input.title}\n${input.content}`]))[0];
+    const prepared = this.validateAndNormalizeUpsert(input, effectiveEmbedding);
     const now = Date.now();
     return runInTransaction(db, () => this.upsertSingleInTransaction(db, prepared, now));
   }
@@ -928,8 +957,24 @@ export class SqliteMemoryStore implements MemoryStore {
     if (items.length === 0) {
       return [];
     }
-    const preparedItems = items.map((item) =>
-      this.validateAndNormalizeUpsert(item.input, item.embedding),
+    const missingIndexes = items.flatMap((item, index) =>
+      item.embedding === undefined ? [index] : [],
+    );
+    const generatedByIndex = new Map<number, Float32Array>();
+    if (missingIndexes.length > 0) {
+      const generated = await this.generateEmbeddings(
+        missingIndexes.map((index) => {
+          const input = items[index]!.input;
+          return `${input.title}\n${input.content}`;
+        }),
+      );
+      missingIndexes.forEach((itemIndex, position) => {
+        const vector = generated[position];
+        if (vector !== undefined) generatedByIndex.set(itemIndex, vector);
+      });
+    }
+    const preparedItems = items.map((item, index) =>
+      this.validateAndNormalizeUpsert(item.input, item.embedding ?? generatedByIndex.get(index)),
     );
     const now = Date.now();
     return runInTransaction(db, () => {
@@ -1288,12 +1333,25 @@ export class SqliteMemoryStore implements MemoryStore {
     const candidateLimit = Math.min(SQLITE_VEC_MAX_K, Math.max(limit * 10, 100));
     const cleanedQuery = request.query.replace(/\0/g, "").trim();
 
-    let validatedQueryVec: Float32Array | undefined;
-    if (canRunVector && queryEmbedding !== undefined) {
-      validatedQueryVec = toEmbeddingFloat32(queryEmbedding, this.config.embeddingDimensions);
+    let effectiveQueryEmbedding = queryEmbedding;
+    if (
+      effectiveQueryEmbedding === undefined &&
+      this.vecEnabled &&
+      mode !== "fts" &&
+      cleanedQuery.length > 0
+    ) {
+      effectiveQueryEmbedding = (await this.generateEmbeddings([cleanedQuery]))[0];
     }
 
-    if (canRunVector && validatedQueryVec !== undefined) {
+    let validatedQueryVec: Float32Array | undefined;
+    if (this.vecEnabled && effectiveQueryEmbedding !== undefined && mode !== "fts") {
+      validatedQueryVec = toEmbeddingFloat32(
+        effectiveQueryEmbedding,
+        this.config.embeddingDimensions,
+      );
+    }
+
+    if (validatedQueryVec !== undefined && mode !== "fts") {
       const vecHits = this.executeVectorQuery(
         db,
         validatedQueryVec,
