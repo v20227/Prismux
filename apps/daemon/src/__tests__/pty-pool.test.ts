@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -553,6 +553,99 @@ test("scanAgentScratchWorktrees rejects symlinks escaping repository root", asyn
     scan.discoveredWorktrees.some((p) => p.includes("escaped-link")),
     false,
   );
+});
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("ring buffer history persists to disk and replays after restart", async (t) => {
+  const persistDir = await mkdtemp(join(tmpdir(), "pmx-pty-persist-"));
+  t.after(async () => {
+    await rm(persistDir, { recursive: true, force: true });
+  });
+
+  const pool = new PersistentPtyPool({ persistDir, ringBufferBytes: 64 });
+  pool.appendFrame("pty-persist-1", "hello-");
+  pool.appendFrame("pty-persist-1", "world-");
+  pool.appendFrame("pty-persist-1", "0123456789".repeat(10));
+  await pool.flushPersisted();
+  const before = pool.replay("pty-persist-1");
+  assert.equal(before.latestSeq, 3);
+  assert.ok(before.bufferBytes <= 64);
+  await pool.dispose();
+
+  const restarted = new PersistentPtyPool({ persistDir, ringBufferBytes: 64 });
+  t.after(async () => {
+    await restarted.dispose();
+  });
+  restarted.registerSession({ ptyId: "pty-persist-1" });
+  const afterRestart = restarted.replay("pty-persist-1");
+  assert.equal(afterRestart.latestSeq, before.latestSeq);
+  assert.equal(concatFrames(afterRestart.frames), concatFrames(before.frames));
+  assert.ok(afterRestart.bufferBytes <= 64);
+
+  const next = restarted.appendFrame("pty-persist-1", "!");
+  assert.equal(next.seq, before.latestSeq + 1);
+  await restarted.flushPersisted();
+});
+
+test("killAndRemoveSession deletes the persisted history file", async (t) => {
+  const persistDir = await mkdtemp(join(tmpdir(), "pmx-pty-persist-del-"));
+  t.after(async () => {
+    await rm(persistDir, { recursive: true, force: true });
+  });
+
+  const pool = new PersistentPtyPool({ persistDir });
+  t.after(async () => {
+    await pool.dispose();
+  });
+  pool.appendFrame("pty-persist-2", "secret-history");
+  await pool.flushPersisted();
+  const filePath = join(persistDir, "pty-persist-2.jsonl");
+  assert.equal(await pathExists(filePath), true);
+
+  await pool.killAndRemoveSession("pty-persist-2");
+  assert.equal(await pathExists(filePath), false);
+
+  const restarted = new PersistentPtyPool({ persistDir });
+  t.after(async () => {
+    await restarted.dispose();
+  });
+  restarted.registerSession({ ptyId: "pty-persist-2" });
+  assert.deepEqual(restarted.replay("pty-persist-2").frames, []);
+});
+
+test("persisted history compacts once the file grows past twice the ring limit", async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), "pmx-pty-persist-compact-"));
+  t.after(async () => {
+    await rm(rootDir, { recursive: true, force: true });
+  });
+  const persistDir = join(rootDir, "hist");
+
+  const pool = new PersistentPtyPool({ persistDir, ringBufferBytes: 64 });
+  for (let i = 0; i < 30; i += 1) {
+    pool.appendFrame("pty-compact", `frame-${i}-xxxxxxxxxx`);
+  }
+  await pool.flushPersisted();
+  const info = await stat(join(persistDir, "pty-compact.jsonl"));
+  assert.ok(info.size <= 64 * 2 + 512, `compacted history too large: ${info.size}`);
+  const before = pool.replay("pty-compact");
+  await pool.dispose();
+
+  const restarted = new PersistentPtyPool({ persistDir, ringBufferBytes: 64 });
+  t.after(async () => {
+    await restarted.dispose();
+  });
+  restarted.registerSession({ ptyId: "pty-compact" });
+  const afterRestart = restarted.replay("pty-compact");
+  assert.equal(afterRestart.latestSeq, before.latestSeq);
+  assert.equal(concatFrames(afterRestart.frames), concatFrames(before.frames));
 });
 
 after(async () => {

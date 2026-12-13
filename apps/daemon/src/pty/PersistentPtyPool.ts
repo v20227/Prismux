@@ -1,7 +1,17 @@
 import { Buffer } from "node:buffer";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFile,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { StringDecoder } from "node:string_decoder";
@@ -26,6 +36,8 @@ export interface PersistentPtyPoolOptions {
   maxRetainedDeadSessions?: number;
   /** Background sweep interval in ms (default: 5 min; 0 disables background timer). */
   sweepIntervalMs?: number;
+  /** Optional directory for per-session JSONL frame history; enables restart replay. */
+  persistDir?: string;
   /** Injectable clock for deterministic unit tests. */
   now?: () => number;
 }
@@ -113,6 +125,20 @@ interface PtySessionState {
   closePromise?: Promise<void>;
   killInitiated: boolean;
   subscribers: Set<SubscriberHandle>;
+  persistQueue?: Promise<void>;
+  persistedBytes?: number;
+  persistClosed?: boolean;
+}
+
+function resolvePersistDir(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  try {
+    mkdirSync(trimmed, { recursive: true });
+    return trimmed;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -259,6 +285,7 @@ export class PersistentPtyPool {
   private readonly deadSessionTtlMs: number;
   private readonly maxRetainedDeadSessions: number;
   private readonly sweepIntervalMs: number;
+  private readonly persistDir: string | undefined;
   private readonly now: () => number;
   private deadSweepTimer: NodeJS.Timeout | undefined;
 
@@ -270,6 +297,7 @@ export class PersistentPtyPool {
       this.deadSessionTtlMs = DEFAULT_DEAD_SESSION_TTL_MS;
       this.maxRetainedDeadSessions = DEFAULT_MAX_RETAINED_DEAD_SESSIONS;
       this.sweepIntervalMs = DEFAULT_DEAD_SESSION_SWEEP_INTERVAL_MS;
+      this.persistDir = undefined;
       this.now = () => Date.now();
     } else {
       this.ringBufferBytes = validateRingBufferBytes(
@@ -289,6 +317,7 @@ export class PersistentPtyPool {
         0,
         ringBufferBytesOrOptions.sweepIntervalMs ?? DEFAULT_DEAD_SESSION_SWEEP_INTERVAL_MS,
       );
+      this.persistDir = resolvePersistDir(ringBufferBytesOrOptions.persistDir);
       this.now = ringBufferBytesOrOptions.now ?? (() => Date.now());
     }
   }
@@ -369,7 +398,121 @@ export class PersistentPtyPool {
     state.subscribers.clear();
     state.frames.length = 0;
     state.bufferBytes = 0;
+    state.persistClosed = true;
+    if (this.persistDir !== undefined) {
+      void rm(this.persistFilePath(ptyId), { force: true }).catch(() => undefined);
+    }
     this.sessions.delete(ptyId);
+  }
+
+  private persistFilePath(ptyId: string): string {
+    const safeId = ptyId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return join(this.persistDir!, `${safeId}.jsonl`);
+  }
+
+  private loadPersistedFrames(state: PtySessionState): void {
+    if (this.persistDir === undefined) return;
+    let raw: string;
+    try {
+      raw = readFileSync(this.persistFilePath(state.ptyId), "utf8");
+    } catch {
+      return;
+    }
+    if (raw.length === 0) return;
+    const parsed: StoredPtyFrame[] = [];
+    let totalBytes = 0;
+    let maxSeq = 0;
+    for (const line of raw.split("\n")) {
+      if (line.length === 0) continue;
+      let record: unknown;
+      try {
+        record = JSON.parse(line) as unknown;
+      } catch {
+        continue;
+      }
+      if (typeof record !== "object" || record === null) continue;
+      const { seq, timestamp, data } = record as {
+        seq?: unknown;
+        timestamp?: unknown;
+        data?: unknown;
+      };
+      if (typeof seq !== "number" || typeof timestamp !== "number" || typeof data !== "string") {
+        continue;
+      }
+      const byteLength = Buffer.byteLength(data, "utf8");
+      parsed.push({
+        frame: { ptyId: state.ptyId, seq, timestamp, data },
+        byteLength,
+      });
+      totalBytes += byteLength;
+      if (seq > maxSeq) maxSeq = seq;
+    }
+    const retained: StoredPtyFrame[] = [];
+    let retainedBytes = 0;
+    for (let i = parsed.length - 1; i >= 0; i -= 1) {
+      const stored = parsed[i]!;
+      if (stored.byteLength > state.ringBufferBytes) {
+        const tail = sliceUtf8Tail(Buffer.from(stored.frame.data, "utf8"), state.ringBufferBytes);
+        retained.unshift({
+          frame: { ...stored.frame, data: tail.toString("utf8") },
+          byteLength: tail.length,
+        });
+        retainedBytes += tail.length;
+        break;
+      }
+      if (retainedBytes + stored.byteLength > state.ringBufferBytes) break;
+      retained.unshift(stored);
+      retainedBytes += stored.byteLength;
+    }
+    state.frames = retained;
+    state.bufferBytes = retainedBytes;
+    state.droppedBytes = Math.max(0, totalBytes - retainedBytes);
+    state.lastSeq = maxSeq;
+    state.persistedBytes = Buffer.byteLength(raw, "utf8");
+  }
+
+  private schedulePersistFrame(state: PtySessionState, frame: PtyReplayFrame): void {
+    if (this.persistDir === undefined || state.persistClosed === true) return;
+    const line = `${JSON.stringify({ seq: frame.seq, timestamp: frame.timestamp, data: frame.data })}\n`;
+    const filePath = this.persistFilePath(state.ptyId);
+    state.persistedBytes = (state.persistedBytes ?? 0) + Buffer.byteLength(line, "utf8");
+    const retainedEstimate =
+      state.bufferBytes + Math.max(0, state.frames.length - state.frameHead) * 48 + 64;
+    const shouldCompact =
+      state.ringBufferBytes > 0 &&
+      (state.persistedBytes ?? 0) > state.ringBufferBytes * 2 &&
+      (state.persistedBytes ?? 0) > retainedEstimate * 2;
+    state.persistQueue = (state.persistQueue ?? Promise.resolve())
+      .then(async () => {
+        if (state.persistClosed === true) return;
+        await appendFile(filePath, line, "utf8");
+        if (shouldCompact) await this.compactPersistedFrames(state, filePath);
+      })
+      .catch(() => undefined);
+  }
+
+  private async compactPersistedFrames(state: PtySessionState, filePath: string): Promise<void> {
+    const retained = state.frames.slice(state.frameHead);
+    const content = retained
+      .map(
+        (stored) =>
+          `${JSON.stringify({
+            seq: stored.frame.seq,
+            timestamp: stored.frame.timestamp,
+            data: stored.frame.data,
+          })}\n`,
+      )
+      .join("");
+    const tmpPath = `${filePath}.tmp-${randomUUID()}`;
+    await writeFile(tmpPath, content, "utf8");
+    await rename(tmpPath, filePath);
+    state.persistedBytes = Buffer.byteLength(content, "utf8");
+  }
+
+  async flushPersisted(): Promise<void> {
+    await Promise.allSettled(
+      Array.from(this.sessions.values(), (state) => state.persistQueue ?? Promise.resolve()),
+    );
   }
 
   getRingBufferLimitBytes(): number {
@@ -411,6 +554,15 @@ export class PersistentPtyPool {
     }
     state.subscribers.clear();
     const removed = this.sessions.delete(ptyId);
+    if (this.persistDir !== undefined) {
+      state.persistClosed = true;
+      await (state.persistQueue ?? Promise.resolve()).catch(() => undefined);
+      try {
+        rmSync(this.persistFilePath(ptyId), { force: true });
+      } catch {
+        // Best-effort history cleanup on explicit removal.
+      }
+    }
     return { existed: true, killed, removed };
   }
 
@@ -675,6 +827,7 @@ export class PersistentPtyPool {
     state.frames.push({ frame, byteLength: storedBytes });
     state.bufferBytes += storedBytes;
     state.lastActivityAt = timestamp;
+    this.schedulePersistFrame(state, frame);
 
     if (state.subscribers.size === 1) {
       for (const subscriber of state.subscribers) {
@@ -1070,6 +1223,7 @@ export class PersistentPtyPool {
   }
 
   async dispose(): Promise<void> {
+    await this.flushPersisted();
     this.stopDeadSweepTimer();
     const killTasks: Array<Promise<boolean>> = [];
     for (const [ptyId, state] of this.sessions.entries()) {
@@ -1102,7 +1256,7 @@ export class PersistentPtyPool {
     rows: number;
   }): PtySessionState {
     const now = this.now();
-    return {
+    const state: PtySessionState = {
       ptyId: init.ptyId,
       cwd: init.cwd,
       ...(init.command !== undefined ? { command: init.command } : {}),
@@ -1123,5 +1277,7 @@ export class PersistentPtyPool {
       killInitiated: false,
       subscribers: new Set<SubscriberHandle>(),
     };
+    this.loadPersistedFrames(state);
+    return state;
   }
 }

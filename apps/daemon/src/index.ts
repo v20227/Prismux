@@ -319,7 +319,9 @@ export class PrismuxDaemon {
   constructor(options: DaemonStartOptions) {
     this.options = options;
     this.machineId = options.machineId ?? "local";
-    this.ptyPool = new PersistentPtyPool();
+    this.ptyPool = new PersistentPtyPool({
+      persistDir: join(options.dataDir, "data", "pty-history"),
+    });
     this.hookBus = new LifecycleHookBus();
     registerCredentialAccessGuard(this.hookBus);
     this.sandbox = new WorktreeSandbox();
