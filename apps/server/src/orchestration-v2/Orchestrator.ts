@@ -94,6 +94,7 @@ import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.t
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
+import { countActiveSubagentTasks, evaluateSubagentSpawnGate } from "./SubagentSpawnGate.ts";
 import { recordThreadOpen } from "@prismux/core-shared/paletteSearch";
 import { isSlashCommand } from "@prismux/core-shared/composerTrigger";
 import {
@@ -9951,6 +9952,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Parent run ${command.parentRunId} is stopping.`,
         });
       }
+      const spawnGate = yield* resolveSubagentSpawnGate({
+        parentThreadId: command.parentThreadId,
+      });
+      if (!spawnGate.allowed) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: spawnGate.reason,
+        });
+      }
       const parentNode = parentProjection.nodes.find(
         (candidate) => candidate.id === command.parentNodeId,
       );
@@ -10435,6 +10446,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Parent run ${command.parentRunId} is stopping.`,
+      });
+    }
+    const spawnGate = yield* resolveSubagentSpawnGate({
+      parentThreadId: command.parentThreadId,
+    });
+    if (!spawnGate.allowed) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: spawnGate.reason,
       });
     }
     const now = yield* DateTime.now;
@@ -12586,6 +12607,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
     }
   });
+
+  const resolveSubagentSpawnGate = Effect.fn("orchestrationV2.subagentSpawnGate")(
+    function* (input: { readonly parentThreadId: ThreadId }) {
+      const parentRecords = yield* projectionStore
+        .getThreadRecords(input.parentThreadId, ["subagents"])
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: input.parentThreadId, cause }),
+          ),
+        );
+      let parentDepth = 0;
+      let cursor: ThreadId | null = input.parentThreadId;
+      const seen = new Set<string>();
+      while (cursor !== null && !seen.has(cursor)) {
+        seen.add(cursor);
+        const shell: OrchestrationV2ThreadShell | null = yield* projectionStore
+          .getThreadShell(cursor)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: input.parentThreadId, cause }),
+            ),
+          );
+        if (shell === null) break;
+        const parentId: ThreadId | null = shell.lineage.parentThreadId;
+        if (parentId === null) break;
+        parentDepth += 1;
+        cursor = parentId;
+      }
+      return evaluateSubagentSpawnGate({
+        activeSubagentCount: countActiveSubagentTasks(parentRecords.subagents),
+        parentDepth,
+      });
+    },
+  );
 
   const subagentCount = (threadId: ThreadId) =>
     projectionStore
