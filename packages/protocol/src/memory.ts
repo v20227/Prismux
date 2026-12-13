@@ -10,7 +10,7 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 
 export type MemoryNamespace = "private/chief" | `workspace/${string}` | `social/qq-group-${string}`;
 
-export type CallerScope = "owner_chief" | `qq_group:${string}`;
+export type CallerScope = "owner_chief" | `qq_group:${string}` | `plugin:${string}`;
 
 /** Shared small-and-precise storage & recall budget constants across memory-core, daemon, server, and web. */
 export const MEMORY_LIMITS = {
@@ -115,6 +115,25 @@ export function formatQqGroupNamespace(groupId: string): `social/qq-group-${stri
   return `${QQ_GROUP_NAMESPACE_PREFIX}${groupId}`;
 }
 
+export const PLUGIN_SCOPE_PREFIX = "plugin:" as const;
+export const PLUGIN_SCOPE_RE = /^plugin:[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+/** Parses a verified `plugin:<pluginId>` caller scope, or `null` when invalid. */
+export function parsePluginScope(scope: string): string | null {
+  if (!PLUGIN_SCOPE_RE.test(scope)) {
+    return null;
+  }
+  return scope.slice(PLUGIN_SCOPE_PREFIX.length);
+}
+
+export function isPluginScope(scope: string): scope is `plugin:${string}` {
+  return PLUGIN_SCOPE_RE.test(scope);
+}
+
+export function formatPluginScope(pluginId: string): `plugin:${string}` {
+  return `${PLUGIN_SCOPE_PREFIX}${pluginId}`;
+}
+
 /**
  * Slices a JS string by UTF-16 code unit bounds without tearing Unicode surrogate
  * pairs (Emoji / CJK Extension B-F), guaranteeing `result.isWellFormed() === true`.
@@ -203,6 +222,10 @@ export function isScopeAllowedForNamespace(
   const groupId = parseQqGroupScope(callerScope);
   if (groupId !== null) {
     return namespace === formatQqGroupNamespace(groupId);
+  }
+  if (parsePluginScope(callerScope) !== null) {
+    // Plugin scopes may read shared (workspace/group) memory, never private chief memory.
+    return namespace.startsWith("workspace/") || namespace.startsWith(QQ_GROUP_NAMESPACE_PREFIX);
   }
   return false;
 }

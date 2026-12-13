@@ -134,6 +134,8 @@ export interface CordisPluginHostAdapters {
   onRegisterStyle?: (entry: RegisteredStyleEntry) => (() => void) | void;
   loggerFactory?: (pluginId: string, realm: PluginRealm) => PluginLogger;
   hostBridge?: PluginHostBridge;
+  hostBridgeForPlugin?: (pluginId: string) => PluginHostBridge;
+  revokeHostBridgeForPlugin?: (pluginId: string) => void;
 }
 
 export interface CordisPluginHostOptions {
@@ -596,12 +598,14 @@ export class CordisPluginHost {
       }
     }
 
+    const resolvedHostBridge =
+      this.adapters.hostBridgeForPlugin?.(pluginId) ?? this.adapters.hostBridge;
     const ctx: CordisPluginContext = {
       manifest: module.manifest,
       realm: this.realm,
       distribution: record.distribution,
       ...(resolvedDataDir ? { dataDir: resolvedDataDir } : {}),
-      ...(this.adapters.hostBridge ? { host: this.adapters.hostBridge } : {}),
+      ...(resolvedHostBridge ? { host: resolvedHostBridge } : {}),
       credentials,
       logger,
 
@@ -859,6 +863,11 @@ export class CordisPluginHost {
         await scope.disposeAll(reason);
       }
     } finally {
+      try {
+        this.adapters.revokeHostBridgeForPlugin?.(pluginId);
+      } catch {
+        // Revocation is best-effort; unmount must not fail because of it.
+      }
       this.scopes.delete(pluginId);
       this.customEffects.delete(pluginId);
       const existing = this.records.get(pluginId);

@@ -760,6 +760,7 @@ export class QqPluginRuntime {
       undefined;
     const resolveDaemonToken = (): string | undefined =>
       options?.daemonToken ??
+      ctx.host?.getScopedDaemonToken?.() ??
       ctx.host?.getDaemonToken?.() ??
       process.env["PRISMUX_DAEMON_TOKEN"]?.trim() ??
       undefined;

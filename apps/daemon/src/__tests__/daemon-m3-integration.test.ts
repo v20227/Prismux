@@ -384,29 +384,50 @@ test("plugin bridge queryMemory never honors a plugin-asserted owner scope", asy
       machineId: "bridge-test",
     });
 
-    // Plugin claiming owner_chief without a group namespace gets nothing.
-    const forged = await queryMemoryForPluginBridge(store, {
-      callerScope: "owner_chief",
-      query: "quokka passphrase",
-    });
-    assert.deepEqual(forged.hits, []);
+    // Plugin claiming owner_chief without a group namespace: the bridge binds
+    // trusted scope to plugin identity, so the private entry stays unreachable
+    // (group-visible entries under the pattern allowlist may still surface).
+    const forged = await queryMemoryForPluginBridge(
+      store,
+      {
+        callerScope: "owner_chief",
+        query: "quokka passphrase",
+      },
+      "qq",
+    );
+    assert.ok(forged.hits.every((hit) => hit.entry.namespace !== "private/chief"));
+    assert.equal(
+      forged.hits.some((hit) => hit.entry.title === "Owner Secret Preference"),
+      false,
+    );
 
     // Owner claim with a group namespace downgrades to that group's locked scope:
     // the private entry must not appear, the group entry may.
-    const downgraded = await queryMemoryForPluginBridge(store, {
-      callerScope: "owner_chief",
-      query: "quokka",
-      namespaces: ["social/qq-group-424242"],
-    });
+    const downgraded = await queryMemoryForPluginBridge(
+      store,
+      {
+        callerScope: "owner_chief",
+        query: "quokka",
+        namespaces: ["social/qq-group-424242"],
+      },
+      "qq",
+    );
     assert.ok(downgraded.hits.every((hit) => hit.entry.namespace === "social/qq-group-424242"));
     assert.ok(downgraded.hits.some((hit) => hit.entry.title === "Group Fact"));
 
-    // Explicit group scope passes through with physical locking.
-    const grouped = await queryMemoryForPluginBridge(store, {
-      callerScope: "qq_group:424242",
-      query: "quokka passphrase",
-    });
+    // Explicit group scope passes through with physical locking; even when the
+    // request also asks for private/chief, the plugin allowlist excludes it.
+    const grouped = await queryMemoryForPluginBridge(
+      store,
+      {
+        callerScope: "qq_group:424242",
+        query: "quokka passphrase",
+        namespaces: ["social/qq-group-424242", "private/chief"],
+      },
+      "qq",
+    );
     assert.ok(grouped.hits.every((hit) => hit.entry.namespace === "social/qq-group-424242"));
+    assert.ok(grouped.hits.some((hit) => hit.entry.title === "Group Fact"));
   } finally {
     await store.close();
   }

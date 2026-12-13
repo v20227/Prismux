@@ -209,6 +209,81 @@ test("SqliteMemoryStore physical isolation blocks qq_group cross-domain & cross-
   }
 });
 
+test("SqliteMemoryStore plugin scope cannot reach private/chief but keeps workspace/group access", async () => {
+  const store = new SqliteMemoryStore({
+    dbPath: ":memory:",
+    machineId: "plugin-scope-test",
+    embeddingDimensions: 4,
+    enableWal: false,
+  });
+  try {
+    await store.initialize();
+    const priv = await store.upsert(
+      {
+        namespace: "private/chief",
+        kind: "preference",
+        title: "Personal API Vault",
+        content: "ConfidentialAlphaToken lives only in chief private memory",
+        machineId: "plugin-scope-test",
+      },
+      [1, 0, 0, 0],
+    );
+    const ws = await store.upsert(
+      {
+        namespace: "workspace/secret-app",
+        kind: "fact",
+        title: "Unreleased Kernel",
+        content: "SecretRepoKernel architecture blueprint",
+        machineId: "plugin-scope-test",
+      },
+      [1, 0, 0, 0],
+    );
+
+    // private/chief is unreachable for plugin scopes, even when explicitly requested.
+    const privateQuery = await store.query(
+      {
+        callerScope: "plugin:qq",
+        query: "ConfidentialAlphaToken",
+        namespaces: ["private/chief", "workspace/secret-app"],
+        limit: 5,
+      },
+      "plugin:qq",
+    );
+    assert.equal(
+      privateQuery.hits.some((hit) => hit.entry.id === priv.id),
+      false,
+    );
+
+    // Workspace entries remain reachable for plugin scopes.
+    const workspaceQuery = await store.query(
+      {
+        callerScope: "plugin:qq",
+        query: "SecretRepoKernel",
+        namespaces: ["workspace/secret-app"],
+        limit: 5,
+      },
+      "plugin:qq",
+    );
+    assert.ok(workspaceQuery.hits.some((hit) => hit.entry.id === ws.id));
+
+    // Point lookups follow the same physical isolation.
+    assert.equal(await store.getById(priv.id, "plugin:qq"), null);
+    assert.equal((await store.getById(ws.id, "plugin:qq"))?.id, ws.id);
+
+    // ForwardIdentityGuard binds plugin scope and strips private namespaces.
+    const guard = new ForwardIdentityGuard();
+    const bound = guard.bindCallerScope("plugin:qq", {
+      callerScope: "owner_chief",
+      query: "ConfidentialAlphaToken",
+      namespaces: ["private/chief", "workspace/secret-app"],
+    } as unknown as Parameters<ForwardIdentityGuard["bindCallerScope"]>[1]);
+    assert.equal(bound.callerScope, "plugin:qq");
+    assert.deepEqual(bound.namespaces, ["workspace/secret-app"]);
+  } finally {
+    await store.close();
+  }
+});
+
 test("SqliteMemoryStore supports owner_chief cross-domain, CJK trigram, short-term LIKE, RRF, softDelete & graceful FTS fallback", async () => {
   const store = new SqliteMemoryStore({
     dbPath: ":memory:",

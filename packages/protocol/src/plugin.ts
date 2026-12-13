@@ -390,6 +390,8 @@ export interface PluginHostBridge {
    * The in-process hosted bridge intentionally omits it: plugins use scoped bridge calls instead of the full owner token.
    */
   readonly getDaemonToken?: () => string | undefined;
+  /** Per-plugin scoped Daemon token (revoked on unload); preferred over the full owner token for HTTP fallbacks. */
+  readonly getScopedDaemonToken?: () => string | undefined;
   /** Authoritative single source of truth for QQ group subscription compliance & responder allowlist lock. */
   readonly getQqGroupCompliance?: () =>
     | Promise<QqGroupComplianceSnapshot>

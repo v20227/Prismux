@@ -1460,6 +1460,61 @@ test("CordisPluginHost: concurrent mount/remount/unmount on same pluginId serial
   });
 });
 
+test("CordisPluginHost: per-plugin bridge factory supplies identity bridge and revokes on unmount", async () => {
+  const factoryCalls: string[] = [];
+  const revoked: string[] = [];
+  const host = new CordisPluginHost("daemon", {
+    adapters: {
+      hostBridgeForPlugin: (pluginId) => {
+        factoryCalls.push(pluginId);
+        return { getScopedDaemonToken: () => `scoped-${pluginId}` };
+      },
+      revokeHostBridgeForPlugin: (pluginId) => {
+        revoked.push(pluginId);
+      },
+    },
+  });
+  const credentials: PluginCredentialsHandle = {
+    async get() {
+      return null;
+    },
+    async set() {},
+    async delete() {},
+  };
+  const manifest: PluginManifest = {
+    id: "bridge-demo",
+    version: "1.0.0",
+    realms: ["daemon"],
+    permissions: [],
+    modelVisible: false,
+  };
+  const record: InstalledPluginRecord = {
+    manifest,
+    packageName: "prismux-plugin-bridge-demo",
+    distribution: "managed",
+    enabled: true,
+    installPath: "/tmp/bridge-demo",
+    installedAt: Date.now(),
+  };
+
+  let seenToken: string | undefined;
+  await host.mountPlugin(
+    record,
+    {
+      manifest,
+      apply(ctx: CordisPluginContext) {
+        seenToken = ctx.host?.getScopedDaemonToken?.();
+      },
+    },
+    credentials,
+  );
+  assert.deepEqual(factoryCalls, ["bridge-demo"]);
+  assert.equal(seenToken, "scoped-bridge-demo");
+
+  await host.unmountPlugin("bridge-demo");
+  assert.deepEqual(revoked, ["bridge-demo"]);
+});
+
 test("CordisPluginHost & CordisStreamingInstaller: plugin upgrades preserve persistent plugin-data, migrate legacy installPath/snapshots losslessly, and separate uninstall purge semantics", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "prismux-plugin-data-persist-"));
   const pluginsDir = join(workDir, "plugins");

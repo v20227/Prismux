@@ -900,7 +900,7 @@ describe("@prismux/plugin-qq", () => {
       }> = [];
       const hostBridge = {
         askChief: async (req: {
-          callerScope: "owner_chief" | `qq_group:${string}`;
+          callerScope: "owner_chief" | `qq_group:${string}` | `plugin:${string}`;
           channel: "qq_private" | "qq_group" | "generic";
           message: string;
           groupId?: string;

@@ -10,7 +10,9 @@ import {
   MEMORY_KINDS,
   MEMORY_LIMITS,
   formatQqGroupNamespace,
+  isScopeAllowedForNamespace,
   isValidMemoryNamespace,
+  parsePluginScope,
   parseQqGroupScope,
   type CallerScope,
   type MemoryEntry,
@@ -101,6 +103,12 @@ type ScopeClause =
   | {
       kind: "qq_group";
       groupId: string;
+      sql: string;
+      params: SQLInputValue[];
+    }
+  | {
+      kind: "plugin";
+      pluginId: string;
       sql: string;
       params: SQLInputValue[];
     }
@@ -1589,6 +1597,37 @@ export class SqliteMemoryStore implements MemoryStore {
       };
     }
 
+    const pluginId = parsePluginScope(verifiedScope);
+    if (pluginId !== null) {
+      // Plugin scopes are namespace-allowlisted (workspace/* + social groups only);
+      // private/chief is unreachable. No explicit namespaces => pattern allowlist.
+      if (requestedNamespaces === undefined || requestedNamespaces.length === 0) {
+        return {
+          kind: "plugin",
+          pluginId,
+          sql: `(m.namespace LIKE 'workspace/%' OR m.namespace LIKE 'social/qq-group-%')${deletedFilter}`,
+          params: [],
+        };
+      }
+      const validNamespaces = [
+        ...new Set(
+          requestedNamespaces.filter(
+            (ns) => isValidMemoryNamespace(ns) && isScopeAllowedForNamespace(verifiedScope, ns),
+          ),
+        ),
+      ];
+      if (validNamespaces.length === 0) {
+        return null;
+      }
+      const placeholders = validNamespaces.map(() => "?").join(", ");
+      return {
+        kind: "plugin",
+        pluginId,
+        sql: `m.namespace IN (${placeholders})${deletedFilter}`,
+        params: validNamespaces,
+      };
+    }
+
     if (requestedNamespaces !== undefined && requestedNamespaces.length > 0) {
       const validNamespaces = [
         ...new Set(requestedNamespaces.filter((ns) => isValidMemoryNamespace(ns))),
@@ -1985,6 +2024,11 @@ export class SqliteMemoryStore implements MemoryStore {
     if (scopeClause.kind === "qq_group") {
       const expectedNamespace = formatQqGroupNamespace(scopeClause.groupId);
       return hits.filter((hit) => hit.entry.namespace === expectedNamespace);
+    }
+    if (scopeClause.kind === "plugin") {
+      return hits.filter((hit) =>
+        isScopeAllowedForNamespace(`plugin:${scopeClause.pluginId}`, hit.entry.namespace),
+      );
     }
     return hits;
   }

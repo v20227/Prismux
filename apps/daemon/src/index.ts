@@ -29,8 +29,8 @@ import {
 import {
   BRAND,
   DEFAULT_APP_VERSION,
+  formatPluginScope,
   type ChiefProviderKind,
-  type CallerScope,
   type InstalledPluginRecord,
   type MemoryQueryRequest,
   type MemoryQueryResponse,
@@ -174,25 +174,16 @@ export function resolveDaemonPackageVersion(): string {
   return DEFAULT_APP_VERSION;
 }
 
-// Plugin-bridge memory binding: a plugin payload may only ever receive group-locked
-// recall. An `owner_chief` claim is never trusted from plugin code; it downgrades to
-// the qq_group scope implied by the requested namespaces, or to no hits at all.
+// Plugin-bridge memory binding: trusted scope is always the loading plugin's own
+// `plugin:<id>` scope, derived host-side — payload callerScope claims (including
+// `owner_chief`) are ignored entirely. The store's plugin clause allowlists only
+// workspace/* and social/qq-group-* namespaces; private/chief is unreachable.
 export async function queryMemoryForPluginBridge(
   memoryStore: SqliteMemoryStore,
   request: MemoryQueryRequest,
+  pluginId: string,
 ): Promise<MemoryQueryResponse> {
-  const claimed = request.callerScope;
-  if (claimed !== undefined && claimed.startsWith("qq_group:")) {
-    return memoryStore.query(request, claimed as CallerScope);
-  }
-  if (claimed === "owner_chief") {
-    const groupNamespace = request.namespaces?.find((ns) => ns.startsWith("social/qq-group-"));
-    if (groupNamespace !== undefined) {
-      const groupId = groupNamespace.slice("social/qq-group-".length);
-      return memoryStore.query(request, `qq_group:${groupId}` as CallerScope);
-    }
-  }
-  return { hits: [], totalCandidates: 0, degradedToFtsOnly: true };
+  return memoryStore.query(request, formatPluginScope(pluginId));
 }
 
 /**
@@ -302,6 +293,7 @@ export class PrismuxDaemon {
   readonly dispatchHub: DesktopIpcDispatchHub;
   readonly overnightFactory: OvernightFactory;
   readonly pluginHost: CordisPluginHost;
+  private readonly pluginScopedTokens = new Map<string, string>();
   readonly pluginCredentialStore: EncryptedPluginCredentialStore;
   readonly pluginInstaller: CordisStreamingInstaller;
   readonly pluginAutoUpdater: PluginVersionAutoUpdater;
@@ -495,78 +487,100 @@ export class PrismuxDaemon {
     this.pluginHost = new CordisPluginHost("daemon", {
       pluginDataRoot,
       adapters: {
-        hostBridge: {
-          getDaemonUrl: () => this.readyInfo?.httpUrl,
-          getQqGroupCompliance: () => {
-            const slot = this.chiefManager.getSlot();
-            return evaluateQqGroupComplianceSnapshot({
-              activeProvider: slot.activeProvider,
-              activeModel: slot.model,
-              fallbackProvider: slot.qqGroupFallbackProvider,
-              fallbackModel: slot.qqGroupFallbackModel,
-              policyGuard: this.subscriptionOrchestrationGuard,
-            });
-          },
-          queryMemory: async (request) => queryMemoryForPluginBridge(this.memoryStore, request),
-          askChief: async (request) => this.chiefResponder.reply(request),
-          sendQqPrivateMessage: async (userId, text, meta) => {
-            if (!this.qqOutboundHandlers) {
-              return { ok: false, error: "QQ plugin outbound handler is not active." };
-            }
-            return this.qqOutboundHandlers.sendPrivateMessage(userId, text, meta);
-          },
-          sendQqGroupMessage: async (groupId, text, meta) => {
-            if (!this.qqOutboundHandlers?.sendGroupMessage) {
-              return { ok: false, error: "QQ plugin group outbound handler is not active." };
-            }
-            return this.qqOutboundHandlers.sendGroupMessage(groupId, text, meta);
-          },
-          executeQqNativeAction: async (request) => {
-            if (!this.qqOutboundHandlers?.executeNativeAction) {
-              return { ok: false, error: "QQ plugin native action handler is not active." };
-            }
-            return this.qqOutboundHandlers.executeNativeAction(request);
-          },
-          sendQqGroupAnnouncement: async (groupId, text, options) => {
-            if (!this.qqOutboundHandlers) {
-              return {
-                ok: false,
-                mode: "local_only" as const,
-                error: "QQ plugin outbound handler is not active.",
-              };
-            }
-            return this.qqOutboundHandlers.sendGroupAnnouncement(groupId, text, options);
-          },
-          registerQqOutboundHandlers: (handlers) => {
-            this.qqOutboundHandlers = handlers;
-            return () => {
-              if (this.qqOutboundHandlers === handlers) {
-                this.qqOutboundHandlers = undefined;
+        hostBridgeForPlugin: (pluginId) => {
+          const previousToken = this.pluginScopedTokens.get(pluginId);
+          if (previousToken !== undefined) {
+            this.pairingManager.revokeToken(previousToken);
+          }
+          const scopedToken = randomBytes(32).toString("hex");
+          this.pairingManager.registerScopedToken(
+            scopedToken,
+            formatPluginScope(pluginId),
+            pluginId,
+          );
+          this.pluginScopedTokens.set(pluginId, scopedToken);
+          return {
+            getDaemonUrl: () => this.readyInfo?.httpUrl,
+            getScopedDaemonToken: () => scopedToken,
+            getQqGroupCompliance: () => {
+              const slot = this.chiefManager.getSlot();
+              return evaluateQqGroupComplianceSnapshot({
+                activeProvider: slot.activeProvider,
+                activeModel: slot.model,
+                fallbackProvider: slot.qqGroupFallbackProvider,
+                fallbackModel: slot.qqGroupFallbackModel,
+                policyGuard: this.subscriptionOrchestrationGuard,
+              });
+            },
+            queryMemory: async (request) =>
+              queryMemoryForPluginBridge(this.memoryStore, request, pluginId),
+            askChief: async (request) => this.chiefResponder.reply(request),
+            sendQqPrivateMessage: async (userId, text, meta) => {
+              if (!this.qqOutboundHandlers) {
+                return { ok: false, error: "QQ plugin outbound handler is not active." };
               }
-            };
-          },
-          dispatchThread: async (request) => {
-            try {
-              const dispatched = await this.dispatchHub.dispatchThread(request);
-              return {
-                ok: true,
-                httpStatus: 200,
-                envelope: dispatched.envelope,
+              return this.qqOutboundHandlers.sendPrivateMessage(userId, text, meta);
+            },
+            sendQqGroupMessage: async (groupId, text, meta) => {
+              if (!this.qqOutboundHandlers?.sendGroupMessage) {
+                return { ok: false, error: "QQ plugin group outbound handler is not active." };
+              }
+              return this.qqOutboundHandlers.sendGroupMessage(groupId, text, meta);
+            },
+            executeQqNativeAction: async (request) => {
+              if (!this.qqOutboundHandlers?.executeNativeAction) {
+                return { ok: false, error: "QQ plugin native action handler is not active." };
+              }
+              return this.qqOutboundHandlers.executeNativeAction(request);
+            },
+            sendQqGroupAnnouncement: async (groupId, text, options) => {
+              if (!this.qqOutboundHandlers) {
+                return {
+                  ok: false,
+                  mode: "local_only" as const,
+                  error: "QQ plugin outbound handler is not active.",
+                };
+              }
+              return this.qqOutboundHandlers.sendGroupAnnouncement(groupId, text, options);
+            },
+            registerQqOutboundHandlers: (handlers) => {
+              this.qqOutboundHandlers = handlers;
+              return () => {
+                if (this.qqOutboundHandlers === handlers) {
+                  this.qqOutboundHandlers = undefined;
+                }
               };
-            } catch (error: unknown) {
-              const errRecord =
-                typeof error === "object" && error !== null
-                  ? (error as { code?: unknown; statusCode?: unknown; message?: unknown })
-                  : {};
-              return {
-                ok: false,
-                httpStatus: typeof errRecord.statusCode === "number" ? errRecord.statusCode : 403,
-                errorCode: typeof errRecord.code === "string" ? errRecord.code : "DISPATCH_ERROR",
-                errorMessage:
-                  typeof errRecord.message === "string" ? errRecord.message : String(error),
-              };
-            }
-          },
+            },
+            dispatchThread: async (request) => {
+              try {
+                const dispatched = await this.dispatchHub.dispatchThread(request);
+                return {
+                  ok: true,
+                  httpStatus: 200,
+                  envelope: dispatched.envelope,
+                };
+              } catch (error: unknown) {
+                const errRecord =
+                  typeof error === "object" && error !== null
+                    ? (error as { code?: unknown; statusCode?: unknown; message?: unknown })
+                    : {};
+                return {
+                  ok: false,
+                  httpStatus: typeof errRecord.statusCode === "number" ? errRecord.statusCode : 403,
+                  errorCode: typeof errRecord.code === "string" ? errRecord.code : "DISPATCH_ERROR",
+                  errorMessage:
+                    typeof errRecord.message === "string" ? errRecord.message : String(error),
+                };
+              }
+            },
+          };
+        },
+        revokeHostBridgeForPlugin: (pluginId) => {
+          const token = this.pluginScopedTokens.get(pluginId);
+          if (token !== undefined) {
+            this.pairingManager.revokeToken(token);
+            this.pluginScopedTokens.delete(pluginId);
+          }
         },
       },
     });

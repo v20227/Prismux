@@ -2,6 +2,7 @@ import {
   formatQqGroupNamespace,
   isScopeAllowedForNamespace,
   isValidMemoryNamespace,
+  parsePluginScope,
   parseQqGroupScope,
   sliceUnicodeSafeRange,
   type CallerScope,
@@ -537,7 +538,7 @@ export function validateTrustedCallerScope(scope: string): CallerScope {
   if (scope === "owner_chief") {
     return "owner_chief";
   }
-  if (parseQqGroupScope(scope) !== null) {
+  if (parseQqGroupScope(scope) !== null || parsePluginScope(scope) !== null) {
     return scope as CallerScope;
   }
   throw new Error(`Invalid trusted caller scope: "${scope}"`);
@@ -562,6 +563,19 @@ export class ForwardIdentityGuard {
         callerScope: verifiedScope,
         _callerScope: verifiedScope,
         allowedNamespaces: [lockedNamespace],
+        unrestricted: false,
+        timeoutMs: MCP_TOOL_TIMEOUT_MS,
+      };
+    }
+
+    if (parsePluginScope(verifiedScope) !== null) {
+      const allowedNamespaces = (requestedNamespaces ?? []).filter(
+        (ns) => isValidMemoryNamespace(ns) && isScopeAllowedForNamespace(verifiedScope, ns),
+      );
+      return {
+        callerScope: verifiedScope,
+        _callerScope: verifiedScope,
+        allowedNamespaces,
         unrestricted: false,
         timeoutMs: MCP_TOOL_TIMEOUT_MS,
       };
