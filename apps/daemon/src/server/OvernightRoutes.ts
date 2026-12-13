@@ -2743,6 +2743,12 @@ export class OvernightRouteService {
         run.stage = "failed";
         run.completedAt = this.now();
         run.errorMessage = run.errorMessage || "Daemon 重启导致上次运行中断，可点击重跑。";
+        // Orphans were already counted by recordRunStarted; feed their failure
+        // outcome back so consecutive-failure tripping survives restarts.
+        this.circuitBreaker.recordRunFinished({
+          succeeded: false,
+          nowMs: run.completedAt,
+        });
         recoveredOrphans = true;
       }
     }

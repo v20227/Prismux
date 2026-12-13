@@ -85,6 +85,56 @@ describe("OvernightRouteService & /v1/overnight/* API (encrypted credentials, OA
     };
   };
 
+  it("startup reconciliation feeds orphaned queued/running runs into the circuit breaker", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pmx-overnight-orphans-"));
+    const orphanRun = (id: string, status: string, createdAt: number) => ({
+      id,
+      jobId: `job-${id}`,
+      messageId: `<${id}@example.com>`,
+      threadId: "",
+      subject: `orphan ${id}`,
+      sender: "owner@example.com",
+      status,
+      stage: "running_agent",
+      source: "email",
+      branchName: null,
+      changedFilesCount: 0,
+      testPassed: null,
+      oracleSummary: "",
+      reviewComments: [],
+      deepLink: null,
+      reportSent: false,
+      createdAt,
+      completedAt: createdAt,
+      errorMessage: null,
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "overnight-factory-runs.json"),
+      JSON.stringify([
+        orphanRun("run-orphan-1", "running", FIXED_TEST_EPOCH_MS),
+        orphanRun("run-orphan-2", "queued", FIXED_TEST_EPOCH_MS + 1_000),
+        orphanRun("run-completed", "completed", FIXED_TEST_EPOCH_MS + 2_000),
+      ]),
+      "utf8",
+    );
+
+    const service = new OvernightRouteService({ dataDir: dir });
+    try {
+      const snapshot = await service.getConfigSnapshot("owner_chief");
+      assert.equal(snapshot.runtime.circuitBreaker?.state.consecutiveFailures, 2);
+
+      const persisted = JSON.parse(
+        NodeFS.readFileSync(NodePath.join(dir, "overnight-factory-runs.json"), "utf8"),
+      ) as Array<{ id: string; status: string }>;
+      assert.equal(persisted.find((run) => run.id === "run-orphan-1")?.status, "failed");
+      assert.equal(persisted.find((run) => run.id === "run-orphan-2")?.status, "failed");
+      assert.equal(persisted.find((run) => run.id === "run-completed")?.status, "completed");
+    } finally {
+      service.stop();
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("v5 launched-thread watcher reports terminal run outcomes to the circuit breaker path", async () => {
     const running = makeWatcherStatus([{ status: "running", latestRunStatus: "running" }]);
 
