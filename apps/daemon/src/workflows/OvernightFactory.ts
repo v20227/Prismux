@@ -3169,7 +3169,7 @@ export class OvernightFactory {
         const cmdResult = await this.executeSandboxedCommand(
           command,
           stageA.worktreePath,
-          isolationSpec.env,
+          policy,
           testTimeoutMs,
           runOptions?.signal,
         );
@@ -3787,7 +3787,7 @@ export class OvernightFactory {
   private async executeSandboxedCommand(
     command: string,
     cwd: string,
-    env: Record<string, string>,
+    policy: WorktreeSandboxPolicy,
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<FactoryCommandResult> {
@@ -3828,7 +3828,23 @@ export class OvernightFactory {
       }
     }
 
-    const childEnv: Record<string, string> = { ...env };
+    // Build the isolation spec for the actual spawn target so the macOS
+    // sandbox-exec wrapper (when selected) enforces write/network policy on
+    // the real child process, not just its environment. Other backends keep
+    // the historical direct spawn with the spec's scrubbed env.
+    const targetExecutable = useShell && process.platform !== "win32" ? "/bin/sh" : executable;
+    const targetArgs = useShell && process.platform !== "win32" ? ["-c", command] : args;
+    const isolationSpec = this.sandbox.buildIsolationSpec(policy, targetExecutable, targetArgs);
+    let spawnExecutable = executable;
+    let spawnArgs = args;
+    let spawnShell = useShell;
+    if (isolationSpec.backend === "sandbox-exec") {
+      spawnExecutable = isolationSpec.command;
+      spawnArgs = isolationSpec.args;
+      spawnShell = false;
+    }
+
+    const childEnv: Record<string, string> = { ...isolationSpec.env };
     // Prevent Node's `node --test` recursion guard from silently skipping isolated worktree tests
     // when OvernightFactory itself is executed inside a parent `node --test` process.
     delete childEnv.NODE_TEST_CONTEXT;
@@ -3844,10 +3860,10 @@ export class OvernightFactory {
       const stdoutDec = new StringDecoder("utf8");
       const stderrDec = new StringDecoder("utf8");
 
-      const child = spawn(executable, args, {
+      const child = spawn(spawnExecutable, spawnArgs, {
         cwd,
         env: childEnv,
-        shell: useShell,
+        shell: spawnShell,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });

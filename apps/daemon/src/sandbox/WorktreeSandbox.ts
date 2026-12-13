@@ -313,8 +313,17 @@ function extractProxyPort(policy: WorktreeSandboxPolicy, proxyUrl?: string): num
 
 function buildSbplProfile(policy: WorktreeSandboxPolicy, proxyPort: number | undefined): string {
   const writableRoots = [policy.worktreePath, ...policy.writableTempDirs];
+  // SBPL subpath matching is lexical against canonical paths: symlinked roots
+  // (e.g. macOS /tmp -> /private/tmp) must be realpath-resolved or writes are denied.
+  const canonicalize = (dir: string): string => {
+    try {
+      return realpathSync(dir);
+    } catch {
+      return dir;
+    }
+  };
   const subpathClauses = writableRoots
-    .map((dir) => `  (subpath "${escapeSbplString(dir)}")`)
+    .map((dir) => `  (subpath "${escapeSbplString(canonicalize(dir))}")`)
     .join("\n");
 
   const lines: string[] = [

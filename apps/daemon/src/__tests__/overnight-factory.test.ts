@@ -15,6 +15,7 @@ import {
   isToolAllowedInDialMode,
 } from "../handoff/HandoffEngine.js";
 import { LifecycleHookBus } from "../hooks/LifecycleHookBus.js";
+import { WorktreeSandbox, type WorktreeSandboxPolicy } from "../sandbox/WorktreeSandbox.js";
 import {
   OVERNIGHT_AGY_MAX_DAILY_TASK_CAP,
   OVERNIGHT_AGY_MIN_COOLDOWN_SECONDS,
@@ -1112,4 +1113,40 @@ test("OvernightCircuitBreaker enforces 4-layer anti-loop limits, AGY hard ceilin
   // Next local calendar day rolls over dailyRuns cleanly
   fakeNow = new Date(2026, 11, 3, 9, 0, 0).getTime();
   assert.equal(reloaded.evaluate({ provider: "antigravity", source: "email" }).allowed, true);
+});
+
+test("executeSandboxedCommand enforces sandbox-exec write isolation on macOS", async (t) => {
+  if (process.platform !== "darwin") {
+    t.skip("sandbox-exec wiring applies to macOS only");
+    return;
+  }
+  const rootDir = mkdtempSync(join(tmpdir(), "prismux-sandbox-exec-"));
+  tempDirs.push(rootDir);
+  const worktreeDir = join(rootDir, "worktree");
+  mkdirSync(worktreeDir, { recursive: true });
+  const outsideFile = join(rootDir, "outside.txt");
+  const insideFile = join(worktreeDir, "inside.txt");
+
+  const factory = new OvernightFactory({});
+  const policy: WorktreeSandboxPolicy = new WorktreeSandbox().createPolicy({
+    worktreePath: worktreeDir,
+  });
+  const execute = (
+    factory as unknown as {
+      executeSandboxedCommand: (
+        command: string,
+        cwd: string,
+        policy: WorktreeSandboxPolicy,
+        timeoutMs: number,
+      ) => Promise<{ exitCode: number }>;
+    }
+  ).executeSandboxedCommand.bind(factory);
+
+  const inside = await execute(`echo ok > ${insideFile}`, worktreeDir, policy, 10_000);
+  assert.equal(inside.exitCode, 0);
+  assert.equal(readFileSync(insideFile, "utf8").trim(), "ok");
+
+  const outside = await execute(`echo pwned > ${outsideFile}`, worktreeDir, policy, 10_000);
+  assert.notEqual(outside.exitCode, 0);
+  assert.equal(existsSync(outsideFile), false);
 });
