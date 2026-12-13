@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import type {
   HookExecutionResult,
   HookInvocationContext,
@@ -136,6 +137,8 @@ export interface CordisPluginHostAdapters {
   hostBridge?: PluginHostBridge;
   hostBridgeForPlugin?: (pluginId: string) => PluginHostBridge;
   revokeHostBridgeForPlugin?: (pluginId: string) => void;
+  /** Load plugins in a worker thread with a proxied ctx (default false = in-process). */
+  workerIsolation?: boolean;
 }
 
 export interface CordisPluginHostOptions {
@@ -247,6 +250,174 @@ interface DeclarativePanelRuntimeRecord {
  * Dual-realm (`daemon` / `ui`) reversible Cordis plugin host with real resource registries
  * and atomic LIFO cleanup on unmount, uninstall, or `apply()` failure rollback.
  */
+const PLUGIN_WORKER_BOOTSTRAP_CODE = String.raw`
+import { parentPort, workerData } from "node:worker_threads";
+const entryUrl = workerData.entryUrl;
+const manifest = workerData.manifest;
+const realm = workerData.realm;
+const distribution = workerData.distribution;
+const dataDir = workerData.dataDir;
+const hostSnapshot = workerData.hostSnapshot ?? {};
+let nextId = 1;
+let nextCallbackId = 1;
+const pending = new Map();
+const callbacks = new Map();
+const disposers = [];
+
+function callHost(op, payload) {
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    parentPort.postMessage({ kind: "call", id, op, payload });
+  });
+}
+function fireHost(op, payload) {
+  callHost(op, payload).catch(() => undefined);
+}
+function registerCallback(fn) {
+  const id = "cb-" + String(nextCallbackId++);
+  callbacks.set(id, fn);
+  return id;
+}
+parentPort.on("message", async (msg) => {
+  if (msg.kind === "result") {
+    const entry = pending.get(msg.id);
+    if (entry !== undefined) {
+      pending.delete(msg.id);
+      if (msg.ok) entry.resolve(msg.value);
+      else entry.reject(new Error(msg.error ?? "host call failed"));
+    }
+    return;
+  }
+  if (msg.kind === "invoke") {
+    const fn = callbacks.get(msg.callbackId);
+    if (typeof fn !== "function") {
+      parentPort.postMessage({ kind: "invokeResult", id: msg.id, ok: false, error: "callback unavailable" });
+      return;
+    }
+    try {
+      const value = await fn(...(msg.args ?? []));
+      parentPort.postMessage({ kind: "invokeResult", id: msg.id, ok: true, value });
+    } catch (error) {
+      parentPort.postMessage({ kind: "invokeResult", id: msg.id, ok: false, error: String(error?.message ?? error) });
+    }
+    return;
+  }
+  if (msg.kind === "dispose") {
+    for (let i = disposers.length - 1; i >= 0; i -= 1) {
+      try { await disposers[i](msg.reason); } catch {}
+    }
+    parentPort.postMessage({ kind: "disposed" });
+  }
+});
+
+const host = {};
+if (hostSnapshot.daemonUrl !== undefined) host.getDaemonUrl = () => hostSnapshot.daemonUrl;
+if (hostSnapshot.scopedToken !== undefined) host.getScopedDaemonToken = () => hostSnapshot.scopedToken;
+for (const method of hostSnapshot.asyncMethods ?? []) {
+  host[method] = (...args) => callHost("hostMethod", { method, args });
+}
+if (hostSnapshot.hasRegisterQqOutboundHandlers === true) {
+  host.registerQqOutboundHandlers = (handlers) => {
+    const handlerIds = {};
+    for (const [name, fn] of Object.entries(handlers ?? {})) {
+      if (typeof fn === "function") handlerIds[name] = registerCallback(fn);
+    }
+    let disposed = false;
+    let setId;
+    callHost("registerQqOutboundHandlers", { handlerIds })
+      .then((id) => { setId = id; if (disposed) fireHost("unregisterQqOutboundHandlers", { setId }); })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      if (setId !== undefined) fireHost("unregisterQqOutboundHandlers", { setId });
+    };
+  };
+}
+
+const credentials = {
+  get: (key) => callHost("credentialsGet", { key }),
+  set: (key, value) => callHost("credentialsSet", { key, value }),
+  delete: (key) => callHost("credentialsDelete", { key }),
+};
+const logger = {
+  info: (...args) => fireHost("log", { level: "info", args }),
+  warn: (...args) => fireHost("log", { level: "warn", args }),
+  error: (...args) => fireHost("log", { level: "error", args }),
+};
+
+const ctx = {
+  manifest,
+  realm,
+  distribution,
+  ...(dataDir !== undefined ? { dataDir } : {}),
+  host,
+  credentials,
+  logger,
+  effect: (disposable) => { disposers.push(disposable); },
+  onHook: (event, handler) => {
+    const callbackId = registerCallback(handler);
+    fireHost("registerHook", { callbackId, event });
+  },
+  registerRoute: (method, path, handler) => {
+    const callbackId = registerCallback(handler);
+    fireHost("registerRoute", { callbackId, method, path });
+  },
+  registerPanel: (panelId, definition) => {
+    fireHost("registerPanel", { panelId, definition });
+  },
+  registerStyle: (styleId, cssText) => {
+    fireHost("registerStyle", { styleId, cssText });
+  },
+  registerDeclarativePanel: (panelId, spec, handlers) => {
+    const handlerIds = {};
+    for (const [name, fn] of Object.entries(handlers ?? {})) {
+      if (typeof fn === "function") handlerIds[name] = registerCallback(fn);
+    }
+    fireHost("registerDeclarativePanel", { panelId, spec, handlerIds });
+    return {
+      panelId,
+      getAtom: (key) => callHost("panelHandle", { panelId, op: "getAtom", args: [key] }),
+      setAtom: (key, value) => { fireHost("panelHandle", { panelId, op: "setAtom", args: [key, value] }); },
+      getAtoms: () => callHost("panelHandle", { panelId, op: "getAtoms", args: [] }),
+      subscribeAtom: (key, listener) => {
+        const callbackId = registerCallback(listener);
+        let serverSubId;
+        let unsubbed = false;
+        callHost("panelSubscribe", { panelId, key, callbackId })
+          .then((id) => { serverSubId = id; if (unsubbed) fireHost("panelUnsubscribe", { subId: id }); })
+          .catch(() => undefined);
+        return () => {
+          unsubbed = true;
+          if (serverSubId !== undefined) fireHost("panelUnsubscribe", { subId: serverSubId });
+        };
+      },
+      updateTree: (nextRoot) => { fireHost("panelHandle", { panelId, op: "updateTree", args: [nextRoot] }); },
+    };
+  },
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  registerTimer: (cancel) => { disposers.push(cancel); },
+};
+
+try {
+  const mod = await import(entryUrl);
+  const candidate =
+    mod !== null && typeof mod === "object"
+      ? mod.default && typeof mod.default.apply === "function"
+        ? mod.default
+        : mod
+      : null;
+  if (candidate === null || typeof candidate.apply !== "function") {
+    throw new Error("Plugin entry does not export apply(ctx).");
+  }
+  await candidate.apply(ctx);
+  parentPort.postMessage({ kind: "ready", manifestId: candidate.manifest?.id });
+} catch (error) {
+  parentPort.postMessage({ kind: "applyError", error: String(error?.message ?? error) });
+}
+`;
+
 export class CordisPluginHost {
   private readonly records = new Map<string, InstalledPluginRecord>();
   private readonly scopes = new Map<string, ReversibleEffectScope>();
@@ -532,15 +703,369 @@ export class CordisPluginHost {
 
     const pluginId = record.manifest.id;
     return this.withPluginLock(pluginId, () =>
-      this.mountPluginLocked(pluginId, record, module, credentials),
+      this.mountPluginLocked(pluginId, record, credentials, async (pluginCtx) => {
+        await module.apply(pluginCtx);
+      }),
     );
+  }
+
+  isWorkerIsolationEnabled(): boolean {
+    return this.adapters.workerIsolation === true;
+  }
+
+  async mountPluginFromEntry(
+    record: InstalledPluginRecord,
+    entryUrl: string,
+    credentials: PluginCredentialsHandle,
+  ): Promise<void> {
+    if (!this.validateManifest(record.manifest)) {
+      throw new Error(`Invalid plugin manifest for "${record?.manifest?.id ?? "unknown"}".`);
+    }
+    if (!record.manifest.realms.includes(this.realm)) {
+      return;
+    }
+    const pluginId = record.manifest.id;
+    return this.withPluginLock(pluginId, () =>
+      this.mountPluginLocked(pluginId, record, credentials, (pluginCtx, scope) =>
+        this.applyModuleInWorker(pluginCtx, scope, entryUrl),
+      ),
+    );
+  }
+
+  private async applyModuleInWorker(
+    ctx: CordisPluginContext,
+    scope: ReversibleEffectScope,
+    entryUrl: string,
+  ): Promise<void> {
+    const bridge = ctx.host;
+    const syncGetterNames = new Set(["getDaemonUrl", "getDaemonToken", "getScopedDaemonToken"]);
+    const hostSnapshot: Record<string, unknown> = {};
+    const asyncMethods: string[] = [];
+    if (bridge !== undefined) {
+      const bridgeRecord = bridge as unknown as Record<string, unknown>;
+      const snapshotGetter = (name: string, targetKey: string): void => {
+        const fn = bridgeRecord[name];
+        if (typeof fn === "function") {
+          const value = (fn as (this: unknown) => unknown).call(bridge);
+          if (value !== undefined) hostSnapshot[targetKey] = value;
+        }
+      };
+      snapshotGetter("getDaemonUrl", "daemonUrl");
+      snapshotGetter("getScopedDaemonToken", "scopedToken");
+      // Deliberately no daemonToken snapshot: worker plugins only ever receive
+      // the per-plugin scoped token, never the full daemon token.
+      for (const [name, value] of Object.entries(bridgeRecord)) {
+        if (
+          typeof value === "function" &&
+          !syncGetterNames.has(name) &&
+          name !== "registerQqOutboundHandlers"
+        ) {
+          asyncMethods.push(name);
+        }
+      }
+      hostSnapshot["asyncMethods"] = asyncMethods;
+      hostSnapshot["hasRegisterQqOutboundHandlers"] =
+        typeof bridgeRecord["registerQqOutboundHandlers"] === "function";
+    }
+
+    return new Promise<void>((resolveReady, rejectReady) => {
+      const worker = new Worker(PLUGIN_WORKER_BOOTSTRAP_CODE, {
+        eval: true,
+        // @types/node in this workspace predates the `type` WorkerOption.
+        ...({ type: "module" } as Record<string, unknown>),
+        workerData: {
+          entryUrl,
+          manifest: ctx.manifest,
+          realm: ctx.realm,
+          distribution: ctx.distribution,
+          dataDir: ctx.dataDir,
+          hostSnapshot,
+        },
+      } as ConstructorParameters<typeof Worker>[1]);
+      let settled = false;
+      let hostSeq = 0;
+      const pending = new Map<
+        number,
+        { resolve: (value: unknown) => void; reject: (error: Error) => void }
+      >();
+      const outboundDisposers = new Map<string, () => void>();
+      const panelHandles = new Map<string, DeclarativePanelHandle>();
+      const panelSubs = new Map<string, () => void>();
+
+      const invokeWorker = (callbackId: string, args: unknown[]): Promise<unknown> =>
+        new Promise((resolveInvoke, rejectInvoke) => {
+          const id = ++hostSeq;
+          pending.set(id, { resolve: resolveInvoke, reject: rejectInvoke });
+          worker.postMessage({ kind: "invoke", id, callbackId, args });
+        });
+      const wrapCallback =
+        (callbackId: string) =>
+        async (...args: unknown[]) =>
+          invokeWorker(callbackId, args);
+
+      const dispatchCall = async (
+        op: string,
+        payload: Record<string, unknown>,
+      ): Promise<unknown> => {
+        switch (op) {
+          case "hostMethod": {
+            const method = String(payload["method"] ?? "");
+            const fn = (bridge as unknown as Record<string, unknown> | undefined)?.[method];
+            if (typeof fn !== "function") {
+              throw new Error(`Host bridge method "${method}" is not available.`);
+            }
+            return await (fn as (...args: unknown[]) => unknown)(
+              ...((payload["args"] as unknown[]) ?? []),
+            );
+          }
+          case "credentialsGet":
+            return ctx.credentials.get(String(payload["key"]));
+          case "credentialsSet":
+            await ctx.credentials.set(String(payload["key"]), String(payload["value"]));
+            return null;
+          case "credentialsDelete":
+            await ctx.credentials.delete(String(payload["key"]));
+            return null;
+          case "log": {
+            const level = String(payload["level"] ?? "info");
+            const args = (payload["args"] as unknown[] | undefined) ?? [];
+            const message = args
+              .map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))
+              .join(" ");
+            if (level === "warn") ctx.logger.warn(message);
+            else if (level === "error") ctx.logger.error(message);
+            else ctx.logger.info(message);
+            return null;
+          }
+          case "registerHook":
+            ctx.onHook?.(
+              payload["event"] as LifecycleHookEvent,
+              wrapCallback(String(payload["callbackId"])) as never,
+            );
+            return null;
+          case "registerRoute":
+            ctx.registerRoute?.(
+              payload["method"] as "GET",
+              String(payload["path"]),
+              async (body: unknown, meta?: unknown) => {
+                const result = await invokeWorker(String(payload["callbackId"]), [body, meta]);
+                if (
+                  typeof result === "object" &&
+                  result !== null &&
+                  (result as { __binaryResponse?: unknown })["__binaryResponse"] === true &&
+                  (result as { body?: unknown })["body"] instanceof Uint8Array
+                ) {
+                  return {
+                    ...(result as Record<string, unknown>),
+                    body: Buffer.from((result as { body: Uint8Array }).body),
+                  };
+                }
+                return result;
+              },
+            );
+            return null;
+          case "registerPanel":
+            ctx.registerPanel?.(
+              String(payload["panelId"]),
+              payload["definition"] as { title: string; component?: unknown },
+            );
+            return null;
+          case "registerStyle":
+            ctx.registerStyle?.(String(payload["styleId"]), String(payload["cssText"]));
+            return null;
+          case "registerDeclarativePanel": {
+            const handlerIds = (payload["handlerIds"] ?? {}) as Record<string, unknown>;
+            const handlers: Record<string, unknown> = {};
+            for (const [name, callbackId] of Object.entries(handlerIds)) {
+              handlers[name] = wrapCallback(String(callbackId));
+            }
+            const handle = ctx.registerDeclarativePanel?.(
+              String(payload["panelId"]),
+              payload["spec"] as never,
+              handlers as never,
+            );
+            if (handle !== undefined) panelHandles.set(String(payload["panelId"]), handle);
+            return null;
+          }
+          case "panelHandle": {
+            const panelId = String(payload["panelId"]);
+            const handle = panelHandles.get(panelId);
+            if (handle === undefined) throw new Error(`Panel "${panelId}" handle unavailable.`);
+            const handleOp = String(payload["op"] ?? "");
+            const args = (payload["args"] as unknown[] | undefined) ?? [];
+            if (handleOp === "getAtom") return handle.getAtom(String(args[0]));
+            if (handleOp === "setAtom") {
+              handle.setAtom(String(args[0]), args[1] as never);
+              return null;
+            }
+            if (handleOp === "getAtoms") return handle.getAtoms();
+            if (handleOp === "updateTree") {
+              handle.updateTree(args[0] as never);
+              return null;
+            }
+            throw new Error(`Unknown panel handle op "${handleOp}".`);
+          }
+          case "panelSubscribe": {
+            const panelId = String(payload["panelId"]);
+            const handle = panelHandles.get(panelId);
+            if (handle === undefined) throw new Error(`Panel "${panelId}" handle unavailable.`);
+            const subId = `sub-${++hostSeq}`;
+            const unsubscribe = handle.subscribeAtom(
+              String(payload["key"]),
+              wrapCallback(String(payload["callbackId"])) as never,
+            );
+            panelSubs.set(subId, unsubscribe);
+            return subId;
+          }
+          case "panelUnsubscribe": {
+            const subId = String(payload["subId"]);
+            panelSubs.get(subId)?.();
+            panelSubs.delete(subId);
+            return null;
+          }
+          case "registerQqOutboundHandlers": {
+            const registerFn = bridge?.registerQqOutboundHandlers;
+            if (typeof registerFn !== "function") {
+              throw new Error('Host bridge method "registerQqOutboundHandlers" is not available.');
+            }
+            const handlerIds = (payload["handlerIds"] ?? {}) as Record<string, unknown>;
+            const wrapped: Record<string, unknown> = {};
+            for (const [name, callbackId] of Object.entries(handlerIds)) {
+              wrapped[name] = wrapCallback(String(callbackId));
+            }
+            const disposer = registerFn(wrapped as never);
+            const setId = `outbound-${++hostSeq}`;
+            if (typeof disposer === "function") outboundDisposers.set(setId, disposer);
+            return setId;
+          }
+          case "unregisterQqOutboundHandlers": {
+            const setId = String(payload["setId"]);
+            outboundDisposers.get(setId)?.();
+            outboundDisposers.delete(setId);
+            return null;
+          }
+          default:
+            throw new Error(`Unknown plugin worker op "${op}".`);
+        }
+      };
+
+      let messageQueue: Promise<void> = Promise.resolve();
+      worker.on("message", (msg: unknown) => {
+        messageQueue = messageQueue
+          .then(async () => {
+            const record = msg as { kind?: unknown };
+            if (record.kind === "ready") {
+              if (!settled) {
+                const manifestId = (msg as { manifestId?: unknown }).manifestId;
+                if (manifestId !== undefined && manifestId !== ctx.manifest.id) {
+                  settled = true;
+                  rejectReady(
+                    new Error(
+                      `Plugin manifest ID mismatch: record="${ctx.manifest.id}", module="${String(manifestId)}".`,
+                    ),
+                  );
+                  return;
+                }
+                settled = true;
+                resolveReady();
+              }
+              return;
+            }
+            if (record.kind === "applyError") {
+              if (!settled) {
+                settled = true;
+                rejectReady(
+                  new Error(
+                    String((msg as { error?: unknown }).error ?? "Plugin apply failed in worker."),
+                  ),
+                );
+              }
+              return;
+            }
+            if (record.kind === "invokeResult") {
+              const id = Number((msg as { id?: unknown }).id);
+              const pendingEntry = pending.get(id);
+              if (pendingEntry !== undefined) {
+                pending.delete(id);
+                if ((msg as { ok?: unknown }).ok === true) {
+                  pendingEntry.resolve((msg as { value?: unknown }).value);
+                } else {
+                  pendingEntry.reject(
+                    new Error(
+                      String((msg as { error?: unknown }).error ?? "worker callback failed"),
+                    ),
+                  );
+                }
+              }
+              return;
+            }
+            if (record.kind === "call") {
+              const call = msg as {
+                id: number;
+                op: string;
+                payload?: Record<string, unknown>;
+              };
+              try {
+                const value = await dispatchCall(call.op, call.payload ?? {});
+                worker.postMessage({ kind: "result", id: call.id, ok: true, value });
+              } catch (error) {
+                worker.postMessage({
+                  kind: "result",
+                  id: call.id,
+                  ok: false,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+            }
+          })
+          .catch(() => undefined);
+      });
+      worker.on("error", (error) => {
+        if (!settled) {
+          settled = true;
+          rejectReady(error);
+        } else {
+          ctx.logger.error(`Plugin worker "${ctx.manifest.id}" error: ${error.message}`);
+        }
+      });
+      worker.on("exit", (code) => {
+        const failure = new Error(`Plugin worker "${ctx.manifest.id}" exited (${code}).`);
+        for (const entry of pending.values()) entry.reject(failure);
+        pending.clear();
+        if (!settled) {
+          settled = true;
+          rejectReady(failure);
+        }
+      });
+
+      scope.add(async () => {
+        try {
+          await new Promise<void>((resolveDone) => {
+            const timer = setTimeout(() => resolveDone(), 5_000);
+            timer.unref?.();
+            const onMessage = (m: unknown) => {
+              if ((m as { kind?: unknown }).kind === "disposed") {
+                clearTimeout(timer);
+                worker.off("message", onMessage);
+                resolveDone();
+              }
+            };
+            worker.on("message", onMessage);
+            worker.postMessage({ kind: "dispose", reason: "unmount" });
+          });
+        } catch {
+          // Worker may already be dead; termination below is the real cleanup.
+        }
+        await worker.terminate().catch(() => undefined);
+      });
+    });
   }
 
   private async mountPluginLocked(
     pluginId: string,
     record: InstalledPluginRecord,
-    module: PrismuxPluginModule | CordisPluginModule,
     credentials: PluginCredentialsHandle,
+    applyModule: (ctx: CordisPluginContext, scope: ReversibleEffectScope) => Promise<void>,
   ): Promise<void> {
     if (this.scopes.has(pluginId)) {
       await this.unmountPluginLocked(pluginId, "reload");
@@ -601,7 +1126,7 @@ export class CordisPluginHost {
     const resolvedHostBridge =
       this.adapters.hostBridgeForPlugin?.(pluginId) ?? this.adapters.hostBridge;
     const ctx: CordisPluginContext = {
-      manifest: module.manifest,
+      manifest: record.manifest,
       realm: this.realm,
       distribution: record.distribution,
       ...(resolvedDataDir ? { dataDir: resolvedDataDir } : {}),
@@ -834,7 +1359,7 @@ export class CordisPluginHost {
     this.scopes.set(pluginId, scope);
 
     try {
-      await module.apply(ctx);
+      await applyModule(ctx, scope);
     } catch (error) {
       try {
         await scope.disposeAll("reload");

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type {
   InstalledPluginRecord,
@@ -1513,6 +1513,106 @@ test("CordisPluginHost: per-plugin bridge factory supplies identity bridge and r
 
   await host.unmountPlugin("bridge-demo");
   assert.deepEqual(revoked, ["bridge-demo"]);
+});
+
+test("CordisPluginHost worker isolation: plugin runs in a worker thread with scoped bridge only", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "prismux-worker-isolation-"));
+  const manifest: PluginManifest = {
+    id: "worker-demo",
+    version: "1.0.0",
+    realms: ["daemon"],
+    permissions: [],
+    modelVisible: false,
+  };
+  const pluginEntryPath = join(workDir, "index.mjs");
+  writeFileSync(
+    pluginEntryPath,
+    [
+      `import { threadId } from "node:worker_threads";`,
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      `export function apply(ctx) {`,
+      `  ctx.registerRoute("GET", "/plugins/worker-demo/ping", async () => {`,
+      `    await ctx.credentials.set("greeting", "hello-from-worker");`,
+      `    const greeting = await ctx.credentials.get("greeting");`,
+      `    const memory = await ctx.host.queryMemory({ probe: true });`,
+      `    return {`,
+      `      threadId,`,
+      `      greeting,`,
+      `      scopedToken: ctx.host.getScopedDaemonToken(),`,
+      `      hasDaemonTokenGetter: typeof ctx.host.getDaemonToken === "function",`,
+      `      hasDaemonUrlGetter: typeof ctx.host.getDaemonUrl === "function",`,
+      `      memoryOk: Array.isArray(memory?.hits) && memory?.totalCandidates === 0,`,
+      `    };`,
+      `  });`,
+      `}`,
+      ``,
+    ].join("\n"),
+    "utf8",
+  );
+
+  const credentialValues = new Map<string, string>();
+  const credentials: PluginCredentialsHandle = {
+    async get(key) {
+      return credentialValues.get(key) ?? null;
+    },
+    async set(key, value) {
+      credentialValues.set(key, value);
+    },
+    async delete(key) {
+      credentialValues.delete(key);
+    },
+  };
+  const host = new CordisPluginHost("daemon", {
+    pluginDataRoot: join(workDir, "plugin-data"),
+    adapters: {
+      workerIsolation: true,
+      hostBridgeForPlugin: (pluginId) => ({
+        getDaemonUrl: () => "http://127.0.0.1:43123",
+        getScopedDaemonToken: () => `scoped-${pluginId}`,
+        // Full daemon token must never reach a worker plugin.
+        getDaemonToken: () => "FULL-DAEMON-SECRET",
+        queryMemory: async () => ({ hits: [], totalCandidates: 0, degradedToFtsOnly: false }),
+      }),
+    },
+  });
+  assert.equal(host.isWorkerIsolationEnabled(), true);
+
+  const record: InstalledPluginRecord = {
+    manifest,
+    packageName: "prismux-plugin-worker-demo",
+    distribution: "managed",
+    enabled: true,
+    installPath: workDir,
+    installedAt: Date.now(),
+  };
+
+  try {
+    await host.mountPluginFromEntry(record, pathToFileURL(pluginEntryPath).href, credentials);
+    assert.equal(host.isMounted("worker-demo"), true);
+
+    const matched = host.matchRoute("GET", "/plugins/worker-demo/ping");
+    assert.equal(matched?.pluginId, "worker-demo");
+    const handler = matched?.handler as (body: unknown, meta?: unknown) => Promise<unknown>;
+    const response = (await handler({}, {})) as {
+      threadId: number;
+      greeting: string;
+      scopedToken: string;
+      hasDaemonTokenGetter: boolean;
+      hasDaemonUrlGetter: boolean;
+      memoryOk: boolean;
+    };
+    assert.notEqual(response.threadId, 0);
+    assert.equal(response.greeting, "hello-from-worker");
+    assert.equal(response.scopedToken, "scoped-worker-demo");
+    assert.equal(response.hasDaemonTokenGetter, false);
+    assert.equal(response.hasDaemonUrlGetter, true);
+    assert.equal(response.memoryOk, true);
+    assert.equal(credentialValues.get("greeting"), "hello-from-worker");
+  } finally {
+    await host.unmountPlugin("worker-demo");
+    rmSync(workDir, { recursive: true, force: true });
+  }
+  assert.equal(host.matchRoute("GET", "/plugins/worker-demo/ping"), undefined);
 });
 
 test("CordisPluginHost & CordisStreamingInstaller: plugin upgrades preserve persistent plugin-data, migrate legacy installPath/snapshots losslessly, and separate uninstall purge semantics", async () => {

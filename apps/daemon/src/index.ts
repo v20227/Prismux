@@ -328,6 +328,7 @@ export class PrismuxDaemon {
 
   private readonly pluginMasterKey: Buffer;
   private readonly pluginModules = new Map<string, PrismuxPluginModule | CordisPluginModule>();
+  private readonly pluginEntryUrls = new Map<string, string>();
   private running = false;
   private readyInfo: DaemonReadyInfo | undefined;
   private activeStartPromise: Promise<DaemonReadyInfo> | undefined;
@@ -487,6 +488,7 @@ export class PrismuxDaemon {
     this.pluginHost = new CordisPluginHost("daemon", {
       pluginDataRoot,
       adapters: {
+        workerIsolation: true,
         hostBridgeForPlugin: (pluginId) => {
           const previousToken = this.pluginScopedTokens.get(pluginId);
           if (previousToken !== undefined) {
@@ -848,6 +850,8 @@ export class PrismuxDaemon {
         : {}),
       resourceMonitorService: this.resourceMonitorService,
       onMountPlugin: (record, mod) => this.mountPluginModule(record, mod),
+      onMountPluginFromEntry: (record, entryUrl) =>
+        this.mountPluginModuleFromEntry(record, entryUrl),
       onTogglePlugin: (pluginId, enabled) => this.togglePlugin(pluginId, enabled),
       onUninstallPlugin: (pluginId, opts) => this.uninstallPlugin(pluginId, opts),
       getPluginAutoUpgradeStatus: () => this.pluginAutoUpdater.getStatus(),
@@ -1064,8 +1068,18 @@ export class PrismuxDaemon {
   ): Promise<void> {
     const pluginId = record.manifest.id;
     this.pluginModules.set(pluginId, module);
+    this.pluginEntryUrls.delete(pluginId);
     const credentials = this.pluginCredentialStore.openForPlugin(pluginId);
     await this.pluginHost.mountPlugin(record, module, credentials);
+    this.diagnosticsService.clearCache();
+  }
+
+  async mountPluginModuleFromEntry(record: InstalledPluginRecord, entryUrl: string): Promise<void> {
+    const pluginId = record.manifest.id;
+    this.pluginEntryUrls.set(pluginId, entryUrl);
+    this.pluginModules.delete(pluginId);
+    const credentials = this.pluginCredentialStore.openForPlugin(pluginId);
+    await this.pluginHost.mountPluginFromEntry(record, entryUrl, credentials);
     this.diagnosticsService.clearCache();
   }
 
@@ -1084,15 +1098,24 @@ export class PrismuxDaemon {
       return { pluginId, enabled: false };
     }
 
+    const entryUrl = this.pluginEntryUrls.get(pluginId);
     const module = this.pluginModules.get(pluginId);
-    if (module === undefined) {
+    if (entryUrl === undefined && module === undefined) {
       throw new Error(
         `Cannot enable plugin "${pluginId}": module definition is not loaded in memory.`,
       );
     }
 
     const credentials = this.pluginCredentialStore.openForPlugin(pluginId);
-    await this.pluginHost.mountPlugin({ ...record, enabled: true }, module, credentials);
+    if (entryUrl !== undefined) {
+      await this.pluginHost.mountPluginFromEntry(
+        { ...record, enabled: true },
+        entryUrl,
+        credentials,
+      );
+    } else {
+      await this.pluginHost.mountPlugin({ ...record, enabled: true }, module!, credentials);
+    }
     this.diagnosticsService.clearCache();
     return { pluginId, enabled: true };
   }
@@ -1101,6 +1124,7 @@ export class PrismuxDaemon {
     await this.pluginHost.uninstallPlugin(pluginId);
     await this.pluginInstaller.uninstall(pluginId, options);
     this.pluginModules.delete(pluginId);
+    this.pluginEntryUrls.delete(pluginId);
     this.diagnosticsService.clearCache();
   }
 

@@ -230,6 +230,7 @@ export interface DaemonBusinessContext {
     record: InstalledPluginRecord,
     module: PrismuxPluginModule | CordisPluginModule,
   ) => Promise<void>;
+  onMountPluginFromEntry?: (record: InstalledPluginRecord, entryUrl: string) => Promise<void>;
   onTogglePlugin?: (
     pluginId: string,
     enabled: boolean,
@@ -547,11 +548,11 @@ function ensurePluginEsmCacheBustHook(): void {
   });
 }
 
-async function tryLoadDaemonPluginModule(
+function resolvePluginEntryUrl(
   pluginsDir: string,
   record: InstalledPluginRecord,
   onError?: (reason: string) => void,
-): Promise<PrismuxPluginModule | CordisPluginModule | null> {
+): string | null {
   const pluginDir = join(pluginsDir, record.manifest.id);
   if (!existsSync(pluginDir)) {
     onError?.(`插件目录不存在：${pluginDir}`);
@@ -592,7 +593,24 @@ async function tryLoadDaemonPluginModule(
     const cacheTag = `${record.manifest.version}-${record.installedAt || Date.now()}-${randomUUID()}`;
     const entryUrl = pathToFileURL(candidate);
     entryUrl.searchParams.set(PLUGIN_ESM_GEN_QUERY_KEY, cacheTag);
-    const loaded = (await import(entryUrl.href)) as Record<string, unknown>;
+    return entryUrl.href;
+  } catch (err) {
+    onError?.(`加载插件模块失败：${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+async function tryLoadDaemonPluginModule(
+  pluginsDir: string,
+  record: InstalledPluginRecord,
+  onError?: (reason: string) => void,
+): Promise<PrismuxPluginModule | CordisPluginModule | null> {
+  const entryUrl = resolvePluginEntryUrl(pluginsDir, record, onError);
+  if (!entryUrl) {
+    return null;
+  }
+  try {
+    const loaded = (await import(entryUrl)) as Record<string, unknown>;
     const modCandidate =
       isPlainRecord(loaded["default"]) && typeof loaded["default"]["apply"] === "function"
         ? loaded["default"]
@@ -600,7 +618,7 @@ async function tryLoadDaemonPluginModule(
           ? loaded
           : null;
     if (!modCandidate) {
-      onError?.(`插件入口 ${relEntry} 未导出 apply(ctx) 函数。`);
+      onError?.(`插件入口 ${entryUrl} 未导出 apply(ctx) 函数。`);
       return null;
     }
     const modManifest = isPlainRecord(modCandidate["manifest"])
@@ -2197,6 +2215,35 @@ export class DaemonBusinessService {
    * Hydrates already-installed plugins with `enabled: true` from `dataDir/plugins`
    * during daemon startup. No-op on a fresh dataDir (strictly zero preinstalled plugins).
    */
+  private async mountPluginFromDisk(
+    record: InstalledPluginRecord,
+    onError?: (reason: string) => void,
+  ): Promise<boolean> {
+    if (!this.ctx.pluginInstaller || !this.ctx.pluginHost) {
+      return false;
+    }
+    const pluginsDir = this.ctx.pluginInstaller.getPluginsDir();
+    const host = this.ctx.pluginHost;
+    const workerIsolated =
+      typeof host.isWorkerIsolationEnabled === "function" &&
+      host.isWorkerIsolationEnabled() &&
+      this.ctx.onMountPluginFromEntry !== undefined;
+    if (workerIsolated) {
+      const entryUrl = resolvePluginEntryUrl(pluginsDir, record, onError);
+      if (!entryUrl) {
+        return false;
+      }
+      await this.ctx.onMountPluginFromEntry!(record, entryUrl);
+      return true;
+    }
+    const mod = await tryLoadDaemonPluginModule(pluginsDir, record, onError);
+    if (!mod || !this.ctx.onMountPlugin) {
+      return false;
+    }
+    await this.ctx.onMountPlugin(record, mod);
+    return true;
+  }
+
   async hydrateInstalledPlugins(): Promise<number> {
     if (!this.ctx.pluginInstaller || !this.ctx.pluginHost || !this.ctx.onMountPlugin) {
       return 0;
@@ -2209,15 +2256,10 @@ export class DaemonBusinessService {
         continue;
       }
       try {
-        const mod = await tryLoadDaemonPluginModule(
-          this.ctx.pluginInstaller.getPluginsDir(),
-          rec,
-          (reason) => {
-            this.recordPluginLog(rec.manifest.id, "warn", "daemon", reason);
-          },
-        );
-        if (mod) {
-          await this.ctx.onMountPlugin(rec, mod);
+        const mounted = await this.mountPluginFromDisk(rec, (reason) => {
+          this.recordPluginLog(rec.manifest.id, "warn", "daemon", reason);
+        });
+        if (mounted) {
           hydrated += 1;
         }
       } catch (err) {
@@ -2597,15 +2639,10 @@ export class DaemonBusinessService {
     }
 
     let mounted = false;
-    const mod = await tryLoadDaemonPluginModule(
-      this.ctx.pluginInstaller.getPluginsDir(),
-      details,
-      (reason) => {
-        this.recordPluginLog(details.manifest.id, "warn", "daemon", reason);
-      },
-    );
-    if (mod && this.ctx.onMountPlugin) {
-      await this.ctx.onMountPlugin(details, mod);
+    const mountAttempted = await this.mountPluginFromDisk(details, (reason) => {
+      this.recordPluginLog(details.manifest.id, "warn", "daemon", reason);
+    });
+    if (mountAttempted) {
       mounted = this.ctx.pluginHost.isMounted(details.manifest.id);
     }
 
@@ -2669,15 +2706,10 @@ export class DaemonBusinessService {
 
     let mounted = false;
     if (restored.enabled) {
-      const mod = await tryLoadDaemonPluginModule(
-        this.ctx.pluginInstaller.getPluginsDir(),
-        restored,
-        (reason) => {
-          this.recordPluginLog(pluginId, "warn", "daemon", reason);
-        },
-      );
-      if (mod && this.ctx.onMountPlugin) {
-        await this.ctx.onMountPlugin(restored, mod);
+      const mountAttempted = await this.mountPluginFromDisk(restored, (reason) => {
+        this.recordPluginLog(pluginId, "warn", "daemon", reason);
+      });
+      if (mountAttempted) {
         mounted = this.ctx.pluginHost.isMounted(pluginId);
       }
     }
@@ -2741,20 +2773,15 @@ export class DaemonBusinessService {
       diskRecord &&
       !hostRecord &&
       enabled &&
-      this.ctx.onMountPlugin &&
+      (this.ctx.onMountPlugin || this.ctx.onMountPluginFromEntry) &&
       this.ctx.pluginInstaller
     ) {
-      const mod = await tryLoadDaemonPluginModule(
-        this.ctx.pluginInstaller.getPluginsDir(),
-        diskRecord,
+      mountedFreshFromDisk = await this.mountPluginFromDisk(
+        { ...diskRecord, enabled: true },
         (reason) => {
           this.recordPluginLog(pluginId, "warn", "daemon", reason);
         },
       );
-      if (mod) {
-        await this.ctx.onMountPlugin({ ...diskRecord, enabled: true }, mod);
-        mountedFreshFromDisk = true;
-      }
     }
 
     if (
