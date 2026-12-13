@@ -126,7 +126,7 @@ jobs:
           pnpm --filter @prismux/plugin-qq build
           pnpm --filter @prismux/plugin-composer-mascots build
 
-      - name: Typecheck core contracts, shared, client-runtime, desktop & web
+      - name: Typecheck core contracts, shared, client-runtime, desktop, web & server
         run: |
           pnpm --filter @prismux/core-contracts typecheck
           pnpm --filter @prismux/core-shared typecheck
@@ -134,6 +134,7 @@ jobs:
           pnpm --filter @prismux/provider-acp-registry typecheck
           pnpm --filter @prismux/desktop exec effect-tsgo tsrs --noEmit
           pnpm --filter @prismux/web exec effect-tsgo tsrs --noEmit
+          pnpm --filter @prismux/server exec effect-tsgo tsrs --noEmit
 
   core-unit-tests:
     name: Core & Plugin Unit Tests

@@ -15,6 +15,7 @@ import {
   isSyntheticHostToolItem,
 } from "@prismux/core-shared/contextTokens";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 const MAX_BREAKDOWN_ITEMS = 40;
@@ -1081,14 +1082,13 @@ export const computeThreadContextBreakdownSummarySql = Effect.fn(
   const parsedItems: Array<RawContextTurnItemRow> = [];
   const missingMessageIds = new Set<string>();
   for (const row of rows) {
-    let payload: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(row.payload_json) as unknown;
-      if (!parsed || typeof parsed !== "object") continue;
-      payload = parsed as Record<string, unknown>;
-    } catch {
-      continue;
-    }
+    const parsedOpt = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+      row.payload_json,
+    ).pipe(Effect.option);
+    if (parsedOpt._tag === "None") continue;
+    const parsed = parsedOpt.value;
+    if (!parsed || typeof parsed !== "object") continue;
+    const payload = parsed as Record<string, unknown>;
     if (
       (row.type === "user_message" || row.type === "assistant_message") &&
       (typeof payload.text !== "string" || payload.text.length === 0)

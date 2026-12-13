@@ -967,8 +967,8 @@ export const make = Effect.gen(function* () {
       }
     });
 
-  const resolveProjectDefaultBranch = (cwd: string) =>
-    Effect.gen(function* () {
+  const resolveProjectDefaultBranch = Effect.fn("WorkspaceService.resolveProjectDefaultBranch")(
+    function* (cwd: string) {
       const remoteName = yield* git
         .resolvePrimaryRemoteName(cwd)
         .pipe(Effect.orElseSucceed(() => "origin"));
@@ -986,7 +986,8 @@ export const make = Effect.gen(function* () {
         if (exists) return fallback;
       }
       return null;
-    });
+    },
+  );
 
   const resetPrimaryBranchToDefault: WorkspaceService["Service"]["resetPrimaryBranchToDefault"] =
     Effect.fn("WorkspaceService.resetPrimaryBranchToDefault")(function* (input) {

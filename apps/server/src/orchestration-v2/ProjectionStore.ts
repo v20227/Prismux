@@ -7000,7 +7000,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           (projection) =>
             Object.fromEntries([
               ["thread", projection.thread],
-              ...fields.map((field) => [field, projection[field]]),
+              ...fields.map((field) => [field, (projection as Record<string, unknown>)[field]]),
             ]) as ProjectionRecords<(typeof fields)[number]>,
         ),
         Effect.mapError(controlReadError(threadId)),

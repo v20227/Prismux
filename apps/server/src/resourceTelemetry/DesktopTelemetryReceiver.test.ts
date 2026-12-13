@@ -222,7 +222,7 @@ NodeAssert.deepEqual(fingerprints(NodeTls.getCACertificates("default")), expecte
         const path = yield* Path.Path;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const directory = yield* fs.makeTempDirectoryScoped();
-        const encodeTelemetry = Schema.encodeSync(
+        const encodeTelemetry = Schema.encodeEffect(
           Schema.fromJsonString(DesktopHostTelemetryMessage),
         );
         const decodeControl = Schema.decodeUnknownEffect(
@@ -348,13 +348,14 @@ await Effect.runPromise(program);
           Stream.decodeText(),
           Stream.splitLines,
           Stream.filter((line) => line.trim().length > 0),
-          Stream.mapEffect(decodeControl),
+          Stream.mapEffect((line) => decodeControl(line)),
           Stream.runForEach((msg) => Queue.offer(controlQueue, msg).pipe(Effect.asVoid)),
           Effect.forkScoped,
         );
 
         const sendFd4 = (message: DesktopHostTelemetryMessage) =>
-          Queue.offer(fd4Outbox, encoder.encode(`${encodeTelemetry(message)}\n`)).pipe(
+          encodeTelemetry(message).pipe(
+            Effect.flatMap((encoded) => Queue.offer(fd4Outbox, encoder.encode(`${encoded}\n`))),
             Effect.asVoid,
           );
 
@@ -396,6 +397,7 @@ await Effect.runPromise(program);
           sequence: number,
           idleSeconds: number,
         ): DesktopHostTelemetryMessage => {
+          // @effect-diagnostics-next-line globalDate:off - test fixture builds a plain snapshot message outside the Effect clock.
           const sampledAtUnixMs = Date.now();
           return {
             version: 1,

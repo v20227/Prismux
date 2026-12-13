@@ -1,10 +1,14 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalRandom:off globalRandomInEffect:off - plain Promise checkpoint layer runs outside the Effect runtime (wrapped at Effect.tryPromise boundaries); temp-name entropy only needs uniqueness.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { VcsError, type CheckpointRef } from "@prismux/core-contracts";
+import {
+  VcsCheckpointStorageError,
+  type CheckpointRef,
+  type VcsError,
+} from "@prismux/core-contracts";
 import * as Effect from "effect/Effect";
 
 import {
@@ -187,10 +191,11 @@ function isLikelyBinaryBuffer(buf: Buffer): boolean {
 }
 
 function toVcsError(operation: string, cwd: string, cause: unknown): VcsError {
-  const detail = cause instanceof Error ? cause.message : String(cause);
-  return new VcsError({
+  return new VcsCheckpointStorageError({
     operation,
-    detail: `Non-Git checkpoint ${operation} failed for "${cwd}": ${detail}`,
+    cwd,
+    stage:
+      operation === "captureCheckpoint" || operation === "hasCheckpointRef" ? "isolate" : "publish",
     cause,
   });
 }

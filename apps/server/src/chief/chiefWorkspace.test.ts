@@ -333,7 +333,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
             requestKind: "command",
             prompt: "Ran command",
           },
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
         yield* bridge.releaseSyncWaitTurn(run1);
 
         // 3. User clicks Approve on Desktop -> approval resolves -> R1 is cut with continuation pending!
@@ -362,7 +362,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
             requestId: RuntimeRequestId.make("req-a102"),
             requestKind: "command",
           },
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
 
         yield* bridge.handle({
           id: EventId.make("ev-3"),
@@ -371,7 +371,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: run1,
           occurredAt: now,
           payload: makeRun("run-orig-1", "interrupted"),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
 
         // Must NOT emit a premature turn-settled interruption error while continuation is pending!
         expect(posted.filter((p) => p.path === "/v1/chief/turn-settled")).toHaveLength(0);
@@ -384,7 +384,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: run2,
           occurredAt: now,
           payload: makeRun("run-cont-2", "running", { restartContinuationOfRunId: run1 }),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
 
         yield* bridge.handle({
           id: EventId.make("ev-5"),
@@ -393,7 +393,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: run2,
           occurredAt: now,
           payload: makeRun("run-cont-2", "completed", { restartContinuationOfRunId: run1 }),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
       }).pipe(Effect.provide(layer)),
     );
 
@@ -432,7 +432,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId,
           occurredAt: now,
           payload: makeRun("run-sync-abort", "completed"),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
         expect(posted.filter((p) => p.path === "/v1/chief/turn-settled")).toHaveLength(0);
 
         // HTTP route interrupted/timed out -> releaseSyncWaitTurn immediately pushes the held reply!
@@ -492,7 +492,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: workerRun1,
           occurredAt: now,
           payload: makeRun("run-other-1", "interrupted"),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
         expect(posted.filter((p) => p.path === "/v1/chief/subagent-settled")).toHaveLength(0);
 
         // 4. Continuation run completes -> pushes /v1/chief/subagent-settled with summary & qq_private target
@@ -503,7 +503,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: workerRun2,
           occurredAt: now,
           payload: makeRun("run-other-2", "running", { restartContinuationOfRunId: workerRun1 }),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
         yield* bridge.handle({
           id: EventId.make("ev-cw-3"),
           type: "run.updated",
@@ -511,7 +511,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: workerRun2,
           occurredAt: now,
           payload: makeRun("run-other-2", "completed", { restartContinuationOfRunId: workerRun1 }),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
       }).pipe(Effect.provide(layer)),
     );
 
@@ -571,7 +571,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: wakeupRunId,
           occurredAt: now,
           payload: makeRun("run-chief-wakeup-2", "running"),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
         yield* bridge.handle({
           id: EventId.make("ev-wake-done"),
           type: "run.updated",
@@ -579,7 +579,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
           runId: wakeupRunId,
           occurredAt: now,
           payload: makeRun("run-chief-wakeup-2", "completed"),
-        } as OrchestrationV2DomainEvent);
+        } as unknown as OrchestrationV2DomainEvent);
       }).pipe(Effect.provide(layer)),
     );
 
@@ -596,7 +596,7 @@ describe("ChiefCompletionBridge Bug 4 resilience (Desktop approval, continuation
     const subA = ThreadId.make("th-chief-sub-a");
     const subB = ThreadId.make("th-chief-sub-b");
     const now = "2026-12-08T11:00:00.000Z";
-    const layer = makeBridgeLayer({ posted: [] });
+    const layer = makeBridgeLayer({ messagesByRun: new Map<string, string>(), posted: [] });
 
     const remainingIds = await Effect.runPromise(
       Effect.gen(function* () {

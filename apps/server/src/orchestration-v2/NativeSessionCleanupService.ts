@@ -7,6 +7,7 @@ import {
   readDshSingleSessionUsageRecordsAsync,
   resolveDshHomeDir,
 } from "@prismux/provider-acp-registry/server/dshSessionUsage";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -204,7 +205,7 @@ export const layer = Layer.effect(
           return /\b(?:EBUSY|EPERM|EACCES|ENOTEMPTY)\b/i.test(text);
         };
 
-        const runWithLockBackoff = <E>(
+        const runWithLockBackoff = <E extends { readonly _tag: string }>(
           operation: Effect.Effect<void, E>,
         ): Effect.Effect<void, E | Cause.TimeoutError> =>
           Effect.gen(function* () {
