@@ -15,6 +15,7 @@ import {
   type HandoffTranscriptMessage,
 } from "../handoff/HandoffEngine.js";
 import { LifecycleHookBus, registerCredentialAccessGuard } from "../hooks/LifecycleHookBus.js";
+import { createHeadlessHandoffSummarizer } from "../handoff/headlessSummarizer.js";
 
 const originalElectronEnv = process.env.ELECTRON_RUN_AS_NODE;
 
@@ -639,6 +640,61 @@ test("credential access guard blocks credential-file tool inputs even in auto mo
     createHookContext({ toolName: "read_file", toolInput: { filePath: "/repo/README.md" } }),
   );
   assert.equal(allowedNormal.decision, "allow");
+});
+
+test("headless handoff summarizer parses model JSON and falls back to regex distillation on failure", async () => {
+  const seenPrompts: string[] = [];
+  const makeSummarizer = (
+    runCli: (invocation: {
+      stdinPrompt?: string;
+    }) => Promise<{ ok: boolean; output?: string; error?: string }>,
+  ) =>
+    createHeadlessHandoffSummarizer({
+      getActiveProviderModel: () => ({ provider: "claude-code", model: "test-model" }),
+      getDefaultCwd: () => "/repo",
+      resolveInvocation: async (input) => ({
+        mode: "cli-stdin" as const,
+        executablePath: "claude",
+        args: ["-p"],
+        stdinPrompt: input.prompt,
+        cwd: input.cwd,
+        label: "Claude Code",
+      }),
+      runCli: async (invocation) => {
+        seenPrompts.push(invocation.stdinPrompt ?? "");
+        return runCli(invocation);
+      },
+      runAcp: async () => {
+        throw new Error("acp must not be used for cli-stdin mode");
+      },
+    });
+
+  const engine = new HandoffEngine({
+    summarizer: makeSummarizer(async () => ({
+      ok: true,
+      output:
+        '```json\n{"goal":"修复 parser 边界","decisions":["采用尾切策略"],"touchedFiles":["src/parser.ts"],"openQuestions":[]}\n```',
+    })),
+  });
+  const result = await engine.executeHandoff({
+    sourceThreadId: "th-1",
+    transcript: [{ role: "user", content: "修复 parser.ts 的边界问题" }],
+  });
+  assert.equal(result.summary.goal, "修复 parser 边界");
+  assert.deepEqual(result.summary.decisions, ["采用尾切策略"]);
+  assert.equal(seenPrompts.length, 1);
+  assert.match(seenPrompts[0] ?? "", /只输出一个 JSON 对象/);
+  assert.match(seenPrompts[0] ?? "", /parser\.ts 的边界问题/);
+
+  const failingEngine = new HandoffEngine({
+    summarizer: makeSummarizer(async () => ({ ok: false, error: "boom" })),
+  });
+  const fallback = await failingEngine.executeHandoff({
+    sourceThreadId: "th-1",
+    transcript: [{ role: "user", content: "修复 parser.ts 的边界问题" }],
+  });
+  assert.equal(fallback.threadLaunched, false);
+  assert.match(fallback.summary.goal, /parser\.ts/);
 });
 
 test("HandoffEngine launches a real continuation thread via injected launcher and falls back cleanly", async () => {

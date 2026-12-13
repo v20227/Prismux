@@ -61,6 +61,7 @@ import { ArtifactResultBackdoor } from "./dispatch/ArtifactResultBackdoor.js";
 import { DesktopIpcDispatchHub } from "./dispatch/DesktopIpcDispatchHub.js";
 import { TaskDispatchRouter } from "./dispatch/TaskDispatchRouter.js";
 import { HandoffEngine } from "./handoff/HandoffEngine.js";
+import { createHeadlessHandoffSummarizer } from "./handoff/headlessSummarizer.js";
 import { LifecycleHookBus, registerCredentialAccessGuard } from "./hooks/LifecycleHookBus.js";
 import { MemoryHttpService } from "./memory/MemoryHttpHandlers.js";
 import { PluginVersionAutoUpdater } from "./plugins/PluginVersionAutoUpdater.js";
@@ -591,6 +592,13 @@ export class PrismuxDaemon {
 
     this.memoryRecallCache = new SessionMemoryRecallCache(this.memoryStore);
     this.handoffEngine = new HandoffEngine({
+      summarizer: createHeadlessHandoffSummarizer({
+        getActiveProviderModel: () => {
+          const slot = this.chiefManager.getSlot();
+          return { provider: slot.activeProvider, model: slot.model };
+        },
+        getDefaultCwd: () => this.chiefManager.workspacePath,
+      }),
       threadLauncher: async (input) => {
         const bridge = this.coreChiefBridge;
         if (!bridge.isConfigured() || !input.workspaceRoot) return null;
