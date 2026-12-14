@@ -1018,7 +1018,11 @@ it.live("keeps an ignored repository inside a registered submodule", () =>
 it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
   runCleanupTest(
     Effect.gen(function* () {
-      const { service, fs, repo, command, setTaskFolders, setThreads } = yield* cleanupFixture();
+      const sql = yield* SqlClient.SqlClient;
+      const { service, fs, repo, command, setTaskFolders, setThreads } = yield* cleanupFixture(
+        undefined,
+        sql,
+      );
       const trackedRepository = Effect.fnUntraced(function* (name: string) {
         const folder = `${repo}/dist/${name}`;
         yield* fs.makeDirectory(folder, { recursive: true });
@@ -1032,6 +1036,18 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       });
       const api = yield* trackedRepository("api");
       const web = yield* trackedRepository("web");
+      // Managed roots derive sibling roots from projection_projects; seed the
+      // project row a real deployment would have so the task folder is inside them.
+      const timestamp = DateTime.formatIso(at(0));
+      yield* sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: "project-1",
+        title: "Task folder cleanup",
+        workspace_root: repo,
+        scripts_json: "[]",
+        created_at: timestamp,
+        updated_at: timestamp,
+        deleted_at: timestamp,
+      })}`;
       const context = yield* Layer.build(
         layerTaskFoldersWithGit({
           workspaceRoot: repo,
@@ -1087,7 +1103,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       );
       expect(yield* fs.exists(root)).toBe(false);
       expect(yield* fs.readFileString(`${api.path}/tracked.txt`)).toBe("original\n");
-    }),
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
   ),
 );
 

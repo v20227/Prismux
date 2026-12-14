@@ -323,7 +323,6 @@ jobs:
             'src/reasoningTranslation/ReasoningTranslation.test.ts'
             'src/scheduledTasks/webhookTemplate.test.ts'
             'src/speech/http.test.ts'
-            'src/storageCleanup.test.ts'
             'src/triage/triagePrompt.test.ts'
             'src/usage/UsageService.test.ts'
             'src/vcs/GitVcsDriver.test.ts'
