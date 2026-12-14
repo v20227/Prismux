@@ -1,0 +1,131 @@
+# Prismux 本地开发交接文档
+
+_更新：2026-12-14（macOS arm64 本机实测口径）_
+
+## 1. 项目与仓库地图
+
+| 项             | 位置/状态                                                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线冻结在 `ccd31bf` = v0.5.5-rc.1，无新提交                                         |
+| Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                     |
+| 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                          |
+| 当前分支       | `local/dev-accumulated`，领先上游 **46**、落后 **0**，工作区干净                                                                     |
+| 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                            |
+| DMG 备份       | `~/Downloads/Prismux-0.5.5-rc.1-mac-arm64.dmg`（218 MB，SHA-256 `99837184074b85744404cd417cb89751af22b9c488424ae8156b7eb157b1c489`） |
+| 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                                    |
+
+## 2. 硬约束（接手前必读）
+
+1. **只在本地开发**：可以本地 `git commit`，**禁止 push、禁止向上游提 PR**（用户明确指令，Fork 远端不得新增）。
+2. **只做 Mac**：Linux/Windows 后端仅保留接口，不测试、不开发（R1，按范围决定）。
+3. 提交规范：精确路径暂存，**严禁 `git add .`**；禁入库物（凭据、构建产物、`docs/specs/*`）见 `AGENTS.md`。
+4. 所有 `pnpm`/`vp` 命令前固定 `export PATH="$PWD/node_modules/.bin:$PATH" VP_GIT_HOOKS=0`（防 hooks 写脏 `core.hookspath`）。
+5. 上游 PR 现状（只读信息）：#42 OPEN（我们的 Mac 三修复，内容已在本地 `48cee46`）；#43 已关闭撤回（内容在本地 `351e4fb`，补丁备份在 `~/Downloads/Prismux-security-fix-withdrawn.patch`）。
+
+## 3. 已经做了什么（46 个本地提交，领先上游）
+
+**安全与隔离**
+
+- dispatch 入口不再转发自报 `probeSnapshot`/`ownerVerified`；群聊取消 `owner_chief` 私密记忆召回并统一脱敏人设（`351e4fb`）。
+- HookBus 注册凭据访问守卫（`.env`、`credentials-master.key`、私钥类路径拦截）（`3bcf51b`）。
+- argv 明文令牌消除：桌面端改经环境变量传 daemon/core 令牌（`1a65885`）。
+- 插件隔离三段式：per-plugin 身份作用域桥（`613dfe5`/`d0741ee`）→ worker 线程 RPC 隔离（`9e3af27`）→ macOS sandbox-exec 子进程 + daemonUrl 热更新 + per-plugin egress 策略（`2227671`/`f4474f1`/`f9e7588`）。
+- sandbox-exec 真接线测试命令与 agent CLI 本体、出口代理生命周期（`625d9cf`/`611c152`/`d1e2761`）。
+
+**构建与分发**
+
+- Mac 三修复：全局 tar 锁定 7.5.24、补 darwin vec0.dylib SHA、安装器放行 `.dmg/.zip`（`48cee46`，即 PR #42 内容）。
+- 打包缺件硬失败（daemon/sqlite-vec 默认必达，环境变量可豁免）（`1ef3aba`）。
+- 插件自动升级默认关，消除冷启动外联例外（`eb78718`）。
+
+**可靠性（夜间工场 / 蜂群 / 记忆 / 编排）**
+
+- 熔断盲区与孤儿计数（`440599d`/`48548c3`）；`McpTimeoutBreaker` open/half-open 状态机（`0a64187`）；任务级总 deadline 与落盘失败显式暴露（`99c10ce`）。
+- 蜂群单父活跃上限、递归深度闸门与 daemon 配置联动（`69ad67c`/`cc14b8e`）。
+- `ScopedMemoryQueryCache` 接入 `SqliteMemoryStore.query` 生产路径（`6998f01`）；可选内置 Embedding，未配置诚实降级纯 FTS（`f4f9c03`）。
+- Outbox lease 正式启用：claim 写租约、心跳续租、过期回收（`e4850df`）。
+- Handoff 经可注入 launcher 真建线程 + 生产无头 LLM 蒸馏（`1624901`/`1ab4a3c`）；PTY 环形缓冲落盘回放（`3372ba6`）。
+
+**CI 与测试治理（排除表 60 → 1）**
+
+- 新增 macOS 作业与独立 `macos-server-tests`（75 分钟超时），含 Playwright headless shell 安装步骤。
+- server 类型错误清零并入 CI（`77ea0e2`）。
+- 逐批修复移出排除文件至只剩 1 个（`57ba52b` 起至 `c8f465d4`）：回放夹具、cli 簇、storageCleanup、迁移簇、Acp 双文件、ManagedPolicy、ClaudeAdapterV2、Checkpoint 双文件、ProjectionStore、runtimeLayer、TransferBudget、AntigravityInstallation、ClaudeSkills 等。
+- 关键生产修复：elicitation OMP 字段交换（`packages/provider-acp`）、ACP 初始化中断透传含 stderr 的终止错误 + `getStderrTail`、ManagedProjectFolders canonical 比较、ClaudeSkills 父目录 canonical 比较、PortScanner 按进程组成员读环境变量。
+
+## 4. 验证证据（macOS arm64 本机实测）
+
+| 项                             | 结果                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| server 子集（CI 同款，1 排除） | **519 文件通过 + 2 跳过，9214 用例全过**（subset24）                                                         |
+| 入禁文件数                     | 521（总 522，仅排除 1 个，见第 5 节）                                                                        |
+| 类型检查                       | server、provider-acp 均 0 error / 0 warning                                                                  |
+| 守卫 `pnpm test:scripts`       | 82/82                                                                                                        |
+| provider-acp 全包              | 116/116                                                                                                      |
+| DMG 实机                       | 已安装启动：Electron + server（3773 返回 200）+ daemon + resource-monitor，daemon argv 无令牌；SHA 见第 1 节 |
+
+常用验证命令（在 `~/Prismux-dev` 下）：
+
+```bash
+export PATH="$PWD/node_modules/.bin:$PATH" VP_GIT_HOOKS=0
+pnpm --filter @prismux/server exec vp test run <files>          # 定向测试
+pnpm --filter @prismux/server exec effect-tsgo tsrs --noEmit   # 类型检查（0 error 口径）
+pnpm test:scripts                                              # 82 项守卫
+pnpm --filter @prismux/daemon build                            # daemon 构建
+pnpm build:desktop && pnpm dist:desktop:dmg                    # DMG 构建（产物在 release/）
+```
+
+全量子集命令口径：读 `.github/workflows/pr-ci.yml` 的 `EXCLUDES` 列表，逐项加
+`--exclude '**/<path>'`，`CI=true` 后在 `apps/server` 下跑
+`vp test run`（`fileParallelism: false`，约 30–40 分钟，建议后台跑、期间不并行跑其他测试）。
+
+## 5. 明确未完成（不要冒充完成）
+
+| #       | 残余                                        | 说明                                                                                                                                                                                                                                   |
+| ------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R8-1    | `ProviderInstanceRegistry.test.ts` 仍被排除 | Claude reset-credits 需调用合规守卫明文禁止的 Anthropic 私有 OAuth usage/reset 端点，上游有意未接线（本轮曾完整接线并通过两个兑换用例，被 `test:scripts` 合规用例拦截后回滚）；另有 one-probe fallback 在 macOS 上作用域漂移的既有失败 |
+| R1      | 非 Mac 后端仅接口                           | bwrap/landlock/Windows Job 未接线（范围决定：只做 Mac）                                                                                                                                                                                |
+| R2      | 非真 PTY                                    | PersistentPtyPool 仍为 spawn+pipe，resize 仅改环境变量，落盘回放已关                                                                                                                                                                   |
+| R3 残余 | 无资源阈值维度                              | 任务总 deadline 已实现；无 CPU/内存/磁盘阈值                                                                                                                                                                                           |
+| R4      | 15 分钟规则仅限个人 AGY interval 型任务     | 全局最小间隔 60s 不变                                                                                                                                                                                                                  |
+| R5      | 沙箱出口代理无域名级策略                    | 插件有 `network:outbound` 时仍放行任意端点                                                                                                                                                                                             |
+| R6 残余 | Embedding 需外部端点配置                    | 未配置时降级纯 FTS（诚实降级）                                                                                                                                                                                                         |
+| R7 残余 | 无真正断点续跑                              | lease 回收已实现；重启仍将未完成运行标失败，靠手动重跑                                                                                                                                                                                 |
+| R9 残余 | McpTimeoutBreaker 无生产调用方              | 状态为进程内内存态，属库级能力                                                                                                                                                                                                         |
+| R10     | 同用户可经 `ps eww` 读子进程环境            | daemon/core 令牌走 env 的固有限制，fd 通道未做                                                                                                                                                                                         |
+| R11     | 插件 sandbox-exec 为路径级 SBPL             | 非 syscall 级，allow default 基底 + 定向拒绝                                                                                                                                                                                           |
+| R12     | daemonUrl 靠推送热更新                      | 接口仍是同步 getter，未换成 RPC 拉取                                                                                                                                                                                                   |
+| —       | apps/web（777 文件）未入 CI                 | 已知缺口                                                                                                                                                                                                                               |
+| —       | `pnpm i18n:check` 基线红                    | desktop `sv.json` 缺键，与本轮改动无关，待单独清理                                                                                                                                                                                     |
+
+已知偶发（全量负载下）：`selfUpdate` 清理竞态（ENOTEMPTY）、`PeerLinks` 连接竞态、`ProviderSwitch` 完成时序——定向与干净复跑均绿；**被中断的全量运行会在共享 tmpdir 留下残留 task folder，复跑前先清理** `/private/var/folders/p5/tmgtznnd3zsfymkwp8b875zh0000gn/T/.prismux-worktrees`。
+
+## 6. 本机环境备忘
+
+- `agy` CLI 已装好：`~/.gemini/bin/agy`（v1.5.30）+ `~/.local/bin/agy` 符号链接（Prismux 服务 PATH 含 `~/.local/bin`、不含 `~/.gemini/bin`，靠符号链接被检测到）。若 Prismux 里仍显示未安装，重启 app 刷新环境缓存，或在供应商设置填自定义路径 `/Users/mima0000/.gemini/bin/agy`。
+- Playwright 浏览器已装（chromium headless shell 1248，与 playwright-core 1.64.1 匹配），CI 作业已加安装步骤。
+- 本机 tmpdir 有 `/var → /private/var` 符号链接，路径比较类测试已按 canonical 口径修复；新写路径比较时注意两边同口径。
+- 残留孤儿进程：被中途停掉的子集运行可能留下 `acp-mock-agent` 等子进程，接手时先 `ps` 检查清理。
+
+## 7. 建议的下一步（按优先级）
+
+1. **web 子集入 CI + 清 i18n 基线**：先让所有门禁名实相符。
+2. **R7 真断点续跑**：daemon/server 重启恢复未完成运行（需先设计恢复语义与幂等）。
+3. **R3 资源阈值维度**：CPU/内存/磁盘任务级限制，与总 deadline 并行。
+4. **ProviderInstanceRegistry 解冻路径**：需要先有合规决策（私有端点禁令是否豁免）或上游接线，再谈移出排除表；不要绕过守卫。
+5. **安全叙事对齐**：文档明确写清沙箱防什么、不防什么（R5/R10/R11），避免过度承诺。
+6. 非 Mac 平台：明确标为实验性/未验证，或移出发布矩阵。
+
+## 8. 接手检查清单（5 分钟）
+
+```bash
+cd ~/Prismux-dev
+git status --short                 # 应干净
+git rev-list --left-right --count HEAD...origin/main   # 期望 46  0（ fetch 后）
+git fetch origin main              # 确认上游主线无新提交再继续
+cat /private/var/folders/p5/tmgtznnd3zsfymkwp8b875zh0000gn/T/opencode/server-ci-excludes.txt  # 应为 1 行
+export PATH="$PWD/node_modules/.bin:$PATH" VP_GIT_HOOKS=0
+pnpm test:scripts                  # 82/82
+```
+
+与上游对齐口径：上游只有 `main`（当前基线）、`feat/ui-apple-motion-glass`（PR #38 已关闭的陈旧分叉分支）、`fix/google-ultra-compliance`（PR #40 已合并的陈旧分支）；不要把这两条分叉 500+ 提交的旧分支拉入本地主线。
