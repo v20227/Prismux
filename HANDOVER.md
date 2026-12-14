@@ -59,7 +59,7 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
   （RemoteDelegation / CheckpointRollback / GitManager / storageCleanup /
   GitVcsDriverCore / serviceLauncher）合计约 37,500 → 28,900 行（−8,600 左右），
   逐家族用例计数与拆分前一致，tsgo 0 error。
-- **生产代码按域外移**：`Orchestrator.ts` 17,698 → 17,186 行，三批共 35 个纯函数外移：
+- **生产代码按域外移**：`Orchestrator.ts` 17,698 → 17,199 行，三批共 35 个纯函数外移：
   - `OrchestratorThreadState.ts`（184 行，13 个）：run ordinal / wake 时间戳 /
     unfinished-work 判定 / live-run 判定 / PR watch 变换组 / terminal status 映射；
   - `OrchestratorCommands.ts`（236 行，10 个）：threadId 归属 / 标题判定 /
