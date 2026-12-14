@@ -160,7 +160,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
             ...base,
             settings: {
               providerInstances: {
-                value: { gemini: { driver: "antigravity", config: { apiKey: "corp-key" } } },
+                value: { oc: { driver: "opencode", config: { serverPassword: "corp-secret" } } },
                 locked: true,
               },
             },
@@ -425,8 +425,8 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         },
       });
       assert.equal(
-        disallowedDriverReason(policy.summary, ProviderDriverKind.make("cursor")),
-        "Example Corp's policy does not allow the Cursor provider.",
+        disallowedDriverReason(policy.summary, ProviderDriverKind.make("antigravity")),
+        "Example Corp's policy does not allow the Antigravity provider.",
       );
       assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
     }),
@@ -444,8 +444,8 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         [
           withProviders({ allowedDrivers: ["claudeAgent", "notAProvider"] }),
           withProviders({ instances: { notAProvider: { locked: true, binaryPath: "/x" } } }),
-          // Cursor has no launch arguments setting to pin.
-          withProviders({ instances: { cursor: { locked: true, launchArgs: "--x" } } }),
+          // Antigravity has no launch arguments setting to pin.
+          withProviders({ instances: { antigravity: { locked: true, launchArgs: "--x" } } }),
           withProviders({ instances: { codex: { locked: true, homePath: "/x" } } }),
           withProviders({
             instances: { codex: { locked: true, environment: [{ name: "1BAD", value: "" }] } },

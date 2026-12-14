@@ -295,7 +295,6 @@ jobs:
             'src/persistence/Migrations/064_CanonicalizeThreadPullRequestLinks.test.ts'
             'src/persistence/Migrations/066_RepairClientSettlementTimestamps.test.ts'
             'src/persistence/reconcileV2PreviewMigration.test.ts'
-            'src/policy/ManagedPolicy.test.ts'
             'src/preview/PortScanner.test.ts'
             'src/preview/PreviewBrowserHost.test.ts'
             'src/preview/ServerBrowser.test.ts'
