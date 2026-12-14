@@ -249,9 +249,13 @@ jobs:
   #   budget-guard payload growth, env-dependent CLI probes): tracked in
   #   docs/audits/pdf-reconciliation-2026-12-14.md (R8).
   macos-server-tests:
-    name: macOS Server Tests (subset)
+    name: macOS Server Tests (subset) ${{ matrix.shard }}/3
     runs-on: macos-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -285,7 +289,7 @@ jobs:
           )
           ARGS=()
           for f in "${EXCLUDES[@]}"; do ARGS+=(--exclude "**/$f"); done
-          pnpm --filter @prismux/server exec vp test run "${ARGS[@]}"
+          pnpm --filter @prismux/server exec vp test run --shard=${{ matrix.shard }}/3 "${ARGS[@]}"
 
   changed-files-lint:
     name: Changed-Files Lint
