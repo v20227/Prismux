@@ -105,7 +105,7 @@
 - `pnpm test:scripts` 82/82；server 子集（1 排除）519 文件通过 + 2 跳过、
   9214 用例全过（subset24，干净环境复跑）；本轮 DMG 由含全部本地提交的链构建
   并实测安装运行：`Prismux-0.5.5-rc.1-mac-arm64.dmg`（218 MB，SHA-256
-  `99837184074b85744404cd417cb89751af22b9c488424ae8156b7eb157b1c489`），
+  `8223422909ace04f927acf72fd058082748cf2ef4a4d4104ace5ee861b6681c1`），
   安装后 Electron + server（3773 返回 200）+ daemon + resource-monitor 进程齐全，
   daemon argv 无令牌
 

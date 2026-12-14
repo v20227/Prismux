@@ -11,7 +11,7 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                          |
 | 当前分支       | `local/dev-accumulated`，领先上游 **46**、落后 **0**，工作区干净                                                                     |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                            |
-| DMG 备份       | `~/Downloads/Prismux-0.5.5-rc.1-mac-arm64.dmg`（218 MB，SHA-256 `99837184074b85744404cd417cb89751af22b9c488424ae8156b7eb157b1c489`） |
+| DMG 备份       | `~/Downloads/Prismux-0.5.5-rc.1-mac-arm64.dmg`（218 MB，SHA-256 `8223422909ace04f927acf72fd058082748cf2ef4a4d4104ace5ee861b6681c1`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                                    |
 
 ## 2. 硬约束（接手前必读）
