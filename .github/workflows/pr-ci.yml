@@ -279,9 +279,7 @@ jobs:
         run: |
           EXCLUDES=(
             'integration/transferBudgetV2.integration.test.ts'
-            'src/auth/replayMarkers.test.ts'
             'src/cloud/serviceLauncherClient.test.ts'
-            'src/device/sshDeviceScript.test.ts'
             'src/environment/ServerEnvironment.test.ts'
             'src/mcp/linkOrigin.test.ts'
             'src/mcp/toolkits/project/handlers.test.ts'

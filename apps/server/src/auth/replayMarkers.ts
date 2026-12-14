@@ -11,7 +11,15 @@ import * as ServerConfig from "../config.ts";
 import { forkParked } from "../serverActivation.ts";
 import { DPOP_REPLAY_MARKER_PREFIX } from "./dpop.ts";
 
-const REPLAY_MARKER_PREFIXES = [DPOP_REPLAY_MARKER_PREFIX];
+// The cloud-proof prefixes are legacy: current builds do not write them, but
+// older installs may still hold expired files under these names.
+const REPLAY_MARKER_PREFIXES = [
+  DPOP_REPLAY_MARKER_PREFIX,
+  "cloud-mint-jti-",
+  "cloud-mint-nonce-",
+  "cloud-health-jti-",
+  "cloud-health-nonce-",
+];
 
 /**
  * A marker only matters while its proof can pass the time check (about 10 minutes
