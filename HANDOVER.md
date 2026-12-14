@@ -67,6 +67,16 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
   - `OrchestratorProjectionQueries.ts`（190 行，12 个）：stable run / source point /
     provider thread & turn 查询 / conversation & dispatch 会话选择 / 会话去重 / handoff 判定。
   - 验证：orchestration-v2 全目录 3304 过 / 3 跳过 / 0 败（每批后复跑），tsgo 0 error，守卫 82/82。
+- **大文件按域拆分（第二批）**：
+  - `ClaudeAdapterV2.ts` 15,740 → 15,387 行，新增
+    `ClaudeUsage.ts`（197 行，token 计量/auto-compact 阈值/stream usage 合并，12 个纯函数与类型）
+    与 `ClaudeResumeCompaction.ts`（193 行，resume/compaction 游标与 fork/rollback 边界，7 个函数）；
+    保留 `claudeProviderTurnTokenUsage` / `claudeResumeSessionAt` 的 re-export 维持测试公开面。
+    验证：Claude 13 个测试文件 479/479。
+  - `ProjectionStore.ts` 9,984 → 9,641 行，新增
+    `ProjectionReducers.ts`（356 行，`applyToProjection` 与 10 个纯 reducer/可见项辅助）；
+    保留 `applyToProjection` / `emptyProjection` 的 re-export 维持 Orchestrator 导入。
+    验证：ProjectionStore.test 62 过 / 1 跳过，orchestration-v2 3304 过 / 3 跳过 / 0 败。
 - **适配器共性**：`ProviderAdapterShared.ts` 合并两套适配器逐字节相同的
   `providerGoalsEqual` 与 `isProviderAdapterRuntimeRequestResponseError`；
   `isTerminalProviderTurn` 语义不同（Codex 要求 nativeTurnRef）保留各自版本。
