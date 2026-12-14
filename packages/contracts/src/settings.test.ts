@@ -746,4 +746,32 @@ describe("Prismux privacy-safe default server settings", () => {
       encodeClientSettings(decodeClientSettings({ minimizeOnClose: false })).minimizeOnClose,
     ).toBe(false);
   });
+
+  it("defaults and validates swarm lifecycle server settings", () => {
+    const defaults = decodeServerSettings({});
+    expect(defaults.autoArchiveDelegatedSubagentsAfterHours).toBeNull();
+    expect(defaults.delegateSessionWarmTtlMs).toBe(180_000);
+    expect(defaults.worktreePoolMaxPerRepo).toBe(2);
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).toContain("autoArchiveDelegatedSubagentsAfterHours");
+
+    expect(
+      decodeServerSettingsPatch({
+        autoArchiveDelegatedSubagentsAfterHours: 12,
+        delegateSessionWarmTtlMs: 60_000,
+        worktreePoolMaxPerRepo: 4,
+      }),
+    ).toEqual({
+      autoArchiveDelegatedSubagentsAfterHours: 12,
+      delegateSessionWarmTtlMs: 60_000,
+      worktreePoolMaxPerRepo: 4,
+    });
+    expect(
+      decodeServerSettings({
+        projectSettingsOverrides: {
+          project: { autoArchiveDelegatedSubagentsAfterHours: 24 },
+        },
+      }).projectSettingsOverrides[ProjectId.make("project")]
+        ?.autoArchiveDelegatedSubagentsAfterHours,
+    ).toBe(24);
+  });
 });

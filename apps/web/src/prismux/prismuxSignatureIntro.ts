@@ -9,6 +9,9 @@ export const PRISMUX_SIGNATURE_BACKDROP_FADE_DELAY_SEC = 0.14;
 export const PRISMUX_SIGNATURE_BACKDROP_FADE_DURATION_SEC = 0.62;
 export const PRISMUX_SIGNATURE_CONVERGE_DELAY_SEC = 0.26;
 export const PRISMUX_SIGNATURE_CONVERGE_DURATION_SEC = 0.86;
+export const PRISMUX_SIGNATURE_SETTLE_CLEAN_FRAME_MS = 25;
+export const PRISMUX_SIGNATURE_SETTLE_REQUIRED_FRAMES = 2;
+export const PRISMUX_SIGNATURE_SETTLE_MAX_WAIT_MS = 650;
 export const PRISMUX_SIGNATURE_TOTAL_DURATION_MS = Math.round(
   (PRISMUX_SIGNATURE_WRITE_DURATION_SEC +
     PRISMUX_SIGNATURE_HOLD_DURATION_SEC +
@@ -990,6 +993,52 @@ interface ConvergingGlyphState {
   readonly targetFound: boolean;
 }
 
+const CONVERGE_WAAPI_SAMPLES = 16;
+
+function evaluateConvergeGlyphFrame(
+  g: ConvergingGlyphState,
+  localP: number,
+): { readonly transform: string; readonly opacity: string } {
+  const clamped = clamp01(localP);
+  const posT = easeOutQuint(clamped);
+  const inv = 1 - posT;
+  const x = inv * inv * g.startX + 2 * inv * posT * g.ctrlX + posT * posT * g.targetX;
+  const y = inv * inv * g.startY + 2 * inv * posT * g.ctrlY + posT * posT * g.targetY;
+  const scale = g.startScale + (1 - g.startScale) * easeOutCubic(clamped);
+  const rot = g.startRotDeg * (1 - easeOutCubic(clamped));
+
+  let alpha: number;
+  if (g.targetFound) {
+    alpha =
+      clamped < 0.34
+        ? easeOutCubic(clamped / 0.34) * 0.92
+        : 0.92 + 0.08 * ((clamped - 0.34) / 0.66);
+  } else {
+    const fadeIn = clamp01(clamped / 0.24);
+    const fadeOut = 1 - clamp01((clamped - 0.65) / 0.35);
+    alpha = fadeIn * fadeOut * 0.85;
+  }
+
+  return {
+    opacity: alpha.toFixed(3),
+    transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`,
+  };
+}
+
+function buildConvergeGlyphKeyframes(g: ConvergingGlyphState): Keyframe[] {
+  const frames: Keyframe[] = [];
+  for (let i = 0; i <= CONVERGE_WAAPI_SAMPLES; i++) {
+    const t = i / CONVERGE_WAAPI_SAMPLES;
+    const sample = evaluateConvergeGlyphFrame(g, t);
+    frames.push({
+      offset: t,
+      transform: sample.transform,
+      opacity: Number(sample.opacity),
+    });
+  }
+  return frames;
+}
+
 /**
  * 挂载并运行 Prismux 新极简签名-烟雾-汇聚开屏动效。
  * 支持从冷启动 `index.html` DOM 无缝接管，也支持设置页一键完整重播预览。
@@ -1009,6 +1058,8 @@ export function mountMinimalSignatureSplash(
   let skipTimer: ReturnType<typeof setTimeout> | null = null;
   let themeObserver: MutationObserver | null = null;
   let smokeRenderer: SmokeRenderer | null = null;
+  let convergeAnimations: Animation[] = [];
+  let usingWaapiConverge = false;
 
   // 确保舞台子节点就绪（优先复用冷启动 DOM 避免重启闪烁）
   let backdropEl = overlayEl.querySelector<HTMLElement>('[data-pmx-sig-backdrop="true"]');
@@ -1127,6 +1178,14 @@ export function mountMinimalSignatureSplash(
       clearTimeout(skipTimer);
       skipTimer = null;
     }
+    if (convergeAnimations.length > 0) {
+      for (const anim of convergeAnimations) {
+        try {
+          anim.cancel();
+        } catch {}
+      }
+      convergeAnimations = [];
+    }
   };
 
   const stop = (stopOpts: { readonly restoreBrand?: boolean } = {}) => {
@@ -1151,7 +1210,10 @@ export function mountMinimalSignatureSplash(
 
   // 减少动态效果模式：静态展示完整签名 → 极速柔和淡出
   if (reducedMotion) {
-    for (const p of pathEls) p.style.opacity = "1";
+    for (const p of pathEls) {
+      p.style.animation = "";
+      p.style.opacity = "1";
+    }
     setBootBrandPendingState(false, false, doc);
     overlayEl.dataset.pmxSigPhase = "reduced";
     options.onBeforeRevealWorkbench?.();
@@ -1193,6 +1255,10 @@ export function mountMinimalSignatureSplash(
 
   let elapsedSec = initialElapsedSec;
   let lastTickMs: number | null = null;
+  let prevRawTs: number | null = null;
+  let settleStartedAtMs: number | null = null;
+  let cleanFrameStreak = 0;
+  let settleGateCleared = false;
   let frameTickCount = 0;
   let smokeCaptured = false;
   let smokeActive = false;
@@ -1203,9 +1269,13 @@ export function mountMinimalSignatureSplash(
   let convergingGlyphs: ConvergingGlyphState[] = [];
   let cachedSvgRect: { left: number; top: number; width: number; height: number } | null = null;
   let cachedBrandTarget: ReturnType<typeof measureTopLeftBrandTarget> | null = null;
+  const hasColdCssInk = pathEls.some(
+    (p) => p.dataset?.pmxSigCssInk === "1" || Boolean(p.style.animation),
+  );
   const lastStrokeOpacities = new Float32Array(pathEls.length).fill(-1);
 
   const applyStrokeProgress = (sec: number) => {
+    if (hasColdCssInk) return;
     const strokeFadeWindow = 0.085;
     for (let i = 0; i < pathEls.length; i++) {
       const prev = lastStrokeOpacities[i]!;
@@ -1256,18 +1326,26 @@ export function mountMinimalSignatureSplash(
       }
     }
 
-    // 确保全部笔画完全落墨
+    // 确保全部笔画完全落墨并释放冷启动 CSS 动画
     for (let i = 0; i < pathEls.length; i++) {
+      const pathEl = pathEls[i]!;
+      if (pathEl.style.animation) {
+        pathEl.style.animation = "";
+      }
       if (lastStrokeOpacities[i] !== 1) {
         lastStrokeOpacities[i] = 1;
-        pathEls[i]!.style.opacity = "1";
+        pathEl.style.opacity = "1";
       }
     }
 
     const renderer = ensureSmokeRenderer();
     if (renderer) {
-      // 测量左上角目标坐标一次并缓存供汇聚阶段复用，避免两次强制同步回流
-      const target = (cachedBrandTarget ??= measureTopLeftBrandTarget(doc));
+      // 仅在真实测量命中（found === true）时缓存左上角目标，未命中则留待汇聚阶段重测
+      const target =
+        cachedBrandTarget?.found === true ? cachedBrandTarget : measureTopLeftBrandTarget(doc);
+      if (target.found) {
+        cachedBrandTarget = target;
+      }
       const stageRect = overlayEl.getBoundingClientRect?.();
       const sw = stageRect && stageRect.width > 1 ? stageRect.width : window.innerWidth || 1280;
       const sh = stageRect && stageRect.height > 1 ? stageRect.height : window.innerHeight || 800;
@@ -1290,7 +1368,11 @@ export function mountMinimalSignatureSplash(
     convergeInitialized = true;
     overlayEl.dataset.pmxSigPhase = "converging";
 
-    const target = cachedBrandTarget ?? measureTopLeftBrandTarget(doc);
+    const target =
+      cachedBrandTarget?.found === true ? cachedBrandTarget : measureTopLeftBrandTarget(doc);
+    if (target.found) {
+      cachedBrandTarget = target;
+    }
     const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight || 800 : 800;
     const baseBox = cachedSvgRect ?? {
@@ -1343,6 +1425,39 @@ export function mountMinimalSignatureSplash(
         targetFound: target.found,
       };
     });
+
+    // 优先使用 Web Animations API（合成器线程驱动 transform + opacity），在 jsdom/降级环境自动回退
+    usingWaapiConverge = false;
+    if (
+      convergingGlyphs.length > 0 &&
+      convergingGlyphs.every((g) => typeof g.el.animate === "function")
+    ) {
+      const spanDur = Math.max(0.25, 1 - 6 * 0.044);
+      const glyphDurationMs = Math.max(120, Math.round((spanDur * convergeDur * 1000) / speed));
+      const started: Animation[] = [];
+      try {
+        for (const g of convergingGlyphs) {
+          const delayMs = Math.max(0, Math.round((g.delayFrac * convergeDur * 1000) / speed));
+          const anim = g.el.animate(buildConvergeGlyphKeyframes(g), {
+            delay: delayMs,
+            duration: glyphDurationMs,
+            easing: "linear",
+            fill: "both",
+          });
+          started.push(anim);
+        }
+        convergeAnimations = started;
+        usingWaapiConverge = true;
+      } catch {
+        for (const anim of started) {
+          try {
+            anim.cancel();
+          } catch {}
+        }
+        convergeAnimations = [];
+        usingWaapiConverge = false;
+      }
+    }
   };
 
   const updateConvergeFrame = (rawProgress: number) => {
@@ -1354,39 +1469,23 @@ export function mountMinimalSignatureSplash(
       setBootBrandPendingState(true, true, doc);
     }
 
+    if (usingWaapiConverge) return;
+
+    const spanDur = Math.max(0.25, 1 - 6 * 0.044);
     for (const g of convergingGlyphs) {
-      const spanDur = 1 - 6 * 0.044;
-      const localP = clamp01((pGlobal - g.delayFrac) / Math.max(0.25, spanDur));
-      const posT = easeOutQuint(localP);
-      const inv = 1 - posT;
-
-      const x = inv * inv * g.startX + 2 * inv * posT * g.ctrlX + posT * posT * g.targetX;
-      const y = inv * inv * g.startY + 2 * inv * posT * g.ctrlY + posT * posT * g.targetY;
-      const scale = g.startScale + (1 - g.startScale) * easeOutCubic(localP);
-      const rot = g.startRotDeg * (1 - easeOutCubic(localP));
-
-      let alpha: number;
-      if (g.targetFound) {
-        // 前段从轻量 WebGL 柔雾中顺滑凝结显形，纯 GPU transform + opacity 零重光栅化
-        alpha =
-          localP < 0.34
-            ? easeOutCubic(localP / 0.34) * 0.92
-            : 0.92 + 0.08 * ((localP - 0.34) / 0.66);
-      } else {
-        // 如果侧边栏当前折叠不可见，则飞向左上角收束并柔滑淡出
-        const fadeIn = clamp01(localP / 0.24);
-        const fadeOut = 1 - clamp01((localP - 0.65) / 0.35);
-        alpha = fadeIn * fadeOut * 0.85;
-      }
-
-      g.el.style.opacity = alpha.toFixed(3);
-      g.el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`;
+      const localP = clamp01((pGlobal - g.delayFrac) / spanDur);
+      const frame = evaluateConvergeGlyphFrame(g, localP);
+      g.el.style.opacity = frame.opacity;
+      g.el.style.transform = frame.transform;
     }
   };
 
   const step = (ts: number) => {
     if (stopped) return;
     frameTickCount += 1;
+    const rawFrameDtMs =
+      prevRawTs === null ? Number.POSITIVE_INFINITY : Math.max(0, ts - prevRawTs);
+    prevRawTs = ts;
     if (lastTickMs === null) {
       lastTickMs = ts;
     }
@@ -1399,6 +1498,44 @@ export function mountMinimalSignatureSplash(
       applyStrokeProgress(elapsedSec);
       if (frameTickCount === 2 && !smokeTexturePrewarmed) {
         prewarmSmokeTexture();
+      }
+    }
+
+    // 1.5 主线程稳定闸门：进入烟雾前等待冷启动挂载平稳 + 连续 2 帧洁净 rAF（< 25ms，上限 650ms）
+    if (elapsedSec >= liftAt && !settleGateCleared) {
+      if (!smokeTexturePrewarmed) {
+        prewarmSmokeTexture();
+      }
+      if (settleStartedAtMs === null) {
+        settleStartedAtMs = ts;
+        cleanFrameStreak = 0;
+        elapsedSec = liftAt;
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(step);
+        } else {
+          finishAll();
+        }
+        return;
+      }
+      if (rawFrameDtMs < PRISMUX_SIGNATURE_SETTLE_CLEAN_FRAME_MS) {
+        cleanFrameStreak += 1;
+      } else {
+        cleanFrameStreak = 0;
+      }
+      if (
+        cleanFrameStreak >= PRISMUX_SIGNATURE_SETTLE_REQUIRED_FRAMES ||
+        ts - settleStartedAtMs >= PRISMUX_SIGNATURE_SETTLE_MAX_WAIT_MS
+      ) {
+        settleGateCleared = true;
+        elapsedSec = liftAt;
+      } else {
+        elapsedSec = liftAt;
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(step);
+        } else {
+          finishAll();
+        }
+        return;
       }
     }
 

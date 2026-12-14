@@ -17,7 +17,6 @@ import {
   ComposerContextId,
   type ChatAttachment,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitCommandError,
   MessageId,
@@ -73,6 +72,8 @@ import {
   layerTaskFoldersWithGit,
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
+import * as WorkspaceService from "../workspace/WorkspaceService.ts";
+import * as WorktreePoolService from "../workspace/WorktreePoolService.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -151,6 +152,7 @@ interface HarnessOptions {
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly getLaunchSettings?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
+  readonly extraLaunchLayer?: Layer.Layer<any>;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
   readonly dispatch?: (
@@ -290,6 +292,7 @@ function makeHarness(options: HarnessOptions = {}) {
         layerReceipts,
         layerOrchestrator,
         IdAllocator.layer,
+        options.extraLaunchLayer ?? Layer.empty,
         options.getLaunchSettings === undefined
           ? Layer.empty
           : Layer.mock(ServerSettings.ServerSettingsService)({
@@ -3751,3 +3754,78 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+it.effect(
+  "ephemeral delegated worktree skips persistent workspace registration and reuses warm pool",
+  () => {
+    const ensuredPaths: string[] = [];
+    const acquiredInputs: Array<WorktreePoolService.AcquireWarmWorktreeInput> = [];
+    const harness = makeHarness({
+      hasCommit: () => Effect.succeed(true),
+      extraLaunchLayer: Layer.mergeAll(
+        Layer.mock(WorkspaceService.WorkspaceService)({
+          ensureForWorktree: (input) =>
+            Effect.sync(() => {
+              ensuredPaths.push(input.worktreePath);
+              return { id: "ws:mock" as never } as never;
+            }),
+          syncBranchByWorktreePath: () => Effect.void,
+        }),
+        Layer.succeed(
+          WorktreePoolService.WorktreePoolService,
+          WorktreePoolService.WorktreePoolService.of({
+            acquire: (input) =>
+              Effect.sync(() => {
+                acquiredInputs.push(input);
+                return Option.some({
+                  path: "/worktrees/warm-pool-slot-1",
+                  refName: input.newBranch,
+                  reused: true as const,
+                });
+              }),
+            reclaim: (input) =>
+              Effect.succeed({
+                outcome: "pooled" as const,
+                worktreePath: input.worktreePath,
+                poolSize: 1,
+              }),
+            listWarm: () => Effect.succeed([]),
+            getWarmPaths: Effect.succeed(new Set()),
+            evictExpired: () => Effect.succeed(0),
+            drain: () => Effect.succeed(0),
+          }),
+        ),
+      ),
+    });
+
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const delegated = yield* launches.launch({
+        ...launchInput({
+          command: "command:delegated-warm-pool",
+          thread: "thread:delegated-warm-pool",
+          workspace: { type: "worktree", baseRef: "main", branch: "swarm/warm-1" },
+        }),
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env-parent"),
+          threadId: ThreadId.make("thread-parent"),
+          title: "Parent",
+        },
+      });
+      yield* threads.streamStoredEventsFrom({ threadId: delegated.threadId }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "thread.metadata-updated" &&
+            stored.event.payload.worktreePath === "/worktrees/warm-pool-slot-1",
+        ),
+        Stream.runHead,
+      );
+      const projection = yield* threads.getThreadProjection(delegated.threadId);
+      assert.equal(projection.thread.worktreePath, "/worktrees/warm-pool-slot-1");
+      assert.equal(acquiredInputs.length, 1);
+      assert.equal(harness.createWorktree.mock.calls.length, 0);
+      assert.deepEqual(ensuredPaths, []);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);

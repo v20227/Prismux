@@ -93,9 +93,9 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await expect.element(search).not.toBeInTheDocument();
 });
 
-it("keeps composing keys from triggering model jump shortcuts", async () => {
+it("keeps composing keys from triggering model picker provider switch shortcuts", async () => {
   const keybindings = compileResolvedKeybindingsConfig([
-    { key: "enter", command: "modelPicker.jump.1", when: "modelPickerOpen" },
+    { key: "enter", command: "modelPicker.nextProvider", when: "modelPickerOpen" },
   ]);
   await using screen = await render(<Picker keybindings={keybindings} />);
   await page.getByRole("button", { name: "Choose model" }).click();

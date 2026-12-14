@@ -9,8 +9,13 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildArchivedThreadTree,
+  computeArchivedCategoryCounts,
   createArchivedThreadSnapshotsAtomFamily,
+  groupArchivedSwarmByParent,
   makeArchivedThreadsEnvironmentKey,
+  matchesArchivedThreadSearch,
+  type ArchivedThreadItemLike,
 } from "./archivedThreads.ts";
 import { v2Project, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
@@ -104,5 +109,120 @@ describe("archived delegated tasks follow their parent on another machine", () =
     const taskSnapshot = snapshots.find((entry) => entry.environmentId === taskEnvironmentId);
     expect(taskSnapshot?.snapshot.threads.length).toBe(tasks);
     registry.dispose();
+  });
+});
+
+describe("categorized archiving helpers", () => {
+  const envId = EnvironmentId.make("env-local");
+  const parentId = ThreadId.make("thread-parent");
+  const child1Id = ThreadId.make("thread-child-1");
+  const child2Id = ThreadId.make("thread-child-2");
+  const orphanChildId = ThreadId.make("thread-orphan-child");
+  const scheduledId = ThreadId.make("thread-scheduled");
+  const sideChatId = ThreadId.make("thread-side-chat");
+
+  const makeItem = (
+    id: ThreadId,
+    overrides: Partial<ArchivedThreadItemLike> = {},
+  ): ArchivedThreadItemLike => ({
+    environmentId: envId,
+    id,
+    title: id,
+    branch: null,
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: id,
+    },
+    delegatedFrom: null,
+    creationSource: "web",
+    archivedAt: "2026-04-20T01:00:00.000Z",
+    createdAt: "2026-04-20T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const parent = makeItem(parentId, { title: "Main Feature", branch: "feat/archive" });
+  const child1 = makeItem(child1Id, {
+    title: "Worker 1",
+    lineage: { parentThreadId: parentId, relationshipToParent: "subagent", rootThreadId: parentId },
+    archivedAt: "2026-04-20T02:00:00.000Z",
+  });
+  const child2 = makeItem(child2Id, {
+    title: "Worker 2",
+    lineage: { parentThreadId: parentId, relationshipToParent: "subagent", rootThreadId: parentId },
+    archivedAt: "2026-04-20T03:00:00.000Z",
+  });
+  const orphanChild = makeItem(orphanChildId, {
+    title: "Orphan Worker",
+    lineage: {
+      parentThreadId: ThreadId.make("thread-live-parent"),
+      relationshipToParent: "subagent",
+      rootThreadId: ThreadId.make("thread-live-parent"),
+    },
+    delegatedFrom: {
+      environmentId: envId,
+      threadId: ThreadId.make("thread-live-parent"),
+      title: "Active Parent",
+    },
+    archivedAt: "2026-04-20T04:00:00.000Z",
+  });
+  const scheduled = makeItem(scheduledId, {
+    title: "Nightly Audit",
+    creationSource: "server",
+  });
+  const sideChat = makeItem(sideChatId, {
+    title: "Quick Question",
+    lineage: {
+      parentThreadId: parentId,
+      relationshipToParent: "fork",
+      rootThreadId: parentId,
+      sideChat: true,
+    },
+  });
+
+  it("computes category counts accurately", () => {
+    expect(
+      computeArchivedCategoryCounts([parent, child1, child2, orphanChild, scheduled, sideChat]),
+    ).toEqual({
+      all: 6,
+      conversation: 1,
+      swarm_subagent: 3,
+      scheduled: 1,
+      side_chat: 1,
+    });
+  });
+
+  it("nests archived subagents under their archived parent while keeping orphan subagents visible", () => {
+    const tree = buildArchivedThreadTree([
+      parent,
+      child1,
+      child2,
+      orphanChild,
+      scheduled,
+      sideChat,
+    ]);
+    expect(tree.map((item) => item.thread.id)).toEqual([
+      parentId,
+      orphanChildId,
+      scheduledId,
+      sideChatId,
+    ]);
+    expect(tree[0]!.children.map((child) => child.id)).toEqual([child2Id, child1Id]);
+    expect(tree[1]!.category).toBe("swarm_subagent");
+    expect(tree[1]!.children).toEqual([]);
+  });
+
+  it("groups archived swarm subagents by parent conversation and supports search matching", () => {
+    const parentTitles = new Map([[`${envId}\u0000${parentId}`, "Main Feature"]]);
+    const groups = groupArchivedSwarmByParent([child1, child2, orphanChild], parentTitles);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.parentTitle).toBe("Active Parent");
+    expect(groups[0]!.children.map((c) => c.id)).toEqual([orphanChildId]);
+    expect(groups[1]!.parentTitle).toBe("Main Feature");
+    expect(groups[1]!.children.map((c) => c.id)).toEqual([child2Id, child1Id]);
+
+    expect(matchesArchivedThreadSearch(parent, "feat/archive")).toBe(true);
+    expect(matchesArchivedThreadSearch(orphanChild, "active parent")).toBe(true);
+    expect(matchesArchivedThreadSearch(scheduled, "missing")).toBe(false);
   });
 });

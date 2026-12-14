@@ -3,10 +3,8 @@ import {
   type KeybindingShortcut,
   type KeybindingWhenNode,
   type ResolvedKeybindingRule,
-  MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
-  type ModelPickerJumpKeybindingCommand,
   type ThreadJumpKeybindingCommand,
 } from "@prismux/core-contracts";
 import {
@@ -359,19 +357,6 @@ export function shouldShowThreadJumpHintsForModifiers(
   }
 
   return false;
-}
-
-export function modelPickerJumpCommandForIndex(
-  index: number,
-): ModelPickerJumpKeybindingCommand | null {
-  return MODEL_PICKER_JUMP_KEYBINDING_COMMANDS[index] ?? null;
-}
-
-export function modelPickerJumpIndexFromCommand(command: string): number | null {
-  const index = MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.indexOf(
-    command as ModelPickerJumpKeybindingCommand,
-  );
-  return index === -1 ? null : index;
 }
 
 export function isTerminalToggleShortcut(

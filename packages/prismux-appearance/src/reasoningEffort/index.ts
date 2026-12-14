@@ -40,6 +40,7 @@ export {
 export {
   CANONICAL_EFFORT_LABELS,
   REASONING_EFFORT_THUMB_INSET_PX,
+  computeReasoningEffortFillScale,
   computeReasoningEffortFillWidth,
   computeReasoningEffortStopPercent,
   computeReasoningEffortStopProgress,
@@ -55,6 +56,7 @@ export {
   resolveEffortStopIndex,
   resolveReasoningEffortContinuousIndexFromPointer,
   resolveReasoningEffortStopIndexFromPointer,
+  stepReasoningVisualProgress,
   type NormalizedReasoningEffortOption,
   type ReasoningEffortLocale,
   type ReasoningEffortOption,

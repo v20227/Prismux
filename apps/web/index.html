@@ -948,6 +948,15 @@
         will-change: opacity, transform;
       }
 
+      @keyframes pmx-sig-ink {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+
       #pmx-boot-splash[data-splash-mode="minimal"] .pmx-sig-smoke,
       html:not([data-pmx-cinematic-boot-splash="1"])
         #pmx-boot-splash:not([data-pmx-boot-preview="true"]):not([data-splash-mode="cinematic"])
@@ -1853,6 +1862,11 @@
           animation: none !important;
           transform: rotate(45deg) rotateX(-25deg) rotateY(25deg);
         }
+
+        #pmx-boot-splash .pmx-sig-svg path {
+          animation: none !important;
+          opacity: 1 !important;
+        }
       }
 
       #pmx-boot-splash.is-reduced-motion .pmx-agent-float,
@@ -2752,7 +2766,6 @@
             typeof window.matchMedia === "function" &&
             window.matchMedia("(prefers-reduced-motion: reduce)").matches;
           const sigSvg = splash.querySelector('[data-pmx-sig-svg="true"]');
-          let coldRaf = 0;
           let coldStopped = false;
           let coldSkipTimer = 0;
 
@@ -3081,7 +3094,6 @@
               },
             ];
             const writeScale = 1.62 / 2.75;
-            const coldFrames = [];
             const coldGeoFrames = [];
             const coldFrag =
               typeof document.createDocumentFragment === "function"
@@ -3100,14 +3112,19 @@
                   const rawAt = Number((sp.start + (k / sp.slices) * sp.dur).toFixed(3));
                   const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
                   p.setAttribute("d", pathD);
-                  p.style.opacity = reducedInit ? "1" : "0";
+                  if (reducedInit) {
+                    p.style.opacity = "1";
+                  } else {
+                    const delaySec = Number((rawAt * writeScale).toFixed(4));
+                    p.style.animation = `pmx-sig-ink 85ms linear ${delaySec}s both`;
+                    if (p.dataset) p.dataset.pmxSigCssInk = "1";
+                  }
                   if (coldFrag) {
                     coldFrag.appendChild(p);
                   } else {
                     sigSvg.appendChild(p);
                   }
                   coldGeoFrames.push({ at: rawAt, d: pathD });
-                  coldFrames.push([rawAt * writeScale, p, reducedInit ? 1 : 0]);
                 }
               }
             }
@@ -3115,39 +3132,25 @@
             if (coldFrag) {
               sigSvg.appendChild(coldFrag);
             }
-
-            if (!reducedInit && typeof requestAnimationFrame === "function") {
-              const tickCold = () => {
-                if (coldStopped) return;
-                const elapsedSec = Math.max(0, (nowMs() - coldStartTs) / 1000);
-                for (let i = 0; i < coldFrames.length; i++) {
-                  const item = coldFrames[i];
-                  const p = Math.max(0, Math.min(1, (elapsedSec - item[0]) / 0.085));
-                  if (Math.abs(p - item[2]) < 0.004) continue;
-                  item[2] = p;
-                  item[1].style.opacity = p >= 0.996 ? "1" : p <= 0.004 ? "0" : p.toFixed(3);
-                }
-                if (elapsedSec < 1.8) {
-                  coldRaf = requestAnimationFrame(tickCold);
-                }
-              };
-              coldRaf = requestAnimationFrame(tickCold);
-            }
           }
 
           const stopColdWriter = () => {
             if (coldStopped) return;
             coldStopped = true;
-            if (coldRaf && typeof cancelAnimationFrame === "function") {
-              cancelAnimationFrame(coldRaf);
-              coldRaf = 0;
-            }
             if (coldSkipTimer && typeof clearTimeout === "function") {
               clearTimeout(coldSkipTimer);
               coldSkipTimer = 0;
             }
             splash.removeEventListener("click", onEarlySkipClick);
             window.removeEventListener("keydown", onEarlySkipKey);
+          };
+
+          const notifyEarlySplashComplete = () => {
+            if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+              try {
+                window.dispatchEvent(new CustomEvent("prismux:boot-splash-complete"));
+              } catch {}
+            }
           };
 
           const triggerEarlyMinimalSkip = () => {
@@ -3166,11 +3169,13 @@
                 () => {
                   coldSkipTimer = 0;
                   splash.remove();
+                  notifyEarlySplashComplete();
                 },
                 reducedInit ? 40 : 180,
               );
             } else {
               splash.remove();
+              notifyEarlySplashComplete();
             }
           };
 

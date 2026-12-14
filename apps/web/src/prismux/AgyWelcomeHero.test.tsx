@@ -1,16 +1,26 @@
+// @effect-diagnostics nodeBuiltinImport:off - checks obsolete circular wreath asset cleanup on disk.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { FESTIVALS_CATALOG, resolveSeasonalSnapshot, type FestivalId } from "@prismux/appearance";
 
 import {
+  ALL_WELCOME_TOPPER_BRAND_KEYS,
   AgyWelcomeGreeting,
   WELCOME_EASTER_EGG_TEXT,
-  WELCOME_FESTIVAL_EMBLEM_URLS,
+  WELCOME_FESTIVAL_TOPPER_URLS,
   getWelcomeFestivalTheme,
+  getWelcomeFestivalTopperUrl,
   recordWatermarkTap,
   resolveCurrentUserDisplayName,
   resolveWelcomeGreetingFromRolls,
+  resolveWelcomeTopperAnchor,
+  resolveWelcomeTopperBrandKey,
 } from "./AgyWelcomeHero";
+
+const HERE = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 
 const ALL_TWELVE_FESTIVAL_IDS: readonly FestivalId[] = [
   "spring-festival",
@@ -156,10 +166,76 @@ describe("AgyWelcomeHero real OS username priority (Section 17)", () => {
     expect(qingmingHtml).not.toContain("雑魚");
   });
 
-  it("removes legacy festival pill and mounts fused emblem artwork & borderless ornaments for all 12 festivals", () => {
-    expect(Object.keys(WELCOME_FESTIVAL_EMBLEM_URLS)).toHaveLength(12);
+  it("replaces circular wreaths with 12x7 bespoke top-of-logo toppers and measured vendor anchor geometry", () => {
+    expect(ALL_WELCOME_TOPPER_BRAND_KEYS).toEqual([
+      "antigravity",
+      "codex",
+      "claude-code",
+      "dsh",
+      "opencode",
+      "pi",
+      "universal",
+    ]);
 
+    // Brand key resolution: 6 dedicated vendors + universal fallback for prismux/acp/gemini/cursor/etc.
+    expect(resolveWelcomeTopperBrandKey("antigravity")).toBe("antigravity");
+    expect(resolveWelcomeTopperBrandKey("codex")).toBe("codex");
+    expect(resolveWelcomeTopperBrandKey("claude-code")).toBe("claude-code");
+    expect(resolveWelcomeTopperBrandKey("dsh")).toBe("dsh");
+    expect(resolveWelcomeTopperBrandKey("opencode")).toBe("opencode");
+    expect(resolveWelcomeTopperBrandKey("pi")).toBe("pi");
+    expect(resolveWelcomeTopperBrandKey("prismux")).toBe("universal");
+    expect(resolveWelcomeTopperBrandKey("acp")).toBe("universal");
+    expect(resolveWelcomeTopperBrandKey("gemini")).toBe("universal");
+    expect(resolveWelcomeTopperBrandKey("cursor")).toBe("universal");
+
+    // Exact measured 68x68 SVG top-contour geometry anchor table
+    expect(resolveWelcomeTopperAnchor("antigravity")).toMatchObject({
+      brandKey: "antigravity",
+      offsetY: 6,
+    });
+    expect(resolveWelcomeTopperAnchor("codex")).toMatchObject({
+      brandKey: "codex",
+      offsetY: -1,
+    });
+    expect(resolveWelcomeTopperAnchor("claude-code")).toMatchObject({
+      brandKey: "claude-code",
+      offsetY: 2,
+    });
+    expect(resolveWelcomeTopperAnchor("dsh")).toMatchObject({
+      brandKey: "dsh",
+      offsetY: 8,
+    });
+    expect(resolveWelcomeTopperAnchor("opencode")).toMatchObject({
+      brandKey: "opencode",
+      offsetY: -2,
+    });
+    expect(resolveWelcomeTopperAnchor("pi")).toMatchObject({
+      brandKey: "pi",
+      offsetX: -7,
+      offsetY: -2,
+    });
+    expect(resolveWelcomeTopperAnchor("prismux")).toMatchObject({
+      brandKey: "universal",
+      offsetY: 5,
+    });
+    expect(resolveWelcomeTopperAnchor("acp")).toMatchObject({
+      brandKey: "universal",
+      offsetY: 4,
+    });
+    expect(resolveWelcomeTopperAnchor("gemini")).toMatchObject({
+      brandKey: "universal",
+      offsetY: 0,
+    });
+
+    // Verify all 12 festivals x 7 brand keys = 84 static topper URLs
+    expect(Object.keys(WELCOME_FESTIVAL_TOPPER_URLS)).toHaveLength(12);
     for (const festivalId of ALL_TWELVE_FESTIVAL_IDS) {
+      for (const brandKey of ALL_WELCOME_TOPPER_BRAND_KEYS) {
+        const url = getWelcomeFestivalTopperUrl(festivalId, brandKey);
+        expect(url).toContain(`/assets/welcome-toppers/${festivalId}/${brandKey}.webp`);
+      }
+
       const descriptor = FESTIVALS_CATALOG[festivalId];
       const snap = resolveSeasonalSnapshot({
         config: { enabled: true, previewOverride: `festival:${festivalId}` },
@@ -175,20 +251,21 @@ describe("AgyWelcomeHero real OS username priority (Section 17)", () => {
         />,
       );
 
-      // 彻底移除旧版简陋红框胶囊
+      // 彻底移除旧版红框胶囊与 124×124 圆形花环
       expect(html).not.toContain("data-pmx-welcome-festival-pill");
+      expect(html).not.toContain("data-pmx-welcome-festival-wreath");
+      expect(html).not.toContain('width="124"');
 
-      // 保留既有契约属性并挂载正居中 124×124 中空节日花环与 256×256 透明贴图
+      // 保留既有契约属性并挂载专属顶饰贴图
       expect(html).toContain('data-pmx-welcome-hero="1"');
       expect(html).toContain(`data-pmx-welcome-festival="${festivalId}"`);
       expect(html).toContain(`data-pmx-welcome-festival-tone="${descriptor.tone}"`);
       expect(html).toContain('data-pmx-welcome-headline="1"');
       expect(html).toContain(`data-pmx-welcome-festival-emblem="${festivalId}"`);
-      expect(html).toContain(`data-pmx-welcome-festival-wreath="${festivalId}"`);
-      expect(html).toContain(`data-pmx-welcome-festival-emblem-img="${festivalId}"`);
-      expect(html).toContain('width="124"');
-      expect(html).toContain('height="124"');
-      expect(html).toContain(`${festivalId}.webp`);
+      expect(html).toContain(`data-pmx-welcome-festival-topper="${festivalId}"`);
+      expect(html).toContain('data-pmx-welcome-topper-brand="claude-code"');
+      expect(html).toContain(`data-pmx-welcome-festival-topper-img="${festivalId}/claude-code"`);
+      expect(html).toContain(`/welcome-toppers/${festivalId}/claude-code.webp`);
       expect(html).toContain(`data-pmx-welcome-festival-eyebrow="${festivalId}"`);
       expect(html).toContain(`data-pmx-welcome-festival-ornament="${festivalId}"`);
       expect(html).toContain(`${descriptor.nameZh} · ${descriptor.badgeZh}`);
@@ -198,6 +275,13 @@ describe("AgyWelcomeHero real OS username priority (Section 17)", () => {
       expect(html).toContain('data-pmx-welcome-watermark-brand="claude-code"');
       expect(html).toContain('data-pmx-welcome-watermark-trigger="1"');
     }
+
+    // 确认所有旧版 circular wreath 文件（seasonal/assets/welcome/*.webp）均已清理
+    const legacyWelcomeDir = NodePath.join(HERE, "seasonal", "assets", "welcome");
+    const legacyWebps = NodeFS.existsSync(legacyWelcomeDir)
+      ? NodeFS.readdirSync(legacyWelcomeDir).filter((name) => name.endsWith(".webp"))
+      : [];
+    expect(legacyWebps).toEqual([]);
   });
 
   it("enforces solemn celadon stillness on Qingming with zero celebratory red or bouncy animation", () => {
@@ -219,13 +303,15 @@ describe("AgyWelcomeHero real OS username priority (Section 17)", () => {
 
     expect(html).not.toContain("data-pmx-welcome-festival-pill");
     expect(html).toContain('data-pmx-welcome-festival-emblem="qingming"');
+    expect(html).toContain('data-pmx-welcome-festival-topper="qingming"');
+    expect(html).toContain('data-pmx-welcome-topper-brand="universal"');
     expect(html).toContain('data-pmx-welcome-festival-tone="solemn"');
-    expect(html).toContain("qingming.webp");
+    expect(html).toContain("/welcome-toppers/qingming/universal.webp");
     // 清明严禁喜庆亮红与跳动/漂浮/呼吸动效属性
     expect(html).not.toContain("#ef4444");
     expect(html).not.toContain("#e85d56");
     expect(html).not.toContain("data-pmx-welcome-aura-motion=");
-    expect(html).not.toContain("data-pmx-welcome-wreath-motion=");
+    expect(html).not.toContain("data-pmx-welcome-topper-motion=");
     expect(html).not.toContain("快乐");
 
     // 对比校验：春节与万圣节按情感基调挂载各自柔和动效，清明则严格静止
@@ -240,7 +326,7 @@ describe("AgyWelcomeHero real OS username priority (Section 17)", () => {
       />,
     );
     expect(springHtml).toContain('data-pmx-welcome-aura-motion="luminous"');
-    expect(springHtml).toContain('data-pmx-welcome-wreath-motion="luminous"');
+    expect(springHtml).toContain('data-pmx-welcome-topper-motion="luminous"');
 
     const halloweenHtml = renderToStaticMarkup(
       <AgyWelcomeGreeting
@@ -253,7 +339,7 @@ describe("AgyWelcomeHero real OS username priority (Section 17)", () => {
       />,
     );
     expect(halloweenHtml).toContain('data-pmx-welcome-aura-motion="playful"');
-    expect(halloweenHtml).toContain('data-pmx-welcome-wreath-motion="playful"');
+    expect(halloweenHtml).toContain('data-pmx-welcome-topper-motion="playful"');
   });
 
   it("keeps 5-tap easter egg override and regular non-festival greetings regression-free", () => {

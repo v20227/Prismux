@@ -4,7 +4,6 @@ import {
   ProviderInstanceId,
   type ModelSelection,
 } from "@prismux/core-contracts";
-import { compileResolvedKeybindingsConfig } from "@prismux/core-shared/keybindings";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -177,7 +176,7 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
   await expect.element(search).not.toBeInTheDocument();
 });
 
-it("lists a model reported twice by one provider once, with contiguous jump shortcuts", async () => {
+it("lists a model reported twice by one provider once with zero shortcut badges", async () => {
   const instanceId = ProviderInstanceId.make("claude");
   const entries = deriveProviderInstanceEntries([
     {
@@ -203,13 +202,6 @@ it("lists a model reported twice by one provider once, with contiguous jump shor
       })),
     ],
   ]);
-  const keybindings = compileResolvedKeybindingsConfig(
-    ([1, 2, 3, 4, 5, 6] as const).map((index) => ({
-      key: `mod+${index}`,
-      command: `modelPicker.jump.${index}` as const,
-      when: "modelPickerOpen",
-    })),
-  );
 
   await using screen = await render(
     <ProviderModelPicker
@@ -219,7 +211,6 @@ it("lists a model reported twice by one provider once, with contiguous jump shor
       lockedProvider={null}
       instanceEntries={entries}
       modelOptionsByInstance={options}
-      keybindings={keybindings}
       triggerAriaLabel="Choose model"
       onInstanceModelChange={() => {}}
     />,
@@ -231,15 +222,12 @@ it("lists a model reported twice by one provider once, with contiguous jump shor
       page
         .getByRole("option")
         .elements()
-        .map((row) => [
-          row.textContent?.match(/Model [A-Z]/)?.[0],
-          row.querySelector("kbd")?.textContent?.slice(-1),
-        ]),
+        .map((row) => [row.textContent?.match(/Model [A-Z]/)?.[0], row.querySelector("kbd")]),
     ).toEqual([
-      ["Model A", "1"],
-      ["Model B", "2"],
-      ["Model C", "3"],
-      ["Model D", "4"],
+      ["Model A", null],
+      ["Model B", null],
+      ["Model C", null],
+      ["Model D", null],
     ]),
   );
 });
@@ -344,13 +332,29 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
   await expect.element(search).not.toHaveFocus();
 });
 
-it("scopes unified composer picker to the active agent, filters search within it, folds overflow models, and preserves the unified reasoning effort footer", async () => {
+it("renders unified cross-harness continuous list with Harness dividers, vendor logos (incl. Orchestrator->Antigravity), bidirectional left rail sync, fixed 5-row height, and zero-whitespace Pi tail anchoring", async () => {
+  await page.viewport(1280, 900);
   const codexId = ProviderInstanceId.make("codex");
+  const agyId = ProviderInstanceId.make("antigravity");
   const claudeId = ProviderInstanceId.make("claude");
+  const piId = ProviderInstanceId.make("pi");
   const entries = deriveProviderInstanceEntries([
     {
       instanceId: codexId,
       driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: agyId,
+      driver: ProviderDriverKind.make("antigravity"),
       enabled: true,
       installed: true,
       version: null,
@@ -374,17 +378,45 @@ it("scopes unified composer picker to the active agent, filters search within it
       slashCommands: [],
       skills: [],
     },
+    {
+      instanceId: piId,
+      driver: ProviderDriverKind.make("pi"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
   ]);
 
-  const codexModels = Array.from({ length: 12 }, (_, index) => ({
+  const codexModels = Array.from({ length: 6 }, (_, index) => ({
     slug: `gpt-6-${index + 1}`,
     name: `GPT 6.${index + 1}`,
     subProvider: "OpenAI",
   }));
-  const claudeModels = [{ slug: "claude-opus-5", name: "Claude Opus 5" }];
+  const agyModels = [
+    { slug: "orchestrator-neon", name: "Orchestrator (Neon)" },
+    { slug: "gemini-3-pro", name: "Gemini 3 Pro" },
+    { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+  ];
+  const claudeModels = [
+    { slug: "claude-opus-5", name: "Claude Opus 5" },
+    { slug: "claude-haiku-5", name: "Claude Haiku 5" },
+  ];
+  const piModels = [
+    { slug: "deepseek-v4", name: "DeepSeek V4" },
+    { slug: "qwen-3-max", name: "Qwen 3 Max" },
+    { slug: "pi-custom", name: "Pi Local" },
+  ];
   const options = new Map([
     [codexId, codexModels],
+    [agyId, agyModels],
     [claudeId, claudeModels],
+    [piId, piModels],
   ]);
 
   await using screen = await render(
@@ -409,25 +441,61 @@ it("scopes unified composer picker to the active agent, filters search within it
   );
 
   await screen.getByRole("button", { name: "Choose model" }).click();
-  // Active agent models visible; unrelated vendor (Claude) is NOT mixed into the right list
   await expect.element(page.getByRole("option", { name: /GPT 6\.1\b/ })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: /Claude Opus 5/ })).not.toBeInTheDocument();
-  // Left vertical Harness rail IS visible on the left when multiple agents exist
+
+  // Unified continuous list shows all 4 Harnesses with sleek divider headers
+  const dividers = document.querySelectorAll<HTMLElement>("[data-model-picker-harness-divider]");
+  expect(dividers.length).toBe(4);
   expect(document.querySelector('[data-model-picker-sidebar="true"]')).not.toBeNull();
   expect(document.querySelector('[data-model-picker-agent-switcher-list="true"]')).not.toBeNull();
-  // Lists > 5 items enter virtualized 5-row capped scroll mode
-  expect(document.querySelector('[data-model-picker-list-mode="virtualized"]')).not.toBeNull();
-  // Unified dsh-reasoning-effort slider & fast mode footer preserved
   await expect.element(page.getByTestId("dsh-effort-footer")).toBeVisible();
 
-  // Search stays scoped to Codex (finds GPT 6.11 immediately)
+  // Vendor brand logos on every row (Orchestrator -> Antigravity, Gemini -> Gemini, Claude -> Claude)
+  const orchestratorRow = page.getByRole("option", { name: /Orchestrator \(Neon\)/ }).element();
+  expect(orchestratorRow.querySelector('[data-agent-brand="antigravity"]')).not.toBeNull();
+  const geminiRow = page.getByRole("option", { name: /Gemini 3 Pro/ }).element();
+  expect(geminiRow.querySelector('[data-agent-brand="gemini"]')).not.toBeNull();
+  const claudeRow = page.getByRole("option", { name: /Claude Opus 5/ }).element();
+  expect(claudeRow.querySelector('[data-agent-brand="claude-code"]')).not.toBeNull();
+  expect(document.querySelectorAll('[data-model-picker-content="true"] kbd').length).toBe(0);
+
+  // Fixed 5-row list viewport height stays invariant across harness switches
+  const scrollEl = document.querySelector<HTMLElement>(
+    '[data-model-picker-scroll-viewport="true"]',
+  );
+  expect(scrollEl).not.toBeNull();
+  const initialHeight = scrollEl!.getBoundingClientRect().height;
+  expect(initialHeight).toBeGreaterThanOrEqual(185);
+  expect(initialHeight).toBeLessThanOrEqual(215);
+
+  // Clicking short tail Harness Pi (3 models) clamps to maxScrollTop (zero trailing blank whitespace!)
+  await page.getByRole("button", { name: "Pi" }).click();
+  await vi.waitFor(() => {
+    const maxScrollTop = Math.max(0, scrollEl!.scrollHeight - scrollEl!.clientHeight);
+    expect(Math.abs(scrollEl!.scrollTop - maxScrollTop)).toBeLessThanOrEqual(2);
+    expect(
+      document
+        .querySelector<HTMLButtonElement>('[data-model-picker-agent-chip="pi"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+  expect(Math.abs(scrollEl!.getBoundingClientRect().height - initialHeight)).toBeLessThanOrEqual(1);
+
+  // Clicking Antigravity anchors its divider near top and highlights Antigravity on left rail
+  await page.getByRole("button", { name: "Antigravity" }).click();
+  await vi.waitFor(() => {
+    expect(
+      document
+        .querySelector<HTMLButtonElement>('[data-model-picker-agent-chip="antigravity"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  // Search works across enabled Harnesses cleanly
   const search = page.getByPlaceholder("Search models...");
-  await search.fill("Claude");
-  await expect.element(page.getByRole("option", { name: /Claude Opus 5/ })).not.toBeInTheDocument();
-  await search.fill("6.11");
-  await expect.element(page.getByRole("option", { name: /GPT 6\.11/ })).toBeVisible();
-  // Filtered result <= 5 items renders in unclipped natural mode
-  expect(document.querySelector('[data-model-picker-list-mode="natural"]')).not.toBeNull();
+  await search.fill("Orchestrator");
+  await expect.element(page.getByRole("option", { name: /Orchestrator \(Neon\)/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /GPT 6\.1\b/ })).not.toBeInTheDocument();
 });
 
 it("aligns a composer-owned model picker popup flush with the composer inner card left edge", async () => {

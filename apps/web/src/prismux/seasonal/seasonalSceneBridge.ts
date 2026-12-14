@@ -1,11 +1,6 @@
 /**
  * Standardized Prismux Seasonal & Festival Scene Bridge:
- * - Single source of truth for live timezone seasonal snapshot + active thread context usage ratio.
- * - Detects context compaction drops (prev - next >= 12%) so status-bar & roof snow/leaf/petal
- *   buildup shakes loose and resets proportionally to the post-compaction context level.
- * - Works 100% standalone without any pet plugin, AND exposes a clean, typed scene interaction
- *   bridge (`interactWithProp`, `subscribe`, `getActiveScene`) for `composer-mascots` or any
- *   future pet plugin to autonomously walk over and play with festival/seasonal props.
+ * Tracks live seasonal snapshots, context buildup compaction drops, and pet-prop interactions.
  */
 
 import {
@@ -24,6 +19,10 @@ export interface SeasonalPropRegistration {
   readonly propId: string;
   readonly propKind: SeasonalPropKind;
   readonly anchorXRatio: number;
+  /** Rendered prop hitbox width in CSS px (defaults to 60). */
+  readonly propWidthPx?: number;
+  /** Measured roof stage width in CSS px when known. */
+  readonly stageWidthPx?: number;
   readonly labelZh: string;
   readonly labelEn: string;
 }
@@ -56,6 +55,8 @@ export interface ActiveSeasonalBridgeState {
   readonly contextBuildup: SeasonalContextBuildupState;
   readonly registeredProp: SeasonalPropRegistration | null;
   readonly lastInteraction: SeasonalInteractionEvent | null;
+  /** True when a composer mascot pet is currently mounted and able to own speech bubbles. */
+  readonly hasActivePet: boolean;
 }
 
 export interface SeasonalScenePluginApi {
@@ -84,6 +85,7 @@ let contextBuildup: SeasonalContextBuildupState = {
 };
 let registeredProp: SeasonalPropRegistration | null = null;
 let lastInteraction: SeasonalInteractionEvent | null = null;
+const activeMascotKeys = new Set<string>();
 let interactionSeq = 0;
 let userMessageCursor = 0;
 let petMessageCursor = 0;
@@ -100,6 +102,7 @@ function buildState(): ActiveSeasonalBridgeState {
     contextBuildup,
     registeredProp,
     lastInteraction,
+    hasActivePet: activeMascotKeys.size > 0,
   };
   return currentStateCache;
 }
@@ -252,12 +255,31 @@ export function registerSeasonalRoofProp(prop: SeasonalPropRegistration | null):
   if (
     registeredProp?.propId === prop?.propId &&
     registeredProp?.propKind === prop?.propKind &&
-    registeredProp?.anchorXRatio === prop?.anchorXRatio
+    registeredProp?.anchorXRatio === prop?.anchorXRatio &&
+    registeredProp?.propWidthPx === prop?.propWidthPx &&
+    registeredProp?.stageWidthPx === prop?.stageWidthPx
   ) {
     return;
   }
   registeredProp = prop;
   emit();
+}
+
+/**
+ * Registers or unregisters an active composer mascot instance so `ComposerSeasonalPropStage`
+ * transfers speech bubble ownership to the pet when mounted.
+ */
+export function registerActiveComposerMascot(active: boolean, instanceKey = "default"): void {
+  const prevHasActive = activeMascotKeys.size > 0;
+  if (active) {
+    activeMascotKeys.add(instanceKey);
+  } else {
+    activeMascotKeys.delete(instanceKey);
+  }
+  const nextHasActive = activeMascotKeys.size > 0;
+  if (prevHasActive !== nextHasActive) {
+    emit();
+  }
 }
 
 export function triggerSeasonalPropInteraction(input: {

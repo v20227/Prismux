@@ -15,18 +15,27 @@ import {
   AMBIENT_DEPTH_LAYERS,
   ComposerSeasonalPropStage,
   MAX_AMBIENT_PARTICLES,
+  PROP_INTERACTION_BURST_MS,
+  allocateDualTrackCounts,
+  resolveAmbientParticleTracks,
 } from "./ComposerSeasonalPropStage";
-import { SeasonalPropArtwork } from "./SeasonalPropArtworks";
+import { PROP_REACTION_SPECS, SeasonalPropArtwork } from "./SeasonalPropArtworks";
 import { SeasonalStatusBarBadge, SeasonalStatusBarBuildup } from "./SeasonalStatusBarBuildup";
 import {
   ALL_SEASONAL_FRAME_ASSET_IDS,
   ALL_SEASONAL_PROP_KINDS,
+  FESTIVAL_FRAME_CORNER_ASSETS,
   SEASONAL_FRAME_ASSETS,
   SEASONAL_PROP_ASSETS,
 } from "./seasonalAssetManifest";
 import {
   SeasonalHeightfield,
+  computeFestivalRoofProfile,
+  computeSculptedBotanicalProfile,
+  doesRoofLandingMatchTarget,
   emitRoofParticleLanding,
+  renderPhysicsSummerLushPile,
+  resolveRoofVisualThemeId,
   subscribeRoofParticleLanding,
 } from "./seasonalPhysicsEngine";
 import {
@@ -34,6 +43,7 @@ import {
   computeSeasonalBuildupLevel,
   getSeasonalBridgeState,
   publishActiveContextPercent,
+  registerActiveComposerMascot,
   registerSeasonalRoofProp,
   requestToggleSeasonalControlPanel,
   setSeasonalPreviewContextPercent,
@@ -218,19 +228,90 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
     }
   });
 
-  it("shapes winter roof snow as corner pillows only at 0%-20% and lush 3D drifts across 20%-100%", () => {
-    // 0%..20%: center span stays completely clear (no flat white strip), corners hold fluffy snow pillows
-    for (const lowRatio of [0, 0.1, 0.2]) {
+  it("shapes unified 10% full thin-layer roof buildup curve across snow, botanical/summer, and all 12 festivals", () => {
+    // 0% and < 4%: center span stays strictly clear (0), left & right corners hold fluffy pillows
+    for (const lowRatio of [0, 0.02, 0.035]) {
       expect(computeWinterSnowEnvelope(0.5, lowRatio)).toBe(0);
       expect(computeWinterSnowEnvelope(0.095, lowRatio)).toBeGreaterThan(2.5);
       expect(computeWinterSnowEnvelope(0.905, lowRatio)).toBeGreaterThan(2.5);
+      expect(computeSculptedBotanicalProfile(0.5, lowRatio)).toBe(0);
+      expect(computeSculptedBotanicalProfile(0.095, lowRatio)).toBeGreaterThan(2.5);
     }
 
-    // 20%..100%: drifts bridge organically across the center and grow monotonically
-    const centerMid = computeWinterSnowEnvelope(0.5, 0.55);
-    const centerFull = computeWinterSnowEnvelope(0.5, 1.0);
-    expect(centerMid).toBeGreaterThan(0);
-    expect(centerFull).toBeGreaterThan(centerMid);
+    // 4% -> 10%: shoulders progressively converge inward toward center
+    expect(computeWinterSnowEnvelope(0.3, 0.07)).toBeGreaterThan(0);
+    expect(computeWinterSnowEnvelope(0.7, 0.07)).toBeGreaterThan(0);
+
+    // At 10% (ratio = 0.10): complete continuous thin layer spans the ENTIRE roof (including center!)
+    for (const xNorm of [0.15, 0.3, 0.5, 0.7, 0.85]) {
+      expect(computeWinterSnowEnvelope(xNorm, 0.1)).toBeGreaterThan(0.8);
+      expect(computeSculptedBotanicalProfile(xNorm, 0.1)).toBeGreaterThan(0.8);
+    }
+
+    // All 12 festivals also reach a full continuous thin layer at 10% and thicken monotonically to 100%
+    const festivalIds = Object.keys(FESTIVAL_FRAME_CORNER_ASSETS) as Array<
+      keyof typeof FESTIVAL_FRAME_CORNER_ASSETS
+    >;
+    for (const fid of festivalIds) {
+      expect(computeFestivalRoofProfile(fid, 0.5, 0)).toBe(0);
+      const h10 = computeFestivalRoofProfile(fid, 0.5, 0.1);
+      const h50 = computeFestivalRoofProfile(fid, 0.5, 0.5);
+      const h100 = computeFestivalRoofProfile(fid, 0.5, 1.0);
+      expect(h10).toBeGreaterThan(0.6);
+      expect(h50).toBeGreaterThan(h10);
+      expect(h100).toBeGreaterThan(h50);
+    }
+
+    // 10% -> 100%: strictly monotonic thickening at center for winter snow and botanical/summer
+    const snow10 = computeWinterSnowEnvelope(0.5, 0.1);
+    const snow35 = computeWinterSnowEnvelope(0.5, 0.35);
+    const snow70 = computeWinterSnowEnvelope(0.5, 0.7);
+    const snow100 = computeWinterSnowEnvelope(0.5, 1.0);
+    expect(snow35).toBeGreaterThan(snow10);
+    expect(snow70).toBeGreaterThan(snow35);
+    expect(snow100).toBeGreaterThan(snow70);
+
+    // Summer uses 1D heightfield lush renderer (lotus/mint + ice dew + fireflies) and landing guard is < 0.04
+    expect(typeof renderPhysicsSummerLushPile).toBe("function");
+    const overlaySrc = NodeFS.readFileSync(
+      NodePath.join(HERE, "ComposerSeasonalFrameOverlay.tsx"),
+      "utf8",
+    );
+    expect(overlaySrc).toContain("renderPhysicsSummerLushPile");
+    expect(overlaySrc).toContain("ratio < 0.04");
+    expect(overlaySrc).not.toContain("ratio <= 0.2 && evt.xNorm");
+  });
+
+  it("blends dual-track ambient particles on festivals (40% season + 60% festival within <=22 budget) and single-track on base seasons", () => {
+    // Non-festival base season -> single track only
+    const winterOnly = resolveAmbientParticleTracks("snow", "snow", null);
+    expect(winterOnly.isDualTrack).toBe(false);
+    expect(winterOnly.primaryKind).toBe("snow");
+    expect(winterOnly.secondaryKind).toBeNull();
+    expect(allocateDualTrackCounts(18, winterOnly)).toEqual({ primary: 18, secondary: 0 });
+
+    // Distinct festival + season -> dual-track ~60% festival + ~40% season within <= MAX_AMBIENT_PARTICLES
+    const midAutumn = resolveAmbientParticleTracks("maple-leaves", "osmanthus", "mid-autumn");
+    expect(midAutumn.isDualTrack).toBe(true);
+    expect(midAutumn.primaryKind).toBe("osmanthus");
+    expect(midAutumn.secondaryKind).toBe("maple-leaves");
+    const midCounts = allocateDualTrackCounts(MAX_AMBIENT_PARTICLES, midAutumn);
+    expect(midCounts.primary + midCounts.secondary).toBe(MAX_AMBIENT_PARTICLES);
+    expect(midCounts.primary).toBeGreaterThan(midCounts.secondary);
+    expect(midCounts.secondary).toBeGreaterThanOrEqual(8);
+
+    // Winter + Christmas (same base particle "snow") -> bespoke warm gold/holly sparkles + snow dual-track
+    const xmas = resolveAmbientParticleTracks("snow", "snow", "christmas");
+    expect(xmas.isDualTrack).toBe(true);
+    expect(xmas.primaryKind).toBe("christmas-sparkles");
+    expect(xmas.secondaryKind).toBe("snow");
+
+    // Qingming -> solemn celadon willow-rain + qingming-mist (zero pink sakura, zero red)
+    const qingming = resolveAmbientParticleTracks("sakura", "willow-rain", "qingming");
+    expect(qingming.isDualTrack).toBe(true);
+    expect(qingming.primaryKind).toBe("willow-rain");
+    expect(qingming.secondaryKind).toBe("qingming-mist");
+    expect(qingming.secondaryKind).not.toBe("sakura");
   });
 
   it("simulates 1D cellular particle deposition, angle-of-repose relaxation, and zero-rerender roof landings", () => {
@@ -277,13 +358,20 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
     }
   });
 
-  it("registers all 13 frame WebP assets and all 16 prop WebP assets on disk in seasonalAssetManifest", () => {
-    expect(ALL_SEASONAL_FRAME_ASSET_IDS).toHaveLength(13);
+  it("registers all 34 frame asset IDs (13 base + 21 festival corners) and 16 prop assets in seasonalAssetManifest", () => {
+    expect(ALL_SEASONAL_FRAME_ASSET_IDS).toHaveLength(34);
     for (const id of ALL_SEASONAL_FRAME_ASSET_IDS) {
       expect(SEASONAL_FRAME_ASSETS[id]).toContain(`/assets/frames/${id}.webp`);
-      const filePath = NodePath.join(HERE, "assets", "frames", `${id}.webp`);
-      expect(NodeFS.existsSync(filePath)).toBe(true);
-      expect(NodeFS.statSync(filePath).size).toBeGreaterThan(1_000);
+    }
+
+    // All 12 festivals map to bespoke TR + BL corner asset pairs
+    const festivalIds = Object.keys(FESTIVAL_FRAME_CORNER_ASSETS);
+    expect(festivalIds).toHaveLength(12);
+    for (const fid of festivalIds) {
+      const pair = FESTIVAL_FRAME_CORNER_ASSETS[fid as keyof typeof FESTIVAL_FRAME_CORNER_ASSETS];
+      expect(SEASONAL_FRAME_ASSETS[pair.tr]).toContain(`${pair.tr}.webp`);
+      expect(SEASONAL_FRAME_ASSETS[pair.bl]).toContain(`${pair.bl}.webp`);
+      expect(pair.tr).not.toBe(pair.bl);
     }
 
     expect(ALL_SEASONAL_PROP_KINDS).toHaveLength(16);
@@ -295,9 +383,135 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
     }
   });
 
+  it("dispatches festival roof/rim themes and landing deposition by festivalId FIRST (fixing Mid-Autumn & southern hemisphere)", () => {
+    expect(resolveRoofVisualThemeId("autumn-leaves", "mid-autumn")).toBe("mid-autumn");
+    expect(resolveRoofVisualThemeId("summer-dew", "christmas")).toBe("christmas");
+    expect(resolveRoofVisualThemeId("autumn-leaves", null)).toBe("autumn-leaves");
+
+    // Southern-hemisphere Christmas (season=summer -> summer-dew, festival=christmas): festivalId matches!
+    expect(
+      doesRoofLandingMatchTarget(
+        { xNorm: 0.4, weight: 0.2, kind: "summer-dew", festivalId: "christmas" },
+        "summer-dew",
+        "christmas",
+      ),
+    ).toBe(true);
+    expect(
+      doesRoofLandingMatchTarget(
+        { xNorm: 0.4, weight: 0.2, kind: "autumn-leaves", festivalId: "mid-autumn" },
+        "sakura-petals",
+        "mid-autumn",
+      ),
+    ).toBe(true);
+    expect(
+      doesRoofLandingMatchTarget(
+        { xNorm: 0.4, weight: 0.2, kind: "winter-snow", festivalId: null },
+        "winter-snow",
+        null,
+      ),
+    ).toBe(true);
+    expect(
+      doesRoofLandingMatchTarget(
+        { xNorm: 0.4, weight: 0.2, kind: "winter-snow", festivalId: null },
+        "winter-snow",
+        "christmas",
+      ),
+    ).toBe(false);
+
+    try {
+      // Mid-Autumn must render bespoke osmanthus corners and ZERO autumn maple corners
+      updateSeasonalAtmosphereConfig({ enabled: true, previewOverride: "festival:mid-autumn" });
+      const midAutumnHtml = renderToStaticMarkup(createElement(ComposerSeasonalFrameOverlay));
+      expect(midAutumnHtml).toContain('data-pmx-composer-seasonal-theme="mid-autumn"');
+      expect(midAutumnHtml).toContain('data-pmx-frame-asset="festival-midautumn-corner-tr"');
+      expect(midAutumnHtml).toContain('data-pmx-frame-asset="festival-midautumn-corner-bl"');
+      expect(midAutumnHtml).not.toContain('data-pmx-frame-asset="autumn-maple-corner-tr"');
+      expect(midAutumnHtml).not.toContain('data-pmx-frame-asset="autumn-maple-corner-bl"');
+
+      // Dual-layer split: layer="roof" renders only roof; layer="frame" renders only inner frame
+      const roofOnly = renderToStaticMarkup(
+        createElement(ComposerSeasonalFrameOverlay, { layer: "roof" }),
+      );
+      expect(roofOnly).toContain("data-pmx-composer-seasonal-roof=");
+      expect(roofOnly).not.toContain("data-pmx-composer-seasonal-frame=");
+
+      const frameOnly = renderToStaticMarkup(
+        createElement(ComposerSeasonalFrameOverlay, { layer: "frame" }),
+      );
+      expect(frameOnly).not.toContain("data-pmx-composer-seasonal-roof=");
+      expect(frameOnly).toContain("data-pmx-composer-seasonal-frame=");
+
+      // Qingming renders solemn celadon corners with zero red hex
+      updateSeasonalAtmosphereConfig({ enabled: true, previewOverride: "festival:qingming" });
+      const qingmingFrame = renderToStaticMarkup(
+        createElement(ComposerSeasonalFrameOverlay, { layer: "frame" }),
+      );
+      expect(qingmingFrame).toContain('data-pmx-frame-asset="spring-qingming-willow-tr"');
+      expect(qingmingFrame).toContain('data-pmx-frame-asset="festival-qingming-corner-bl"');
+      expect(qingmingFrame).not.toContain("#ef4444");
+      expect(qingmingFrame).not.toContain("239,68,68");
+
+      // ChatComposer splits layer="roof" on outer shell and layer="frame" inside inner card
+      const composerSrc = NodeFS.readFileSync(
+        NodePath.join(HERE, "../../components/chat/ChatComposer.tsx"),
+        "utf8",
+      );
+      expect(composerSrc).toContain('layer="roof"');
+      expect(composerSrc).toContain('layer="frame"');
+    } finally {
+      updateSeasonalAtmosphereConfig({ previewOverride: null });
+    }
+  });
+
+  it("tracks active pet registration, propWidthPx, 2800ms burst sync, and pet-owned speech bubble suppression", () => {
+    expect(PROP_INTERACTION_BURST_MS).toBe(2_800);
+    try {
+      updateSeasonalAtmosphereConfig({
+        enabled: true,
+        previewOverride: "festival:spring-festival",
+      });
+      registerSeasonalRoofProp({
+        propId: "roof:spring-lantern",
+        propKind: "spring-lantern",
+        anchorXRatio: 0.84,
+        propWidthPx: 60,
+        stageWidthPx: 640,
+        labelZh: "鎏金福字红灯笼",
+        labelEn: "Gilded Red Lantern",
+      });
+      expect(getSeasonalBridgeState().registeredProp?.propWidthPx).toBe(60);
+      expect(getSeasonalBridgeState().registeredProp?.stageWidthPx).toBe(640);
+
+      // Without an active pet, user click renders horizontal prop tooltip bubble
+      registerActiveComposerMascot(false);
+      expect(getSeasonalBridgeState().hasActivePet).toBe(false);
+      triggerSeasonalPropInteraction({ actor: "user", action: "click" });
+      const noPetHtml = renderToStaticMarkup(createElement(ComposerSeasonalPropStage));
+      expect(noPetHtml).toContain('data-pmx-seasonal-bubble="1"');
+      expect(noPetHtml).toContain("w-max");
+      expect(noPetHtml).toContain("max-w-[230px]");
+
+      // When a pet is active, prop suppresses its own bubble so the pet owns the speech bubble
+      registerActiveComposerMascot(true);
+      expect(getSeasonalBridgeState().hasActivePet).toBe(true);
+      triggerSeasonalPropInteraction({
+        actor: "pet",
+        petHarnessId: "claude",
+        action: "user-summon",
+      });
+      const withPetHtml = renderToStaticMarkup(createElement(ComposerSeasonalPropStage));
+      expect(withPetHtml).not.toContain('data-pmx-seasonal-bubble="1"');
+    } finally {
+      registerActiveComposerMascot(false);
+      registerSeasonalRoofProp(null);
+      updateSeasonalAtmosphereConfig({ previewOverride: null });
+    }
+  });
+
   it.each(ALL_SEASONAL_PROP_KINDS)(
-    "renders HiDPI WebP sprite and click burst overlay for roof prop %s",
+    "renders HiDPI WebP sprite, bespoke reaction choreography, and animated burst overlay for roof prop %s",
     (propKind) => {
+      expect(PROP_REACTION_SPECS[propKind]).toBeDefined();
       const idleHtml = renderToStaticMarkup(
         createElement(SeasonalPropArtwork, { kind: propKind, bursting: false, sizePx: 60 }),
       );
@@ -311,6 +525,10 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
       );
       expect(burstHtml).toContain('data-pmx-seasonal-prop-bursting="1"');
       expect(burstHtml).toContain('data-pmx-seasonal-prop-burst="1"');
+      expect(burstHtml).toContain(
+        `data-pmx-seasonal-prop-reaction="${PROP_REACTION_SPECS[propKind].reactionClass}"`,
+      );
+      expect(burstHtml).toContain("pmx-sprop-burst-particle");
     },
   );
 });

@@ -147,6 +147,7 @@ import {
   type ShellCutoutDocumentLike,
   type ShellCutoutElementLike,
 } from "../shellCutout.js";
+import { createReasoningSliderController } from "../reasoningEffort/sliderController.js";
 import { ReasoningSliderCard } from "../ReasoningSliderCard.js";
 import {
   CANONICAL_EFFORT_LABELS,
@@ -161,6 +162,7 @@ import {
   REASONING_RUNNER_FRAME_COUNT,
   REASONING_RUNNER_IDS,
   REASONING_RUNNER_SPRITES,
+  computeReasoningEffortFillScale,
   computeReasoningEffortFillWidth,
   computeReasoningEffortStopPercent,
   computeReasoningEffortStopProgress,
@@ -173,6 +175,7 @@ import {
   drawReasoningRadiation,
   drawRunningSpeedLinesOverlay,
   drawWinterSnowOverlay,
+  stepReasoningVisualProgress,
   drawWinterSnowflakeTrail,
   formatEffortLabel,
   formatReasoningEffortLabel,
@@ -1180,8 +1183,27 @@ describe("PrismuxReasoningEffortSlider (dsh-reasoning-effort v1.0.0 model-aware 
       false,
       "PrismuxReasoningEffortSlider must reuse ResizeObserver-cached dimensions instead of calling snowCanvas.getBoundingClientRect() per frame",
     );
+    assert.equal(
+      sliderBuilt.includes("canvas.getBoundingClientRect"),
+      false,
+      "PrismuxReasoningEffortSlider resize() must read contentRect / clientWidth instead of canvas.getBoundingClientRect() so scale(0.95) popover entrance never blurs the canvas",
+    );
+    assert.equal(
+      sliderBuilt.includes("onPointerMove:"),
+      false,
+      "PrismuxReasoningEffortSlider must not attach a duplicate onPointerMove handler on <input>",
+    );
+    const controllerBuiltPath = path.resolve(here, "../reasoningEffort/sliderController.js");
+    const controllerBuilt = fs.existsSync(controllerBuiltPath)
+      ? fs.readFileSync(controllerBuiltPath, "utf8")
+      : sliderBuilt;
+    assert.equal(
+      controllerBuilt.includes("canvas.getBoundingClientRect"),
+      false,
+      "sliderController resize() must never call canvas.getBoundingClientRect()",
+    );
     assert.match(
-      sliderBuilt,
+      `${sliderBuilt}\n${controllerBuilt}`,
       /IDLE_FRAME_INTERVAL_MS/,
       "PrismuxReasoningEffortSlider must pace idle canvas ticks to avoid 165Hz/240Hz main-thread churn",
     );
@@ -1373,15 +1395,27 @@ describe("PrismuxReasoningEffortSlider (dsh-reasoning-effort v1.0.0 model-aware 
       "built styles.css must NEVER contain prefers-color-scheme media queries",
     );
     assert.match(css, /\.pmx-re-root/);
-    assert.match(css, /@keyframes pmx-re-runner-run/);
-    assert.match(css, /@keyframes pmx-re-dark-breathe/);
-    assert.match(css, /@keyframes pmx-re-light-breathe/);
-    assert.match(css, /steps\(var\(--pmx-re-runner-frames,\s*16\),\s*jump-none\)/);
+    assert.match(css, /@keyframes pmx-re-runner-run[\s\S]*?translate3d\(-100%,\s*0,\s*0\)/);
+    assert.match(css, /@keyframes pmx-re-breathe-opacity[\s\S]*?opacity:/);
+    assert.equal(
+      css.includes("@keyframes pmx-re-dark-breathe"),
+      false,
+      "Max-level breathing must use compositor opacity instead of main-thread box-shadow keyframes",
+    );
+    assert.equal(
+      css.includes("@keyframes pmx-re-light-breathe"),
+      false,
+      "Max-level breathing must use compositor opacity instead of main-thread box-shadow keyframes",
+    );
+    assert.match(css, /steps\(var\(--pmx-re-runner-frames,\s*16\),\s*end\)/);
     assert.match(
       css,
-      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.pmx-re-root\.is-runner \.pmx-re-knob/,
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.pmx-re-root\.is-runner \.pmx-re-runner-strip/,
     );
-    assert.match(css, /html\[data-pmx-gpu=['"]0['"]\] \.pmx-re-root\.is-runner \.pmx-re-knob/);
+    assert.match(
+      css,
+      /html\[data-pmx-gpu=['"]0['"]\] \.pmx-re-root\.is-runner \.pmx-re-runner-strip/,
+    );
     for (const family of [
       "deepseek",
       "openai",
@@ -1433,13 +1467,208 @@ describe("PrismuxReasoningEffortSlider (dsh-reasoning-effort v1.0.0 model-aware 
     );
     assert.match(
       css,
-      /\.pmx-re-root\.is-runner \.pmx-re-knob\s*\{[^}]*left:\s*calc\(var\(--pmx-thumb-inset\)\s*\+\s*\(100%\s*-\s*2\s*\*\s*var\(--pmx-thumb-inset\)\)\s*\*\s*var\(--pmx-progress\)\);/s,
+      /\.pmx-re-knob\s*\{[^}]*transform:\s*translate3d\(calc\(var\(--pmx-re-x\)\s*-\s*50%\),\s*-50%,\s*0\);/s,
     );
-    assert.match(css, /\.pmx-re-track::before\s*\{[^}]*width:\s*var\(--pmx-re-fill\);/s);
     assert.match(
       css,
-      /\.pmx-re-slider\[data-top\] \.pmx-re-track::before\s*\{[^}]*width:\s*100%;/s,
+      /\.pmx-re-flare\s*\{[^}]*transform:\s*translate3d\(calc\(var\(--pmx-re-x\)\s*-\s*100%\),\s*-50%,\s*0\);/s,
     );
+    assert.match(
+      css,
+      /\.pmx-re-track::before\s*\{[^}]*transform:\s*scaleX\(var\(--pmx-re-fill-scale/s,
+    );
+    assert.match(
+      css,
+      /\.pmx-re-slider\[data-top\] \.pmx-re-track::before\s*\{[^}]*transform:\s*scaleX\(1\);/s,
+    );
+    assert.match(
+      css,
+      /\.pmx-re-runner-strip\s*\{[^}]*animation:\s*pmx-re-runner-run 720ms steps\(var\(--pmx-re-runner-frames,\s*16\),\s*end\) infinite;/s,
+    );
+    const sliderOnlySection = css.slice(css.indexOf(".pmx-re-root"), css.indexOf(".pmx-rs-"));
+    assert.equal(
+      sliderOnlySection.includes("drop-shadow("),
+      false,
+      "Chibi runner knob must avoid main-thread dual Gaussian drop-shadow filters",
+    );
+
+    // Smooth visual progress interpolation & GPU scaleX fill helper contracts
+    assert.equal(computeReasoningEffortFillScale(1, 300, 18, true), 1);
+    assert.ok(
+      Math.abs(computeReasoningEffortFillScale(0.5, 300, 18, false) - 0.5) < 1e-6,
+      "midpoint fill scale aligns with center anchor",
+    );
+    assert.ok(
+      Math.abs(computeReasoningEffortFillScale(0, 300, 18, false) - 18 / 300) < 1e-6,
+      "minimum fill scale matches thumbInset / width",
+    );
+    assert.equal(stepReasoningVisualProgress(0.2, 0.8, 16, true), 0.8);
+    const midStep = stepReasoningVisualProgress(0.2, 0.8, 16, false);
+    assert.ok(midStep > 0.2 && midStep < 0.8, "click/release interpolates canvas trail smoothly");
+    let converged = 0;
+    for (let i = 0; i < 30; i += 1) {
+      converged = stepReasoningVisualProgress(converged, 1, 16, false);
+    }
+    assert.equal(converged, 1, "interpolated progress converges cleanly to target");
+
+    // Runtime behavioral verification of createReasoningSliderController:
+    // caches input rect on pointerdown, batches pointermove in rAF with zero extra layout reads,
+    // never calls canvas.getBoundingClientRect(), and snaps cleanly on pointerup.
+    const styleMap = new Map<string, string>();
+    const attrsMap = new Map<string, string>();
+    const fakeRoot = {
+      style: {
+        setProperty(name: string, val: string) {
+          styleMap.set(name, val);
+        },
+      },
+      setAttribute(name: string, val: string) {
+        attrsMap.set(name, val);
+      },
+      removeAttribute(name: string) {
+        attrsMap.delete(name);
+      },
+      querySelectorAll() {
+        return [];
+      },
+    } as unknown as HTMLDivElement;
+    const fakeSlider = {
+      setAttribute() {},
+      removeAttribute() {},
+    } as unknown as HTMLDivElement;
+    const fakeLabel = { textContent: "" } as unknown as HTMLSpanElement;
+    let inputRectReads = 0;
+    const fakeInput = {
+      value: "1",
+      getBoundingClientRect() {
+        inputRectReads += 1;
+        return { left: 100, width: 300 };
+      },
+      setAttribute() {},
+    } as unknown as HTMLInputElement;
+    let canvasRectReads = 0;
+    const fakeCanvas = {
+      clientWidth: 320,
+      clientHeight: 24,
+      width: 0,
+      height: 0,
+      getBoundingClientRect() {
+        canvasRectReads += 1;
+        return { width: 304, height: 22.8 };
+      },
+      getContext() {
+        return {
+          setTransform() {},
+          clearRect() {},
+          save() {},
+          restore() {},
+          beginPath() {},
+          rect() {},
+          clip() {},
+          fillRect() {},
+          createLinearGradient: () => ({ addColorStop() {} }),
+          createRadialGradient: () => ({ addColorStop() {} }),
+        };
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const winListeners = new Map<string, Set<(event: unknown) => void>>();
+    const rafQueue: Array<(now: number) => void> = [];
+    const origWindow = globalThis.window;
+    const origPerf = globalThis.performance;
+    try {
+      (globalThis as unknown as { window: unknown }).window = {
+        devicePixelRatio: 2,
+        addEventListener(type: string, fn: (event: unknown) => void) {
+          let set = winListeners.get(type);
+          if (!set) {
+            set = new Set();
+            winListeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(type: string, fn: (event: unknown) => void) {
+          winListeners.get(type)?.delete(fn);
+        },
+        requestAnimationFrame(cb: (now: number) => void) {
+          rafQueue.push(cb);
+          return rafQueue.length;
+        },
+        cancelAnimationFrame() {},
+      };
+      let draggingEvents = 0;
+      let committedValue = "";
+      const controller = createReasoningSliderController(
+        {
+          activeFamily: "openai",
+          activeRunnerId: "openai",
+          runnerVisualScale: 1.45,
+          effectiveShowRunner: true,
+          stops: [
+            { value: "low", label: "Low", shortLabel: "Low" },
+            { value: "medium", label: "Medium", shortLabel: "Medium" },
+            { value: "high", label: "High", shortLabel: "High" },
+          ],
+          committedIndex: 1,
+          thumbInsetPx: 20,
+          interactive: true,
+          onChange: (next) => {
+            committedValue = next;
+          },
+          onPreviewChange: undefined,
+          onDraggingChange: () => {
+            draggingEvents += 1;
+          },
+        },
+        {
+          getRoot: () => fakeRoot,
+          getSlider: () => fakeSlider,
+          getCurrentLabel: () => fakeLabel,
+          getCanvas: () => fakeCanvas,
+          getSpeedCanvas: () => null,
+          getSnowCanvas: () => null,
+          getInput: () => fakeInput,
+        },
+      );
+      const unmount = controller.mount();
+      assert.equal(
+        canvasRectReads,
+        0,
+        "mount resize() must never call canvas.getBoundingClientRect()",
+      );
+      assert.equal(fakeCanvas.width, 640, "backing width uses unscaled clientWidth * dpr");
+      assert.equal(styleMap.get("--pmx-re-track-w"), "320px");
+
+      controller.startDrag(fakeInput, 42, 250);
+      assert.equal(inputRectReads, 1, "pointerdown reads input rect once");
+      assert.equal(draggingEvents, 1, "pointerdown enters dragging state once");
+
+      // Fire 10 rapid pointermove events -> zero extra getBoundingClientRect calls & zero extra React state transitions
+      for (let i = 0; i < 10; i += 1) {
+        for (const fn of winListeners.get("pointermove") ?? []) {
+          fn({ pointerId: 42, clientX: 250 + i * 14 });
+        }
+      }
+      assert.equal(inputRectReads, 1, "pointermove must reuse cached rect without layout thrash");
+      assert.equal(draggingEvents, 1, "pointermove must not trigger React dragging rerenders");
+
+      // Flush drag rAF frame -> DOM CSS vars update smoothly to high side
+      const dragFrame = rafQueue.pop();
+      dragFrame?.(1016);
+      assert.equal(attrsMap.get("data-pmx-re-value"), "high");
+      assert.equal(fakeLabel.textContent, "High");
+
+      // Release commits exact target stop
+      for (const fn of winListeners.get("pointerup") ?? []) {
+        fn({ pointerId: 42, clientX: 390 });
+      }
+      assert.equal(committedValue, "high");
+      assert.equal(draggingEvents, 2, "pointerup exits dragging state cleanly");
+      unmount();
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = origWindow;
+      (globalThis as unknown as { performance: unknown }).performance = origPerf;
+    }
   });
 
   it("supports runner sizing (50%..125%), continuous pointer math, AppearanceConfig normalization, .wb-theme round-trip & ReasoningSliderCard SSR", () => {
@@ -4092,11 +4321,31 @@ describe("Single-layer viewport SVG <mask> shell cutout backdrop (#468)", () => 
         addedNodes: [streamingTokenNode],
         removedNodes: [],
       },
+      {
+        type: "childList",
+        target: makeStreamTarget("#pmx-boot-splash"),
+        addedNodes: [
+          {
+            nodeType: 1,
+            matches: () => {
+              throw new Error(
+                "#pmx-boot-splash mutation must fast-path skip before scanning nodes",
+              );
+            },
+            querySelector: () => {
+              throw new Error(
+                "#pmx-boot-splash mutation must fast-path skip before scanning nodes",
+              );
+            },
+          },
+        ],
+        removedNodes: [],
+      },
     ]);
     assert.equal(
       env.getPendingRafCount(),
       0,
-      "chat message streaming mutations inside inner stage must schedule 0 rAFs",
+      "chat message streaming and #pmx-boot-splash mutations must schedule 0 rAFs",
     );
     assert.equal(
       qsaCount,

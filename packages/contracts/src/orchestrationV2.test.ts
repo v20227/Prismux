@@ -12,9 +12,13 @@ import {
   TrimmedNonEmptyString,
 } from "./index.ts";
 import {
+  countThreadsByArchiveCategory,
+  deriveThreadArchiveCategory,
   latestProviderTurnForAttempt,
+  OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2CheckpointFileSummary,
   repositoryRewindCheckpoint,
+  resolveThreadArchiveCategory,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
@@ -821,5 +825,117 @@ describe("context_injection turn item contract", () => {
     if (minimal.type !== "context_injection") throw new Error("expected context_injection");
     expect(minimal.sourceKind).toBe("runtime-context");
     expect(minimal.content).toBeUndefined();
+  });
+
+  it("derives canonical archive categories and keeps getArchivedShellSnapshot input/output backward compatible", () => {
+    const rootId = ThreadId.make("thread-root");
+    expect(
+      deriveThreadArchiveCategory({
+        lineage: { parentThreadId: rootId, relationshipToParent: "subagent", rootThreadId: rootId },
+        creationSource: "mcp",
+      }),
+    ).toBe("swarm_subagent");
+    expect(
+      deriveThreadArchiveCategory({
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        delegatedFrom: { environmentId: EnvironmentId.make("env-1"), threadId: rootId, title: "p" },
+      }),
+    ).toBe("swarm_subagent");
+    expect(
+      deriveThreadArchiveCategory({
+        lineage: {
+          parentThreadId: rootId,
+          relationshipToParent: "fork",
+          rootThreadId: rootId,
+          sideChat: true,
+        },
+        creationSource: "web",
+      }),
+    ).toBe("side_chat");
+    expect(
+      deriveThreadArchiveCategory({
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        creationSource: "server",
+      }),
+    ).toBe("scheduled");
+    expect(
+      deriveThreadArchiveCategory({
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        creationSource: "web",
+        scheduledTaskId: ScheduledTaskId.make("sched-1"),
+      }),
+    ).toBe("scheduled");
+    expect(
+      deriveThreadArchiveCategory({
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        creationSource: "web",
+      }),
+    ).toBe("conversation");
+    expect(
+      resolveThreadArchiveCategory({
+        archiveCategory: "scheduled",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        creationSource: "web",
+      }),
+    ).toBe("scheduled");
+
+    const counts = countThreadsByArchiveCategory([
+      {
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        creationSource: "web",
+      },
+      {
+        lineage: { parentThreadId: rootId, relationshipToParent: "subagent", rootThreadId: rootId },
+      },
+      {
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+        creationSource: "server",
+      },
+      {
+        lineage: {
+          parentThreadId: rootId,
+          relationshipToParent: "fork",
+          rootThreadId: rootId,
+          sideChat: true,
+        },
+      },
+    ]);
+    expect(counts).toEqual({
+      all: 4,
+      conversation: 1,
+      swarm_subagent: 1,
+      scheduled: 1,
+      side_chat: 1,
+    });
+
+    const decodeInput = Schema.decodeUnknownSync(
+      OrchestrationV2RpcSchemas.getArchivedShellSnapshot.input,
+    );
+    expect(decodeInput({})).toEqual({});
+    expect(decodeInput({ category: "swarm_subagent" })).toEqual({ category: "swarm_subagent" });
+
+    const decodeOutput = Schema.decodeUnknownSync(OrchestrationV2ArchivedShellSnapshot);
+    expect(
+      decodeOutput({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [],
+        threads: [],
+      }),
+    ).toEqual({
+      schemaVersion: 1,
+      snapshotSequence: 1,
+      projects: [],
+      threads: [],
+    });
+    expect(
+      decodeOutput({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [],
+        threads: [],
+        countsByCategory: counts,
+      }).countsByCategory,
+    ).toEqual(counts);
   });
 });

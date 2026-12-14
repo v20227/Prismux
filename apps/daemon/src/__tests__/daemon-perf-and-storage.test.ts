@@ -446,6 +446,42 @@ describe("Daemon performance, caching, guardrails & WizTree StorageQuotaService"
     assert.ok(swept.freedBytes >= "crashed-output".length);
   });
 
+  test("OvernightFactory.sweepStaleWorktrees also sweeps resolveFactoryWorktreeRootForRepo factory-jobs dirs and supports periodic sweep start/stop", async () => {
+    const sandbox = makeTempDir("pmx-factory-repo-");
+    const repoPath = join(sandbox, "demo-repo");
+    mkdirSync(repoPath, { recursive: true });
+    const factoryJobsRoot = join(sandbox, ".prismux-worktrees", "demo-repo", "factory-jobs");
+    const staleRepoJob = join(factoryJobsRoot, "fac-crashed-old");
+    const freshRepoJob = join(factoryJobsRoot, "fac-active-fresh");
+    mkdirSync(staleRepoJob, { recursive: true });
+    mkdirSync(freshRepoJob, { recursive: true });
+    writeFileSync(join(staleRepoJob, "artifact.log"), "stale-job");
+    writeFileSync(join(freshRepoJob, "artifact.log"), "fresh-job");
+
+    const nowMs = Date.now();
+    const oldTime = new Date(nowMs - 30 * 60 * 60 * 1000);
+    utimesSync(staleRepoJob, oldTime, oldTime);
+
+    const worktreeBase = makeTempDir("pmx-factory-base-");
+    const factory = new OvernightFactory({
+      worktreeBaseDir: worktreeBase,
+      repos: {
+        demo: {
+          repoPath,
+          baseBranch: "main",
+          testCommand: "pnpm test",
+        },
+      },
+    });
+    const swept = await factory.sweepStaleWorktrees({ nowMs, extraDirs: [factoryJobsRoot] });
+    assert.ok(swept.removedPaths.includes(staleRepoJob));
+    assert.equal(existsSync(staleRepoJob), false);
+    assert.equal(existsSync(freshRepoJob), true);
+
+    factory.startPeriodicWorktreeSweep(60_000);
+    factory.stopPeriodicWorktreeSweep();
+  });
+
   test("StorageQuotaService scans 5 roots safely (with symlink loop guard), caches 60s, and strictly enforces safety tiers on clean()", async () => {
     const sandbox = makeTempDir("pmx-storage-quota-");
     const baseDir = join(sandbox, "prismux-base");

@@ -115,12 +115,46 @@ describe("PrismuxReasoningEffortSlider & ReasoningSliderCard (upstream v1.0.0 br
     // GPU=0 fallback freezes CSS runner animation and has zero backdrop-filter inside .pmx-re-*
     root.setAttribute("data-pmx-gpu", "0");
     const knob = document.querySelector<HTMLElement>(".pmx-re-knob");
+    const runnerStrip = document.querySelector<HTMLElement>(".pmx-re-runner-strip");
     const track = document.querySelector<HTMLElement>(".pmx-re-track");
     expect(knob).not.toBeNull();
+    expect(runnerStrip).not.toBeNull();
     expect(track).not.toBeNull();
     expect(getComputedStyle(knob!).animationName).toBe("none");
+    expect(getComputedStyle(runnerStrip!).animationName).toBe("none");
     expect(getComputedStyle(track!).backdropFilter).toBe("none");
     await expect.element(screen.getByTestId("pmx-re-current-label")).toHaveTextContent("Low");
+  });
+
+  it("sizes canvas from unscaled layout dimensions even when mounted inside a scale(0.95) popover entrance", async () => {
+    using _scope = createReasoningSliderTestScope();
+    const root = document.documentElement;
+    root.classList.add("dark");
+    root.setAttribute("data-pmx-theme", "dark");
+
+    await render(
+      <div style={{ width: 360, transform: "scale(0.95)", transformOrigin: "top left" }}>
+        <PrismuxReasoningEffortSlider
+          modelId="gpt-5.4"
+          provider="codex"
+          options={["low", "medium", "high"]}
+          value="medium"
+          showStops={false}
+          compact
+        />
+      </div>,
+    );
+
+    const slider = document.querySelector<HTMLElement>('[data-pmx-reasoning-slider="1"]');
+    const canvas = document.querySelector<HTMLCanvasElement>(".pmx-re-canvas");
+    expect(slider).not.toBeNull();
+    expect(canvas).not.toBeNull();
+    expect(slider?.querySelector(".pmx-re-stops")).toBeNull();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    await vi.waitFor(() => {
+      expect(canvas!.clientWidth).toBeGreaterThan(300);
+      expect(canvas!.width).toBe(Math.round(canvas!.clientWidth * dpr));
+    });
   });
 
   it("renders interactive ReasoningSliderCard with all 12 choices, live preview & plain-orb size guard", async () => {

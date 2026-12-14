@@ -72,6 +72,7 @@ import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+import * as WorktreePoolService from "./workspace/WorktreePoolService.ts";
 import * as HostProcess from "@prismux/core-shared/HostProcess";
 import * as NodeSqliteClient from "@prismux/core-shared/nodeSqliteClient";
 import { isNetworkPath } from "@prismux/core-shared/path";
@@ -591,13 +592,31 @@ const make = Effect.gen(function* () {
       WHERE deleted_at IS NULL
         AND json_extract(payload_json, '$.worktreePath') IS NOT NULL
       UNION
-      SELECT DISTINCT worktree_path AS "worktreePath"
-      FROM projection_workspaces
-      WHERE deleted_at IS NULL
-        AND worktree_path IS NOT NULL
-        AND trim(worktree_path) != ''
+      SELECT DISTINCT w.worktree_path AS "worktreePath"
+      FROM projection_workspaces w
+      WHERE w.deleted_at IS NULL
+        AND w.worktree_path IS NOT NULL
+        AND trim(w.worktree_path) != ''
+        AND NOT (
+          w.kind != 'primary'
+          AND w.has_custom_title = 0
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads wt
+            WHERE lower(rtrim(replace(trim(json_extract(wt.payload_json, '$.worktreePath')), '\\', '/'), '/')) =
+              lower(rtrim(replace(trim(w.worktree_path), '\\', '/'), '/'))
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads wt
+            WHERE lower(rtrim(replace(trim(json_extract(wt.payload_json, '$.worktreePath')), '\\', '/'), '/')) =
+              lower(rtrim(replace(trim(w.worktree_path), '\\', '/'), '/'))
+              AND COALESCE(json_extract(wt.payload_json, '$.lineage.relationshipToParent'), '') != 'subagent'
+              AND json_extract(wt.payload_json, '$.delegatedFrom') IS NULL
+          )
+        )
     `.pipe(NodeSqliteClient.readOnly);
-    const referenced = new Set<string>();
+    const worktreePool = yield* WorktreePoolService.getOrDefault;
+    const warmPoolPaths = yield* worktreePool.getWarmPaths;
+    const referenced = new Set<string>(warmPoolPaths);
     for (const row of rows) {
       const resolved = path.resolve(row.worktreePath);
       referenced.add(pathKey(resolved));
@@ -1415,13 +1434,26 @@ const make = Effect.gen(function* () {
             .replace(/\/+$/, "")
             .toLowerCase();
           const activeWorkspaceRows = yield* sql<{ readonly workspace_id: string }>`
-            SELECT workspace_id
-            FROM projection_workspaces
-            WHERE deleted_at IS NULL
-              AND archived_at IS NULL
-              AND kind != 'primary'
-              AND worktree_path IS NOT NULL
-              AND lower(rtrim(replace(trim(worktree_path), '\\', '/'), '/')) = ${normalizedKey}
+            SELECT w.workspace_id
+            FROM projection_workspaces w
+            WHERE w.deleted_at IS NULL
+              AND w.archived_at IS NULL
+              AND w.kind != 'primary'
+              AND w.worktree_path IS NOT NULL
+              AND lower(rtrim(replace(trim(w.worktree_path), '\\', '/'), '/')) = ${normalizedKey}
+              AND NOT (
+                w.has_custom_title = 0
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads wt
+                  WHERE lower(rtrim(replace(trim(json_extract(wt.payload_json, '$.worktreePath')), '\\', '/'), '/')) = ${normalizedKey}
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads wt
+                  WHERE lower(rtrim(replace(trim(json_extract(wt.payload_json, '$.worktreePath')), '\\', '/'), '/')) = ${normalizedKey}
+                    AND COALESCE(json_extract(wt.payload_json, '$.lineage.relationshipToParent'), '') != 'subagent'
+                    AND json_extract(wt.payload_json, '$.delegatedFrom') IS NULL
+                )
+              )
             LIMIT 1
           `.pipe(
             NodeSqliteClient.readOnly,

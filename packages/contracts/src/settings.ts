@@ -93,6 +93,34 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
     maximum: MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   }),
 );
+export const MIN_AUTO_ARCHIVE_DELEGATED_SUBAGENTS_AFTER_HOURS = 0;
+export const MAX_AUTO_ARCHIVE_DELEGATED_SUBAGENTS_AFTER_HOURS = 720;
+export const AutoArchiveDelegatedSubagentsAfterHours = Schema.Number.check(
+  Schema.isBetween({
+    minimum: MIN_AUTO_ARCHIVE_DELEGATED_SUBAGENTS_AFTER_HOURS,
+    maximum: MAX_AUTO_ARCHIVE_DELEGATED_SUBAGENTS_AFTER_HOURS,
+  }),
+);
+export type AutoArchiveDelegatedSubagentsAfterHours =
+  typeof AutoArchiveDelegatedSubagentsAfterHours.Type;
+export const DEFAULT_DELEGATE_SESSION_WARM_TTL_MS = 3 * 60 * 1_000;
+export const MAX_DELEGATE_SESSION_WARM_TTL_MS = 30 * 60 * 1_000;
+export const DelegateSessionWarmTtlMs = Schema.Int.check(
+  Schema.isBetween({
+    minimum: 0,
+    maximum: MAX_DELEGATE_SESSION_WARM_TTL_MS,
+  }),
+);
+export type DelegateSessionWarmTtlMs = typeof DelegateSessionWarmTtlMs.Type;
+export const DEFAULT_WORKTREE_POOL_MAX_PER_REPO = 2;
+export const MAX_WORKTREE_POOL_MAX_PER_REPO = 8;
+export const WorktreePoolMaxPerRepo = Schema.Int.check(
+  Schema.isBetween({
+    minimum: 0,
+    maximum: MAX_WORKTREE_POOL_MAX_PER_REPO,
+  }),
+);
+export type WorktreePoolMaxPerRepo = typeof WorktreePoolMaxPerRepo.Type;
 export const MIN_THREAD_TITLE_AUTO_REFRESH_INTERVAL_TURNS = 1;
 export const MAX_THREAD_TITLE_AUTO_REFRESH_INTERVAL_TURNS = 20;
 export const DEFAULT_THREAD_TITLE_AUTO_REFRESH_ENABLED = true;
@@ -1309,6 +1337,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "sidebarAutoSettleOnMerge",
   "sidebarAutoSettleAfterDays",
   "sidebarAutoSettleKeepPullRequests",
+  "autoArchiveDelegatedSubagentsAfterHours",
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
   "speechProjectCustomWords",
@@ -1350,6 +1379,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
+  autoArchiveDelegatedSubagentsAfterHours: Schema.optionalKey(
+    Schema.NullOr(AutoArchiveDelegatedSubagentsAfterHours),
+  ),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
@@ -1384,6 +1416,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
   "sidebarAutoSettleAfterDays",
+  "autoArchiveDelegatedSubagentsAfterHours",
 ]);
 
 /** Reclaimable bytes from which the offline `t3 doctor` repair is worth suggesting. */
@@ -1793,6 +1826,18 @@ export const ServerSettings = Schema.Struct({
   userInputWaitTimeoutSeconds: Schema.Int.check(
     Schema.isBetween({ minimum: 60, maximum: 7200 }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(1800))),
+  /** Auto-archive completed/settled delegated subagent threads after N hours (0 = immediate, null = off). */
+  autoArchiveDelegatedSubagentsAfterHours: Schema.NullOr(
+    AutoArchiveDelegatedSubagentsAfterHours,
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Warm keep-alive TTL (ms) for idle finished delegate sessions before detach (default 3 min). */
+  delegateSessionWarmTtlMs: DelegateSessionWarmTtlMs.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DELEGATE_SESSION_WARM_TTL_MS)),
+  ),
+  /** Bounded warm worktree pool capacity per (projectId, baseRepoRoot). */
+  worktreePoolMaxPerRepo: WorktreePoolMaxPerRepo.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKTREE_POOL_MAX_PER_REPO)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2216,6 +2261,11 @@ export const ServerSettingsPatch = Schema.Struct({
   userInputWaitTimeoutSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 60, maximum: 7200 })),
   ),
+  autoArchiveDelegatedSubagentsAfterHours: Schema.optionalKey(
+    Schema.NullOr(AutoArchiveDelegatedSubagentsAfterHours),
+  ),
+  delegateSessionWarmTtlMs: Schema.optionalKey(DelegateSessionWarmTtlMs),
+  worktreePoolMaxPerRepo: Schema.optionalKey(WorktreePoolMaxPerRepo),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

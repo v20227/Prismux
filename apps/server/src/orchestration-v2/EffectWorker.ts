@@ -31,7 +31,9 @@ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorktreePoolService from "../workspace/WorktreePoolService.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
@@ -119,6 +121,8 @@ export const layerExecutor: Layer.Layer<
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+    const worktreePool = yield* WorktreePoolService.getOrDefault;
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -722,6 +726,58 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "worktree.reclaim": {
+            const request = effect.request;
+            return Effect.gen(function* () {
+              const baseRepoRoot =
+                request.baseRepoRoot ??
+                (Option.isSome(projectStoreOpt)
+                  ? Option.getOrUndefined(
+                      yield* projectStoreOpt.value
+                        .getShell(request.projectId)
+                        .pipe(Effect.orElseSucceed(() => Option.none())),
+                    )?.workspaceRoot
+                  : undefined);
+              if (baseRepoRoot === undefined) return;
+              // Skip if any other active thread still shares this worktree path.
+              const occupants = yield* projectionStore
+                .getShellSnapshot({ location: "active", worktreePath: request.worktreePath })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (occupants === null) return;
+              const blockedByOtherActive = occupants.threads.some(
+                (thread) =>
+                  thread.id !== effect.threadId &&
+                  thread.deletedAt === null &&
+                  thread.archivedAt === null,
+              );
+              if (blockedByOtherActive) return;
+              if (request.reason === "task_finalized" || request.reason === "task_cancelled") {
+                const selfActive = occupants.threads.find(
+                  (thread) => thread.id === effect.threadId,
+                );
+                if (selfActive !== undefined && selfActive.activeRunId !== null) return;
+              }
+              const maxPoolSize = (yield* settings.getSettings.pipe(
+                Effect.orElseSucceed(() => null),
+              ))?.worktreePoolMaxPerRepo;
+              yield* worktreePool.reclaim({
+                projectId: request.projectId,
+                baseRepoRoot,
+                worktreePath: request.worktreePath,
+                branch: request.branch ?? null,
+                ...(maxPoolSize === undefined ? {} : { maxPoolSize }),
+              });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
         }
       }),
     });

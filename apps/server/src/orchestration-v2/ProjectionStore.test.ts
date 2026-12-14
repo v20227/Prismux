@@ -12,6 +12,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
@@ -12376,6 +12377,198 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepEqual(
           afterNewRunWindow.plans.map((plan) => plan.id),
           [],
+        );
+      }),
+  );
+
+  it.effect(
+    "suppresses stale idle event-stream errors on shell snapshots for completed threads",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:stale-stream-shell");
+        const projectId = ProjectId.make("project:stale-stream-shell");
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const providerSessionId = ProviderSessionId.make("session:stale-stream-shell");
+        const staleMessage =
+          "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.";
+        yield* store.apply({
+          id: EventId.make("event:stale-stream-shell:thread"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: threadId,
+            projectId,
+            title: "Completed Thread",
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            lineage: {
+              rootThreadId: threadId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            forkedFrom: null,
+            activeProviderThreadId: null,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("event:stale-stream-shell:run"),
+          type: "run.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: RunId.make("run:stale-stream-shell:1"),
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:stale-stream-shell:1"),
+            rootNodeId: NodeId.make("node:stale-stream-shell:1"),
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("event:stale-stream-shell:session"),
+          type: "provider-session.attached",
+          threadId,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: providerSessionId,
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId,
+            status: "error",
+            cwd: "/workspace",
+            model: "gpt-5.4",
+            capabilities: CodexProviderCapabilitiesV2,
+            createdAt: now,
+            updatedAt: now,
+            lastError: staleMessage,
+          },
+        });
+
+        const sqlShell = (yield* store.getShellSnapshot({ threadIds: [threadId] })).threads.find(
+          (candidate) => candidate.id === threadId,
+        );
+        const projectionShell = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(threadId),
+        );
+        assert.isNull(sqlShell?.lastError ?? null);
+        assert.isNull(projectionShell.lastError ?? null);
+        const recoveryIds = yield* store.getRecoveryThreadIds("runtime");
+        assert.include(recoveryIds, threadId);
+      }),
+  );
+
+  it.effect(
+    "derives canonical archiveCategory across conversation, swarm_subagent, scheduled, and side_chat threads in both SQL and projection shells",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
+        const projectId = ProjectId.make("project:archive-categories");
+        const convId = ThreadId.make("thread:archive-cat-conv");
+        const subagentId = ThreadId.make("thread:archive-cat-subagent");
+        const scheduledId = ThreadId.make("thread:archive-cat-scheduled");
+        const sideChatId = ThreadId.make("thread:archive-cat-side-chat");
+
+        const seedThread = (id: ThreadId, overrides: Partial<OrchestrationV2AppThread>) =>
+          store.apply({
+            id: EventId.make(`event:create:${id}`),
+            type: "thread.created",
+            threadId: id,
+            occurredAt: now,
+            payload: {
+              id,
+              projectId,
+              title: id,
+              providerInstanceId,
+              modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              lineage: {
+                rootThreadId: id,
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              forkedFrom: null,
+              activeProviderThreadId: null,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: now,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+              ...overrides,
+            },
+          });
+
+        yield* seedThread(convId, {});
+        yield* seedThread(subagentId, {
+          lineage: {
+            rootThreadId: convId,
+            parentThreadId: convId,
+            relationshipToParent: "subagent",
+          },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* seedThread(scheduledId, {
+          creationSource: "server",
+        });
+        yield* seedThread(sideChatId, {
+          lineage: {
+            rootThreadId: convId,
+            parentThreadId: convId,
+            relationshipToParent: "fork",
+            sideChat: true,
+          },
+        });
+
+        const snapshot = yield* store.getShellSnapshot({ location: "archive" });
+        const byId = new Map(snapshot.archivedThreads.map((row) => [row.id, row.archiveCategory]));
+        assert.equal(byId.get(convId), "conversation");
+        assert.equal(byId.get(subagentId), "swarm_subagent");
+        assert.equal(byId.get(scheduledId), "scheduled");
+        assert.equal(byId.get(sideChatId), "side_chat");
+
+        assert.equal(
+          ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(subagentId))
+            .archiveCategory,
+          "swarm_subagent",
+        );
+        assert.equal(
+          ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(sideChatId))
+            .archiveCategory,
+          "side_chat",
         );
       }),
   );

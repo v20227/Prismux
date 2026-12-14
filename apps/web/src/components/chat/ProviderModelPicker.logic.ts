@@ -1,18 +1,109 @@
 import type { ProviderDriverKind, ProviderInstanceId } from "@prismux/core-contracts";
 
-import { formatAgentBrandName, resolveProviderEntryDisplayName } from "../../prismux/agentBrand";
+import {
+  formatAgentBrandName,
+  inferAgentBrandFromModel,
+  resolveProviderEntryDisplayName,
+  type AgentBrandId,
+} from "../../prismux/agentBrand";
 import { orderProviderInstanceEntries } from "../../providerInstances";
 import type { ModelEsque } from "./providerIconUtils";
 
 export { orderProviderInstanceEntries };
 
 export const DEFAULT_AGENT_SCOPED_VISIBLE_MODELS = 10;
-/**
- * Maximum number of model rows displayed simultaneously before scrolling kicks in.
- * Lists with `<= 5` items render every row completely with zero clipping; lists with
- * `> 5` items cap the scroll viewport at 5 full rows.
- */
+/** Maximum number of single-line model rows shown simultaneously before scrolling kicks in. */
 export const MODEL_PICKER_VISIBLE_MODEL_LIMIT = 5;
+export const MODEL_PICKER_ROW_HEIGHT_PX = 36;
+export const MODEL_PICKER_DIVIDER_HEIGHT_PX = 28;
+/** Fixed 5-row list viewport height (5 * 36px rows + 4 * 2px gaps + 12px vertical padding). */
+export const MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX = 200;
+
+export interface HarnessSectionOffset {
+  readonly instanceId: ProviderInstanceId;
+  readonly top: number;
+}
+
+const ORCHESTRATOR_MODEL_PATTERN = /(?:^|[^a-z0-9])orchestrator(?:$|[^a-z0-9])/i;
+const LEADING_HARNESS_WRAPPER_PREFIX = /^(?:antigravity|agy)[/:_-]+/i;
+
+/**
+ * Resolves the vendor/model-family brand logo for a model row.
+ * Antigravity Orchestrator models always map to `"antigravity"`; unmatched custom models return `null`.
+ */
+export function resolveModelRowBrandId(input: {
+  readonly slug: string;
+  readonly name?: string | null | undefined;
+}): Exclude<AgentBrandId, "acp" | "custom"> | null {
+  const slug = input.slug.trim();
+  const name = input.name?.trim() ?? "";
+  if (ORCHESTRATOR_MODEL_PATTERN.test(slug) || ORCHESTRATOR_MODEL_PATTERN.test(name)) {
+    return "antigravity";
+  }
+  const strippedSlug = slug.replace(LEADING_HARNESS_WRAPPER_PREFIX, "");
+  if (strippedSlug && strippedSlug !== slug) {
+    const innerBrand = inferAgentBrandFromModel(strippedSlug);
+    if (innerBrand) return innerBrand;
+  }
+  const slugBrand = inferAgentBrandFromModel(slug);
+  if (slugBrand && slugBrand !== "antigravity") {
+    return slugBrand;
+  }
+  const nameBrand = inferAgentBrandFromModel(name);
+  if (nameBrand) {
+    return nameBrand;
+  }
+  return slugBrand;
+}
+
+/**
+ * Computes scroll target via top-divider anchoring clamped to `maxScrollTop`
+ * so short tail Harnesses anchor from the bottom with zero trailing whitespace.
+ */
+export function computeHarnessAnchorScrollTop(input: {
+  readonly sectionTop: number;
+  readonly totalHeight: number;
+  readonly viewportHeight: number;
+}): number {
+  const maxScrollTop = Math.max(0, input.totalHeight - input.viewportHeight);
+  return Math.max(0, Math.min(input.sectionTop, maxScrollTop));
+}
+
+/** Resolves which Harness icon should be highlighted on the left rail for the current scroll offset. */
+export function resolveActiveHarnessFromScroll(input: {
+  readonly sections: ReadonlyArray<HarnessSectionOffset>;
+  readonly scrollTop: number;
+  readonly totalHeight: number;
+  readonly viewportHeight: number;
+  readonly lockedTarget?: {
+    readonly instanceId: ProviderInstanceId;
+    readonly targetScrollTop: number;
+  } | null;
+}): ProviderInstanceId | null {
+  const { sections, scrollTop, totalHeight, viewportHeight, lockedTarget } = input;
+  if (sections.length === 0) return null;
+  if (
+    lockedTarget &&
+    Math.abs(scrollTop - lockedTarget.targetScrollTop) <= 4 &&
+    sections.some((section) => section.instanceId === lockedTarget.instanceId)
+  ) {
+    return lockedTarget.instanceId;
+  }
+  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
+  if (maxScrollTop > 0 && scrollTop >= maxScrollTop - 2) {
+    return sections[sections.length - 1]!.instanceId;
+  }
+  const probe = scrollTop + 12;
+  let active = sections[0]!.instanceId;
+  for (const section of sections) {
+    if (section.top <= probe) {
+      active = section.instanceId;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
 
 /**
  * Orders a single provider instance's models according to `providerModelPreferences[instanceId].modelOrder`,

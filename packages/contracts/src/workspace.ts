@@ -22,10 +22,14 @@ export type WorkspaceKind = typeof WorkspaceKind.Type;
 export const WorkspaceSetupStatus = Schema.Literals(["idle", "running", "ready", "failed"]);
 export type WorkspaceSetupStatus = typeof WorkspaceSetupStatus.Type;
 
+export const WorkspaceLifecycle = Schema.Literals(["user", "swarm_worker"]);
+export type WorkspaceLifecycle = typeof WorkspaceLifecycle.Type;
+
 export const Workspace = Schema.Struct({
   id: WorkspaceId,
   projectId: ProjectId,
   kind: WorkspaceKind,
+  lifecycle: Schema.optional(WorkspaceLifecycle),
   title: TrimmedNonEmptyString,
   hasCustomTitle: Schema.optional(Schema.Boolean),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
@@ -46,6 +50,7 @@ export const OrchestrationWorkspaceShell = Schema.Struct({
   id: WorkspaceId,
   projectId: ProjectId,
   kind: WorkspaceKind,
+  lifecycle: Schema.optional(WorkspaceLifecycle),
   title: TrimmedNonEmptyString,
   hasCustomTitle: Schema.optional(Schema.Boolean),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),

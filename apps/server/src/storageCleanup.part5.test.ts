@@ -74,6 +74,7 @@ import {
   TEST_STORAGE_CLEANUP_DEFAULTS,
   at,
   cleanupFixture,
+  cleanupTestLayer,
   pausedMeasurementFixture,
   runCleanupTest,
   shell,
@@ -398,3 +399,194 @@ it.live(
       }),
     ),
 );
+
+describe("ephemeral subagent workspace row filtering", () => {
+  it.live(
+    "removes a deleted subagent worktree even when a legacy subagent-only projection_workspaces row exists, while protecting user workspaces",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const fixture = yield* cleanupFixture(
+          {
+            ...TEST_STORAGE_CLEANUP_DEFAULTS,
+            worktreeAfterDays: null,
+            worktreeOnDelete: true,
+          },
+          sql,
+        );
+        const timestamp = DateTime.formatIso(at(0));
+        const subagentId = ThreadId.make("subagent-leaked-ws");
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: "project-1",
+          title: "Subagent workspace test",
+          workspace_root: fixture.repo,
+          scripts_json: "[]",
+          created_at: timestamp,
+          updated_at: timestamp,
+          deleted_at: null,
+        })}`;
+        yield* sql`INSERT INTO projection_workspaces ${sql.insert({
+          workspace_id: "ws-leaked-subagent",
+          project_id: "project-1",
+          title: "feature",
+          has_custom_title: 0,
+          kind: "worktree",
+          branch: "feature",
+          worktree_path: fixture.worktree,
+          created_at: timestamp,
+          updated_at: timestamp,
+          archived_at: null,
+          deleted_at: null,
+        })}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: subagentId,
+          project_id: "project-1",
+          title: "Subagent",
+          default_provider: "codex",
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: timestamp,
+          updated_at: timestamp,
+          archived_at: null,
+          deleted_at: timestamp,
+          payload_json: JSON.stringify({
+            id: subagentId,
+            projectId: "project-1",
+            title: "Subagent",
+            providerInstanceId: "codex",
+            modelSelection: { instanceId: "codex", model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            activeProviderThreadId: null,
+            lineage: {
+              rootThreadId: "parent-thread",
+              parentThreadId: "parent-thread",
+              relationshipToParent: "subagent",
+              depth: 1,
+            },
+            forkedFrom: null,
+            createdBy: "agent",
+            creationSource: "mcp",
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: timestamp,
+          }),
+        })}`;
+        const deletedSubagent = shell({
+          id: subagentId,
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          deletedAt: at(-1),
+          lineage: {
+            rootThreadId: ThreadId.make("parent-thread"),
+            parentThreadId: ThreadId.make("parent-thread"),
+            relationshipToParent: "subagent",
+          },
+        });
+        fixture.setThreads([]);
+        fixture.setDeletedThreads([deletedSubagent]);
+        const report = yield* fixture.service.runNow;
+        expect(report.entries.some((entry) => entry.outcome === "removed")).toBe(true);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }).pipe(Effect.provide(Layer.mergeAll(cleanupTestLayer, Sqlite.layerMemory))),
+  );
+
+  it.live("still protects a deleted thread's worktree when a user workspace owns it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const fixture = yield* cleanupFixture(
+        {
+          ...TEST_STORAGE_CLEANUP_DEFAULTS,
+          worktreeAfterDays: null,
+          worktreeOnDelete: true,
+        },
+        sql,
+      );
+      const timestamp = DateTime.formatIso(at(0));
+      const userThreadId = ThreadId.make("user-ws-thread");
+      yield* sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: "project-1",
+        title: "User workspace test",
+        workspace_root: fixture.repo,
+        scripts_json: "[]",
+        created_at: timestamp,
+        updated_at: timestamp,
+        deleted_at: null,
+      })}`;
+      yield* sql`INSERT INTO projection_workspaces ${sql.insert({
+        workspace_id: "ws-user-real",
+        project_id: "project-1",
+        title: "My Feature",
+        has_custom_title: 1,
+        kind: "worktree",
+        branch: "feature",
+        worktree_path: fixture.worktree,
+        created_at: timestamp,
+        updated_at: timestamp,
+        archived_at: null,
+        deleted_at: null,
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+        thread_id: userThreadId,
+        project_id: "project-1",
+        title: "User thread",
+        default_provider: "codex",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_at: timestamp,
+        updated_at: timestamp,
+        archived_at: null,
+        deleted_at: timestamp,
+        payload_json: JSON.stringify({
+          id: userThreadId,
+          projectId: "project-1",
+          title: "User thread",
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          activeProviderThreadId: null,
+          lineage: {
+            rootThreadId: userThreadId,
+            parentThreadId: null,
+            relationshipToParent: null,
+            depth: 0,
+          },
+          forkedFrom: null,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: timestamp,
+        }),
+      })}`;
+      fixture.setThreads([]);
+      fixture.setDeletedThreads([
+        shell({
+          id: userThreadId,
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          deletedAt: at(-1),
+        }),
+      ]);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject({
+        outcome: "kept",
+        reason: "Workspace is still active",
+      });
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(Layer.mergeAll(cleanupTestLayer, Sqlite.layerMemory))),
+  );
+});

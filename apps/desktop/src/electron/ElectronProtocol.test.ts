@@ -31,8 +31,17 @@ describe("ElectronProtocol", () => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const directory = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.makeDirectory(`${directory}/assets`, { recursive: true });
       yield* fileSystem.writeFileString(`${directory}/index.html`, "<html>app</html>");
       yield* fileSystem.writeFileString(`${directory}/app.js`, "export default 1;");
+      yield* fileSystem.writeFileString(
+        `${directory}/assets/index-AbC12345.js`,
+        "export const chunk = 1;",
+      );
+      yield* fileSystem.writeFileString(
+        `${directory}/assets/app-XyZ98765.css`,
+        "body { color: #fff; }",
+      );
       let handler: ((request: Request) => Promise<Response>) | undefined;
       handleMock.mockImplementation((_scheme, nextHandler) => {
         handler = nextHandler;
@@ -47,17 +56,29 @@ describe("ElectronProtocol", () => {
 
       const page = yield* request("/settings/connections");
       assert.equal(yield* Effect.promise(() => page.text()), "<html>app</html>");
+      assert.equal(page.headers.get("cache-control"), "no-store");
       assert.include(page.headers.get("content-security-policy") ?? "", "default-src 'self'");
       const dottedRoute = yield* request("/environment/thread.with.dots", {
         headers: { accept: "text/html" },
       });
       assert.equal(yield* Effect.promise(() => dottedRoute.text()), "<html>app</html>");
+      assert.equal(dottedRoute.headers.get("cache-control"), "no-store");
 
       const script = yield* request("/app.js?v=1");
       assert.equal(yield* Effect.promise(() => script.text()), "export default 1;");
       assert.include(script.headers.get("content-type") ?? "", "javascript");
+      assert.equal(script.headers.get("cache-control"), "no-store");
+
+      const hashedJs = yield* request("/assets/index-AbC12345.js");
+      assert.equal(yield* Effect.promise(() => hashedJs.text()), "export const chunk = 1;");
+      assert.equal(hashedJs.headers.get("cache-control"), "public, max-age=31536000, immutable");
+
+      const hashedCss = yield* request("/assets/app-XyZ98765.css");
+      assert.equal(yield* Effect.promise(() => hashedCss.text()), "body { color: #fff; }");
+      assert.equal(hashedCss.headers.get("cache-control"), "public, max-age=31536000, immutable");
 
       assert.equal((yield* request("/missing.js")).status, 404);
+      assert.equal((yield* request("/assets/missing-1234.js")).status, 404);
       assert.equal((yield* request("/%2e%2e%2fsecret.txt")).status, 404);
       assert.equal((yield* request("/%invalid")).status, 400);
       assert.equal((yield* request("/", { method: "POST" })).status, 405);

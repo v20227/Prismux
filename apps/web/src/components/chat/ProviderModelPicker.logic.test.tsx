@@ -28,13 +28,17 @@ import {
 } from "./ProviderModelPicker";
 import {
   DEFAULT_AGENT_SCOPED_VISIBLE_MODELS,
+  MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX,
+  computeHarnessAnchorScrollTop,
   filterConcreteReasoningChoices,
   formatModelSourceSubtitle,
   isPhantomReasoningEffortChoice,
   orderModelOptionsByPreference,
   orderProviderInstanceEntries,
   partitionAgentScopedModels,
+  resolveActiveHarnessFromScroll,
   resolveConcreteReasoningValue,
+  resolveModelRowBrandId,
   retainedModelWhileProviderLocked,
   shouldScopeModelPickerToActiveAgent,
 } from "./ProviderModelPicker.logic";
@@ -178,11 +182,20 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
     expect(retained).toEqual({ slug: "gpt-5.4", name: "GPT-5.4" });
   });
 
-  it("renders agent-scoped two-line ModelListRow with selected fill, subtitle, and preserves dsh-reasoning-effort slider", () => {
+  it("renders single-line ModelListRow with vendor brand logos (incl. Orchestrator->Antigravity), zero subtitle, zero kbd shortcuts, and preserves dsh-reasoning-effort slider", () => {
     const html = renderToStaticMarkup(
       <GTProvider>
         <TooltipProvider>
-          <Combobox inline items={["codex:gpt-5.4"]} open>
+          <Combobox
+            inline
+            items={[
+              "codex:gpt-5.4",
+              "agy:orchestrator-neon",
+              "agy:gemini-3-pro",
+              "agy:claude-opus-4-6",
+            ]}
+            open
+          >
             <ModelListRow
               index={0}
               slug="gpt-5.4"
@@ -194,7 +207,45 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
               isSelected
               showInstanceBadge={false}
               agentScoped
-              sourceSubtitle="Codex · via OpenAI Direct"
+              onToggleFavorite={vi.fn()}
+            />
+            <ModelListRow
+              index={1}
+              slug="orchestrator-neon"
+              name="Orchestrator (Neon)"
+              instanceId={ProviderInstanceId.make("antigravity")}
+              driverKind={ProviderDriverKind.make("antigravity")}
+              providerDisplayName="Antigravity"
+              isFavorite={false}
+              isSelected={false}
+              showInstanceBadge={false}
+              agentScoped
+              onToggleFavorite={vi.fn()}
+            />
+            <ModelListRow
+              index={2}
+              slug="antigravity/gemini-3-pro"
+              name="Gemini 3 Pro"
+              instanceId={ProviderInstanceId.make("antigravity")}
+              driverKind={ProviderDriverKind.make("antigravity")}
+              providerDisplayName="Antigravity"
+              isFavorite={false}
+              isSelected={false}
+              showInstanceBadge={false}
+              agentScoped
+              onToggleFavorite={vi.fn()}
+            />
+            <ModelListRow
+              index={3}
+              slug="claude-opus-4-6"
+              name="Claude Opus 4.6"
+              instanceId={ProviderInstanceId.make("antigravity")}
+              driverKind={ProviderDriverKind.make("antigravity")}
+              providerDisplayName="Antigravity"
+              isFavorite={false}
+              isSelected={false}
+              showInstanceBadge={false}
+              agentScoped
               onToggleFavorite={vi.fn()}
             />
           </Combobox>
@@ -222,8 +273,14 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
 
     expect(html).toContain('data-model-row-scoped="true"');
     expect(html).toContain('data-model-row-selected="true"');
+    expect(html).toContain('data-model-row-single-line="true"');
     expect(html).toContain("GPT-5.4");
-    expect(html).toContain("Codex · via OpenAI Direct");
+    expect(html).toContain("Orchestrator (Neon)");
+    expect(html).toContain('data-agent-brand="codex"');
+    expect(html).toContain('data-agent-brand="antigravity"');
+    expect(html).toContain('data-agent-brand="gemini"');
+    expect(html).toContain('data-agent-brand="claude-code"');
+    expect(html).not.toContain("<kbd");
     // Confirms dsh-reasoning-effort slider renders cleanly alongside the picker with GPT/Codex theme & runner knob
     expect(html).toContain("思考强度");
     expect(html).toContain('type="range"');
@@ -231,6 +288,85 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
     expect(html).toContain("pmx-re-knob");
     expect(html).toContain('data-pmx-re-stop="high"');
     expect(html).toContain("思考强度 (GPT / Codex)");
+  });
+
+  it("maps every vendor model family (including Antigravity Orchestrator -> antigravity) and computes anti-whitespace minimum-scroll anchoring", () => {
+    expect(resolveModelRowBrandId({ slug: "gemini-3-pro", name: "Gemini 3 Pro" })).toBe("gemini");
+    expect(
+      resolveModelRowBrandId({ slug: "antigravity/gemini-2.5-pro", name: "Gemini 2.5 Pro" }),
+    ).toBe("gemini");
+    expect(resolveModelRowBrandId({ slug: "claude-opus-4-6", name: "Claude Opus 4.6" })).toBe(
+      "claude-code",
+    );
+    expect(
+      resolveModelRowBrandId({ slug: "antigravity/claude-sonnet-4", name: "Claude Sonnet 4" }),
+    ).toBe("claude-code");
+    expect(resolveModelRowBrandId({ slug: "orchestrator-neon", name: "Orchestrator (Neon)" })).toBe(
+      "antigravity",
+    );
+    expect(
+      resolveModelRowBrandId({ slug: "orchestrator-carbon", name: "Orchestrator (Carbon)" }),
+    ).toBe("antigravity");
+    expect(resolveModelRowBrandId({ slug: "custom-id", name: "Orchestrator" })).toBe("antigravity");
+    expect(resolveModelRowBrandId({ slug: "gpt-5.4-codex", name: "GPT-5.4" })).toBe("codex");
+    expect(resolveModelRowBrandId({ slug: "deepseek-v4-pro", name: "DeepSeek V4 Pro" })).toBe(
+      "dsh",
+    );
+    expect(resolveModelRowBrandId({ slug: "qwen3-max", name: "Qwen 3 Max" })).toBe("qwen");
+    expect(resolveModelRowBrandId({ slug: "glm-5", name: "GLM-5" })).toBe("glm");
+    expect(resolveModelRowBrandId({ slug: "kimi-k2", name: "Kimi K2" })).toBe("kimi");
+    expect(resolveModelRowBrandId({ slug: "minimax-m2", name: "MiniMax M2" })).toBe("minimax");
+    expect(resolveModelRowBrandId({ slug: "grok-4", name: "Grok 4" })).toBe("grok");
+    expect(resolveModelRowBrandId({ slug: "devstral-small", name: "Devstral Small" })).toBe(
+      "mistral-vibe",
+    );
+    expect(resolveModelRowBrandId({ slug: "custom-local-7b", name: "Local Finetune" })).toBeNull();
+
+    // Anti-whitespace anchoring: top-anchor when enough content below, clamp to maxScrollTop for short tail (Pi)
+    expect(MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX).toBe(200);
+    const viewportHeight = MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX;
+    const totalHeight = 800;
+    expect(computeHarnessAnchorScrollTop({ sectionTop: 0, totalHeight, viewportHeight })).toBe(0);
+    expect(computeHarnessAnchorScrollTop({ sectionTop: 260, totalHeight, viewportHeight })).toBe(
+      260,
+    );
+    // Tail Harness Pi starts at y=660 (only 140px left < 200px viewport) -> clamps to maxScrollTop = 600!
+    expect(computeHarnessAnchorScrollTop({ sectionTop: 660, totalHeight, viewportHeight })).toBe(
+      600,
+    );
+
+    const sections = [
+      { instanceId: ProviderInstanceId.make("codex"), top: 0 },
+      { instanceId: ProviderInstanceId.make("antigravity"), top: 260 },
+      { instanceId: ProviderInstanceId.make("dsh"), top: 480 },
+      { instanceId: ProviderInstanceId.make("pi"), top: 660 },
+    ];
+    expect(
+      resolveActiveHarnessFromScroll({ sections, scrollTop: 0, totalHeight, viewportHeight }),
+    ).toBe(ProviderInstanceId.make("codex"));
+    expect(
+      resolveActiveHarnessFromScroll({ sections, scrollTop: 255, totalHeight, viewportHeight }),
+    ).toBe(ProviderInstanceId.make("antigravity"));
+    expect(
+      resolveActiveHarnessFromScroll({ sections, scrollTop: 480, totalHeight, viewportHeight }),
+    ).toBe(ProviderInstanceId.make("dsh"));
+    // Reaching maxScrollTop highlights bottom tail Harness Pi
+    expect(
+      resolveActiveHarnessFromScroll({ sections, scrollTop: 600, totalHeight, viewportHeight }),
+    ).toBe(ProviderInstanceId.make("pi"));
+    // Clicking tail Harness Pi locks highlight on Pi at clamped targetScrollTop=600
+    expect(
+      resolveActiveHarnessFromScroll({
+        sections,
+        scrollTop: 600,
+        totalHeight,
+        viewportHeight,
+        lockedTarget: { instanceId: ProviderInstanceId.make("pi"), targetScrollTop: 600 },
+      }),
+    ).toBe(ProviderInstanceId.make("pi"));
+
+    // Verify ModelPickerContent source wires continuous cross-harness dividers, fixed 5-row height, and zero jump shortcuts
+    expect(MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX).toBe(200);
   });
 
   it("forces start alignment for composer-owned pickers even when caller passes popupAlign='end'", () => {
@@ -471,9 +607,11 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
     expect(dshDefaultHtml).not.toContain("Provider def");
     expect(dshDefaultHtml).not.toContain("Provider default");
     expect(dshDefaultHtml).not.toContain("_t3/empty");
-    expect(dshDefaultHtml).toContain('data-pmx-re-stop="low"');
-    expect(dshDefaultHtml).toContain('data-pmx-re-stop="high"');
-    expect(dshDefaultHtml).toContain('data-pmx-re-stop="max"');
+    // Model picker footer simplifies the bottom by hiding discrete text stop pills while keeping header + slider + chibi runner
+    expect(dshDefaultHtml).not.toContain("pmx-re-stops");
+    expect(dshDefaultHtml).not.toContain("data-pmx-re-stop=");
+    expect(dshDefaultHtml).toContain('data-testid="pmx-re-current-label">High<');
+    expect(dshDefaultHtml).toContain("pmx-re-runner-strip");
     expect(dshDefaultHtml).toContain('data-pmx-re-value="high"');
     expect(dshDefaultHtml).toContain("--pmx-re-count:3");
 

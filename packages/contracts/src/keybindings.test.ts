@@ -2,7 +2,11 @@ import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 
-import { KeybindingCommand, ResolvedKeybindingsConfig } from "./keybindings.ts";
+import {
+  KeybindingCommand,
+  MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  ResolvedKeybindingsConfig,
+} from "./keybindings.ts";
 
 const decode = <S extends Schema.Top>(
   schema: S,
@@ -80,4 +84,19 @@ it.effect(
         assert.strictEqual(parsed, command);
       }
     }),
+);
+
+it.effect("removes deprecated modelPicker.jump.* commands from schema and drops legacy rules", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length, 0);
+    const parsed = yield* decode(ResolvedKeybindingsConfig, [
+      { command: "modelPicker.toggle", shortcut },
+      { command: "modelPicker.jump.1", shortcut },
+      { command: "modelPicker.jump.9", shortcut },
+    ]);
+    assert.deepEqual(
+      parsed.map((rule) => rule.command),
+      ["modelPicker.toggle"],
+    );
+  }),
 );

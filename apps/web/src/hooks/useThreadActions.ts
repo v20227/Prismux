@@ -478,6 +478,25 @@ export function useThreadActions() {
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(threadRef), wokeAt);
     }
+    // Server cascades thread.archive to delegated children; align client cleanup identically to batch archive.
+    const loadedShells = readThreadShells();
+    const delegatedByParent =
+      loadedShells.length > 0 ? groupDelegatedChildThreadsByParent(loadedShells) : null;
+    const cascadedChildRefs =
+      delegatedByParent && delegatedByParent.size > 0
+        ? collectDelegatedChildThreadRefs(scopedThreadKey(threadRef), delegatedByParent)
+        : [];
+    for (const childRef of cascadedChildRefs) {
+      expireThreadUndos(childRef, LIST_PLACEMENT_UNDO_KINDS);
+      const childShell = readThreadShell(childRef);
+      const childWokeAt = childShell
+        ? threadWokeAt(childShell, { now: new Date().toISOString() })
+        : null;
+      if (childWokeAt !== null) {
+        markThreadVisited(scopedThreadKey(childRef), childWokeAt);
+      }
+      closeWorkspaceTabsForThread(childRef, { includePinned: true });
+    }
     refreshArchivedThreadsForEnvironment(threadRef.environmentId);
     opts.onArchived?.();
     showThreadUndoNotice({
@@ -964,6 +983,7 @@ export function useThreadActions() {
       }).some(
         (workspace) =>
           workspace.kind !== "primary" &&
+          workspace.lifecycle !== "swarm_worker" &&
           workspace.archivedAt == null &&
           workspace.worktreePath !== null &&
           workspace.worktreePath.trim().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() ===

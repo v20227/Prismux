@@ -19,6 +19,7 @@ import {
 import "./prismux-boot-splash.css";
 
 export const PRISMUX_BOOT_SPLASH_ID = "pmx-boot-splash";
+export const PRISMUX_BOOT_SPLASH_COMPLETE_EVENT = "prismux:boot-splash-complete";
 export const PRISMUX_BOOT_SPLASH_TEXT = "Prismux";
 export const PRISMUX_BOOT_SPLASH_SUBTITLE = "Multi-Agent Workbench · One Prism, Eight Agents";
 export const PRISMUX_BOOT_SPLASH_LETTERS = ["P", "r", "i", "s", "m", "u", "x"] as const;
@@ -2218,6 +2219,14 @@ export interface DismissBootSplashOptions {
   readonly immediate?: boolean;
 }
 
+function notifyBootSplashComplete(): void {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent(PRISMUX_BOOT_SPLASH_COMPLETE_EVENT));
+    } catch {}
+  }
+}
+
 function runMinimalSignatureHandoff(
   splash: HTMLElement,
   options: {
@@ -2271,6 +2280,7 @@ function runMinimalSignatureHandoff(
       notifySplashRevealed();
       setBootBrandPendingState(false, false);
       splash.remove();
+      notifyBootSplashComplete();
       resolvePromise?.();
       resolvePromise = null;
     },
@@ -2310,6 +2320,7 @@ export function dismissPrismuxBootSplash(options: DismissBootSplashOptions = {})
       clearManualSkipListeners();
       disposeBootSplashRuntime(splash);
       splash.remove();
+      notifyBootSplashComplete();
       return Promise.resolve();
     }
     const skipFadeMs =
@@ -2339,6 +2350,7 @@ export function dismissPrismuxBootSplash(options: DismissBootSplashOptions = {})
           clearManualSkipListeners();
           disposeBootSplashRuntime(splash);
           splash.remove();
+          notifyBootSplashComplete();
           resolve();
         }, skipFadeMs);
       });
@@ -2389,6 +2401,7 @@ export function dismissPrismuxBootSplash(options: DismissBootSplashOptions = {})
       clearManualSkipListeners();
       disposeBootSplashRuntime(node);
       node.remove();
+      notifyBootSplashComplete();
       resolve();
     };
 

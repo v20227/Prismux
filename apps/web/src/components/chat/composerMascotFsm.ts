@@ -115,6 +115,52 @@ export function clampMascotPositionRatio(ratio: number): number {
   return Math.min(MASCOT_MAX_POSITION_RATIO, Math.max(MASCOT_MIN_POSITION_RATIO, ratio));
 }
 
+export interface MascotPropVisitBoundsInput {
+  readonly propAnchorXRatio: number;
+  readonly propWidthPx?: number | undefined;
+  readonly stageWidthPx?: number | undefined;
+  readonly mascotSizePx: number;
+  readonly gapPx?: number | undefined;
+}
+
+/**
+ * Computes the mascot's left-anchored X ratio so its right edge meets the prop's exact
+ * left edge (derived from real stage width & prop width) with zero overlap or clipping.
+ */
+export function computeMascotPropVisitRatio(input: MascotPropVisitBoundsInput): number {
+  const stageW =
+    typeof input.stageWidthPx === "number" &&
+    Number.isFinite(input.stageWidthPx) &&
+    input.stageWidthPx > 0
+      ? Math.max(240, input.stageWidthPx)
+      : 640;
+  const propW =
+    typeof input.propWidthPx === "number" &&
+    Number.isFinite(input.propWidthPx) &&
+    input.propWidthPx > 0
+      ? Math.max(24, input.propWidthPx)
+      : 60;
+  const mascotW = Math.max(32, input.mascotSizePx);
+  const gap =
+    typeof input.gapPx === "number" && Number.isFinite(input.gapPx) ? Math.max(0, input.gapPx) : 2;
+
+  const propCenterPx = input.propAnchorXRatio * stageW;
+  const propLeftPx = propCenterPx - propW / 2;
+  const propRightPx = propCenterPx + propW / 2;
+  const minLeftPx = MASCOT_MIN_POSITION_RATIO * stageW;
+  const maxLeftPx = Math.min(
+    MASCOT_MAX_POSITION_RATIO * stageW,
+    Math.max(minLeftPx, stageW - mascotW - 4),
+  );
+
+  const leftSidePetLeftPx = propLeftPx - mascotW - gap;
+  if (leftSidePetLeftPx >= minLeftPx) {
+    return clampMascotPositionRatio(leftSidePetLeftPx / stageW);
+  }
+  const rightSidePetLeftPx = Math.min(maxLeftPx, propRightPx + gap);
+  return clampMascotPositionRatio(rightSidePetLeftPx / stageW);
+}
+
 export interface SeasonalAtlasSnapshotInput {
   readonly active?: boolean;
   readonly festival?: { readonly id: FestivalId } | null;

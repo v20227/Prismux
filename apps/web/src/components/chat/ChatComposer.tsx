@@ -4209,6 +4209,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             className={cn("rounded-[20px] p-1", composerProviderState.composerFrameClassName)}
           >
             <ComposerSeasonalFrameOverlay
+              layer="roof"
               hideRoofBuildup={
                 showComposerTopDrawer ||
                 shelfItems.length > 0 ||
@@ -4219,7 +4220,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {!isComposerCollapsedMobile ? (
               <div
                 data-pmx-composer-top-tray="1"
-                className="flex min-w-0 flex-wrap items-center justify-between gap-1 px-2 pb-1.5 pt-0.5 text-xs"
+                className="relative z-[1] flex min-w-0 flex-wrap items-center justify-between gap-1 px-2 pb-1.5 pt-0.5 text-xs"
               >
                 <ComposerWorkspaceLocationBar variant="top-tray" target={composerDraftTarget} />
                 <div className="ms-auto flex shrink-0 items-center gap-1">
@@ -4306,360 +4307,479 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               data-chat-composer-surface="true"
               data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
               className={cn(
-                "rounded-[16px] transition-[background-color] duration-200",
+                "relative overflow-hidden rounded-[16px] transition-[background-color] duration-200",
                 "in-data-[thread-context-over]:bg-accent/45 in-data-[thread-context-over]:ring-1 in-data-[thread-context-over]:ring-inset in-data-[thread-context-over]:ring-primary/70",
                 isDragOverComposer ? "bg-accent/45 ring-1 ring-inset ring-primary/70" : null,
                 projectSelectionRequired ? "opacity-75" : null,
                 composerProviderState.composerSurfaceClassName,
               )}
             >
-              {showCollapsedMobilePromptRow ? (
-                <div className="flex items-center justify-between gap-2 px-3 py-2">
-                  <button
-                    type="button"
-                    data-chat-composer-transition-prompt="true"
-                    className={cn(
-                      "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
-                      prompt.trim() ? "text-foreground" : "text-placeholder",
-                    )}
-                    onPointerDown={(event) => event.preventDefault()}
-                    onClick={expandMobileComposerStable}
-                    aria-label={gt("Expand composer")}
-                  >
-                    {prompt.trim() ? (
-                      <CollapsedComposerPromptPreview
-                        prompt={prompt}
-                        skills={selectedProviderSkills}
-                        contextRecords={composerContextRecords}
-                        theme={resolvedTheme}
-                      />
-                    ) : showProviderUnavailable ? (
-                      gt("Enable a provider in Settings")
-                    ) : (
-                      gt("Ask anything...")
-                    )}
-                  </button>
-                  {collapsedComposerImagePreviews}
-                  <CollapsedComposerStopAction
-                    key={`${environmentId}:${activeThreadId ?? "new"}`}
-                    canOperateThread={canOperateThread}
-                    canInterrupt={canInterrupt}
-                    runId={activeThread?.runtime?.activeRunId ?? null}
-                    hasSendableContent={hasMessageToSend}
-                    isEditingQueuedMessage={isEditingQueuedMessage}
-                    stopShortcutLabel={stopShortcutLabel}
-                    onInterrupt={handleInterruptPrimaryActionStable}
-                  >
+              <ComposerSeasonalFrameOverlay layer="frame" />
+              <div className="relative z-[1]">
+                {showCollapsedMobilePromptRow ? (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2">
                     <button
                       type="button"
-                      data-chat-composer-transition-actions="true"
-                      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:brightness-110 disabled:opacity-64"
-                      style={
-                        !collapsedComposerPrimaryActionDisabled
-                          ? {
-                              backgroundColor: "var(--pmx-accent, var(--message-action))",
-                              color: "var(--pmx-accent-ink, var(--message-action-foreground))",
-                            }
-                          : undefined
-                      }
-                      disabled={collapsedComposerPrimaryActionDisabled}
-                      aria-label={collapsedComposerPrimaryActionLabel}
-                      aria-busy={composerSendHeld || isSendBusy || undefined}
+                      data-chat-composer-transition-prompt="true"
+                      className={cn(
+                        "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
+                        prompt.trim() ? "text-foreground" : "text-placeholder",
+                      )}
                       onPointerDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (showResumeAction) onResume();
-                        else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
-                          expandMobileComposer();
-                        else submitComposer();
-                      }}
+                      onClick={expandMobileComposerStable}
+                      aria-label={gt("Expand composer")}
                     >
-                      {composerSendHeld || isSendBusy ? (
-                        <Spinner size="sm" aria-hidden="true" />
-                      ) : showResumeAction ? (
-                        <PlayIcon className="size-4 fill-current" aria-hidden="true" />
-                      ) : (
-                        <ArrowRightIcon
-                          className="size-4"
-                          aria-hidden="true"
-                          data-composer-send-icon="arrow-right"
+                      {prompt.trim() ? (
+                        <CollapsedComposerPromptPreview
+                          prompt={prompt}
+                          skills={selectedProviderSkills}
+                          contextRecords={composerContextRecords}
+                          theme={resolvedTheme}
                         />
+                      ) : showProviderUnavailable ? (
+                        gt("Enable a provider in Settings")
+                      ) : (
+                        gt("Ask anything...")
                       )}
                     </button>
-                  </CollapsedComposerStopAction>
-                </div>
-              ) : null}
-
-              <div
-                ref={(node) => {
-                  setComposerMenuAnchor(node);
-                  const stopObserving = observeWrappedPrompt(node);
-                  return () => {
-                    setComposerMenuAnchor(null);
-                    stopObserving?.();
-                  };
-                }}
-                data-chat-composer-body="true"
-                className={cn(
-                  "relative px-3.5 pb-1.5",
-                  "pt-2.5 sm:pt-3",
-                  isComposerCollapsedMobile && "hidden",
-                )}
-              >
-                {isStashMenuOpen && !composerMenuOpen && (
-                  <ComposerCommandMenuLayer anchor={composerMenuAnchor} canOverflowTop>
-                    <ComposerStashMenu
-                      composerFormRef={composerFormRef}
-                      entries={stashQueue}
-                      stashShortcutLabel={shortcutLabelForCommand(keybindings, "composer.stash", {
-                        context: {
-                          terminalFocus: false,
-                          terminalOpen,
-                          modelPickerOpen: false,
-                        },
-                      })}
-                      onRestore={restoreStashEntryStable}
-                      onDelete={deleteStashEntryStable}
-                      onClose={() => setIsStashMenuOpen(false)}
-                    />
-                  </ComposerCommandMenuLayer>
-                )}
-
-                <div role="status" aria-atomic="true" className="sr-only">
-                  {composerSuggestionsVisible && composerMenuItems.length === 0
-                    ? isComposerMenuLoading
-                      ? composerTriggerKind === "pull-request"
-                        ? gt("Finding pull request...")
-                        : composerTriggerKind === "skill" || composerTriggerKind === "slash-command"
-                          ? gt("Searching workspace skills...")
-                          : gt("Searching workspace files...")
-                      : composerMenuEmptyState
-                    : ""}
-                </div>
-                {composerSuggestionsVisible && (
-                  <ComposerCommandMenuLayer anchor={composerMenuAnchor}>
-                    <ComposerCommandMenu
-                      listId={composerSuggestionListId}
-                      items={composerMenuItems}
-                      resolvedTheme={resolvedTheme}
-                      isLoading={isComposerMenuLoading}
-                      triggerKind={composerTriggerKind}
-                      emptyStateText={composerMenuEmptyState}
-                      activeItemId={activeComposerMenuItem?.id ?? null}
-                      onHighlightedItemChange={onComposerMenuItemHighlightedStable}
-                      onSelect={onSelectComposerItemStable}
-                    />
-                  </ComposerCommandMenuLayer>
-                )}
-
-                {hasComposerTopAttachmentStrip({
-                  collapsedMobile: isComposerCollapsedMobile,
-                  hasPendingUserInputs: pendingUserInputs.length > 0,
-                  editingQueuedAttachmentCount: editingQueuedAttachments?.length ?? 0,
-                  hasMediaRow: composerAttachmentMediaRow !== null,
-                  hasFileList: composerAttachmentFileList !== null,
-                }) ? (
-                  <div
-                    data-composer-attachment-divider="true"
-                    className="mb-2.5 border-b border-border/55 [&>*:last-child]:mb-2.5 [[data-pmx-glass='1']_&]:border-white/12"
-                  >
-                    {!isComposerCollapsedMobile &&
-                      pendingUserInputs.length === 0 &&
-                      editingQueuedAttachments !== null &&
-                      editingQueuedAttachments.length > 0 && (
-                        <ComposerQueuedAttachmentRow
-                          attachments={editingQueuedAttachments}
-                          onRemove={onRemoveEditingQueuedAttachment}
-                        />
-                      )}
-                    {composerAttachmentMediaRow}
-                    {composerAttachmentFileList}
+                    {collapsedComposerImagePreviews}
+                    <CollapsedComposerStopAction
+                      key={`${environmentId}:${activeThreadId ?? "new"}`}
+                      canOperateThread={canOperateThread}
+                      canInterrupt={canInterrupt}
+                      runId={activeThread?.runtime?.activeRunId ?? null}
+                      hasSendableContent={hasMessageToSend}
+                      isEditingQueuedMessage={isEditingQueuedMessage}
+                      stopShortcutLabel={stopShortcutLabel}
+                      onInterrupt={handleInterruptPrimaryActionStable}
+                    >
+                      <button
+                        type="button"
+                        data-chat-composer-transition-actions="true"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:brightness-110 disabled:opacity-64"
+                        style={
+                          !collapsedComposerPrimaryActionDisabled
+                            ? {
+                                backgroundColor: "var(--pmx-accent, var(--message-action))",
+                                color: "var(--pmx-accent-ink, var(--message-action-foreground))",
+                              }
+                            : undefined
+                        }
+                        disabled={collapsedComposerPrimaryActionDisabled}
+                        aria-label={collapsedComposerPrimaryActionLabel}
+                        aria-busy={composerSendHeld || isSendBusy || undefined}
+                        onPointerDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (showResumeAction) onResume();
+                          else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
+                            expandMobileComposer();
+                          else submitComposer();
+                        }}
+                      >
+                        {composerSendHeld || isSendBusy ? (
+                          <Spinner size="sm" aria-hidden="true" />
+                        ) : showResumeAction ? (
+                          <PlayIcon className="size-4 fill-current" aria-hidden="true" />
+                        ) : (
+                          <ArrowRightIcon
+                            className="size-4"
+                            aria-hidden="true"
+                            data-composer-send-icon="arrow-right"
+                          />
+                        )}
+                      </button>
+                    </CollapsedComposerStopAction>
                   </div>
                 ) : null}
 
                 <div
+                  ref={(node) => {
+                    setComposerMenuAnchor(node);
+                    const stopObserving = observeWrappedPrompt(node);
+                    return () => {
+                      setComposerMenuAnchor(null);
+                      stopObserving?.();
+                    };
+                  }}
+                  data-chat-composer-body="true"
                   className={cn(
-                    "relative transition-opacity duration-150",
-                    composerSendHeld && "opacity-65",
+                    "relative px-3.5 pb-1.5",
+                    "pt-2.5 sm:pt-3",
+                    isComposerCollapsedMobile && "hidden",
                   )}
                 >
-                  {previewFile ? (
-                    <ComposerFilePreviewDialog
-                      file={previewFile}
-                      onRemove={removeComposerFileFromDraft}
-                      onPreviewFileIdChange={setPreviewFileId}
-                    />
-                  ) : null}
-                  <ComposerContextActionsContext value={composerContextActions}>
-                    <ComposerPromptEditor
-                      draftKey={composerDraftTargetKey}
-                      // Switching threads lands focus here, so the label names the thread.
-                      ariaLabel={
-                        activeThread
-                          ? gt("Message {title}", { title: activeThread.title })
-                          : gt("Message", { $context: "noun, label of the message input" })
-                      }
-                      suggestionListId={composerSuggestionListId}
-                      activeSuggestionId={
-                        composerSuggestionListVisible && activeComposerMenuItem
-                          ? composerSuggestionOptionId(
-                              composerSuggestionListId,
-                              activeComposerMenuItem.id,
-                            )
-                          : undefined
-                      }
-                      editorRef={composerEditorRef}
-                      richTextEnabled={settings.composerRichTextEnabled}
-                      literalText={isLiteralPendingAnswer}
-                      isPathQueryActive={isPathQueryActiveStable}
-                      value={activePendingProgress ? activePendingProgress.customAnswer : prompt}
-                      cursor={composerCursor}
-                      contextRecords={composerContextRecords}
-                      buildContextClipboardFragment={buildContextClipboardFragmentStable}
-                      importContextFragment={importContextFragmentStable}
-                      skills={selectedProviderSkills}
-                      className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
-                      onChange={onPromptChangeStable}
-                      onCommandKeyDown={onComposerCommandKeyStable}
-                      onPageScrollKeyDown={onPageScrollKeyDown}
-                      onPageScrollKeyUp={onPageScrollKeyUp}
-                      onPageScrollRelease={onPageScrollRelease}
-                      onCitationSubmitAndSend={submitCitationAndSendStable}
-                      onCitationDraftSave={saveCitationDraftToPromptStable}
-                      onPaste={onComposerPasteStable}
-                      placeholder={
-                        isComposerApprovalState
-                          ? activePendingApproval?.supportsFeedback
-                            ? gt("Send feedback to decline this request")
-                            : gt("Send a message to decline and redirect the agent")
-                          : activePendingProgress
-                            ? isChoiceOnlyPendingQuestion
-                              ? gt("Choose an option above")
-                              : activePendingProgress.activeQuestion?.options.length === 0
-                                ? gt("Type your answer")
-                                : gt(
-                                    "Type your own answer, or leave this blank to use the selected option",
-                                  )
-                            : projectSelectionRequired
-                              ? gt("Choose a project above to start a thread")
-                              : showProviderUnavailable
-                                ? gt("Enable a provider in Settings to send a message")
-                                : (runningIdlePlaceholder ??
-                                  offeredPromptSuggestion ??
-                                  m(ORCA_COMPOSER_PLACEHOLDER))
-                      }
-                      placeholderSuffix={
-                        offeredPromptSuggestion !== null ? (
-                          // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            aria-label={gt("Use suggested prompt")}
-                            className="pointer-events-auto ml-2 inline-flex cursor-pointer rounded align-[1px] [&:hover_kbd]:text-foreground"
-                            onPointerDown={(event) => event.preventDefault()}
-                            onClick={() => {
-                              const accepted = promptSuggestionToAccept(
-                                offeredPromptSuggestion,
-                                promptRef.current,
-                              );
-                              if (accepted !== null) applyPromptReplacementStable(0, 0, accepted);
-                            }}
-                          >
-                            <Kbd variant="outline">⇥ Tab</Kbd>
-                          </button>
-                        ) : undefined
-                      }
-                      disabled={
-                        projectSelectionRequired ||
-                        isChoiceOnlyPendingQuestion ||
-                        activePendingIsResponding ||
-                        speechInput.freezesEditor
-                      }
-                    />
-                  </ComposerContextActionsContext>
-                  {showMobilePendingAnswerActions ? (
-                    <div
-                      data-chat-composer-mobile-pending-actions="true"
-                      className="absolute bottom-0 right-0 flex items-center justify-end gap-1"
-                    >
-                      <ComposerPrimaryActions
-                        compact
-                        canOperateThread={canOperateThread}
-                        pendingAction={pendingPrimaryAction}
-                        isRunning={false}
-                        canInterrupt={false}
-                        isSendBusy={isSendBusy}
-                        sendDisabledReason={primaryActionSendDisabledReason}
-                        isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
-                        isPreparingWorktree={false}
-                        hasSendableContent={false}
-                        preserveComposerFocusOnPointerDown
-                        onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
-                        onInterrupt={handleInterruptPrimaryActionStable}
+                  {isStashMenuOpen && !composerMenuOpen && (
+                    <ComposerCommandMenuLayer anchor={composerMenuAnchor} canOverflowTop>
+                      <ComposerStashMenu
+                        composerFormRef={composerFormRef}
+                        entries={stashQueue}
+                        stashShortcutLabel={shortcutLabelForCommand(keybindings, "composer.stash", {
+                          context: {
+                            terminalFocus: false,
+                            terminalOpen,
+                            modelPickerOpen: false,
+                          },
+                        })}
+                        onRestore={restoreStashEntryStable}
+                        onDelete={deleteStashEntryStable}
+                        onClose={() => setIsStashMenuOpen(false)}
                       />
+                    </ComposerCommandMenuLayer>
+                  )}
+
+                  <div role="status" aria-atomic="true" className="sr-only">
+                    {composerSuggestionsVisible && composerMenuItems.length === 0
+                      ? isComposerMenuLoading
+                        ? composerTriggerKind === "pull-request"
+                          ? gt("Finding pull request...")
+                          : composerTriggerKind === "skill" ||
+                              composerTriggerKind === "slash-command"
+                            ? gt("Searching workspace skills...")
+                            : gt("Searching workspace files...")
+                        : composerMenuEmptyState
+                      : ""}
+                  </div>
+                  {composerSuggestionsVisible && (
+                    <ComposerCommandMenuLayer anchor={composerMenuAnchor}>
+                      <ComposerCommandMenu
+                        listId={composerSuggestionListId}
+                        items={composerMenuItems}
+                        resolvedTheme={resolvedTheme}
+                        isLoading={isComposerMenuLoading}
+                        triggerKind={composerTriggerKind}
+                        emptyStateText={composerMenuEmptyState}
+                        activeItemId={activeComposerMenuItem?.id ?? null}
+                        onHighlightedItemChange={onComposerMenuItemHighlightedStable}
+                        onSelect={onSelectComposerItemStable}
+                      />
+                    </ComposerCommandMenuLayer>
+                  )}
+
+                  {hasComposerTopAttachmentStrip({
+                    collapsedMobile: isComposerCollapsedMobile,
+                    hasPendingUserInputs: pendingUserInputs.length > 0,
+                    editingQueuedAttachmentCount: editingQueuedAttachments?.length ?? 0,
+                    hasMediaRow: composerAttachmentMediaRow !== null,
+                    hasFileList: composerAttachmentFileList !== null,
+                  }) ? (
+                    <div
+                      data-composer-attachment-divider="true"
+                      className="mb-2.5 border-b border-border/55 [&>*:last-child]:mb-2.5 [[data-pmx-glass='1']_&]:border-white/12"
+                    >
+                      {!isComposerCollapsedMobile &&
+                        pendingUserInputs.length === 0 &&
+                        editingQueuedAttachments !== null &&
+                        editingQueuedAttachments.length > 0 && (
+                          <ComposerQueuedAttachmentRow
+                            attachments={editingQueuedAttachments}
+                            onRemove={onRemoveEditingQueuedAttachment}
+                          />
+                        )}
+                      {composerAttachmentMediaRow}
+                      {composerAttachmentFileList}
                     </div>
                   ) : null}
-                </div>
-              </div>
 
-              <ComposerPromptLengthValidation
-                message={providerInputSubmissionError ?? composerSubmissionError}
-              />
-
-              {speechInput.preview ? (
-                // column-reverse pins the scroll to the bottom; the single inner div keeps the text in normal order.
-                <div
-                  aria-label={gt("Live transcription")}
-                  className="mx-3 mb-3 flex max-h-32 flex-col-reverse overflow-y-auto rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap sm:mx-4"
-                >
-                  <div>
-                    <span>{speechInput.preview.committed}</span>
-                    <span className="text-muted-foreground">{speechInput.preview.tentative}</span>
-                  </div>
-                </div>
-              ) : null}
-
-              {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
-                <div
-                  data-chat-composer-footer="true"
-                  data-composer-telemetry-wrapped={isComposerTelemetryWrapped ? "true" : "false"}
-                  className={cn(
-                    "flex min-w-0 flex-col gap-1 overflow-visible px-2.5 pb-2 pt-0.5",
-                    pendingUserInputs.length > 0 && "pt-2",
-                    showMobilePendingAnswerActions &&
-                      speechInput.state.phase === "idle" &&
-                      "hidden sm:flex",
-                  )}
-                >
-                  <div className="flex min-w-0 w-full flex-nowrap items-center justify-between gap-2">
-                    {!dictationTakesFooter ? (
+                  <div
+                    className={cn(
+                      "relative transition-opacity duration-150",
+                      composerSendHeld && "opacity-65",
+                    )}
+                  >
+                    {previewFile ? (
+                      <ComposerFilePreviewDialog
+                        file={previewFile}
+                        onRemove={removeComposerFileFromDraft}
+                        onPreviewFileIdChange={setPreviewFileId}
+                      />
+                    ) : null}
+                    <ComposerContextActionsContext value={composerContextActions}>
+                      <ComposerPromptEditor
+                        draftKey={composerDraftTargetKey}
+                        // Switching threads lands focus here, so the label names the thread.
+                        ariaLabel={
+                          activeThread
+                            ? gt("Message {title}", { title: activeThread.title })
+                            : gt("Message", { $context: "noun, label of the message input" })
+                        }
+                        suggestionListId={composerSuggestionListId}
+                        activeSuggestionId={
+                          composerSuggestionListVisible && activeComposerMenuItem
+                            ? composerSuggestionOptionId(
+                                composerSuggestionListId,
+                                activeComposerMenuItem.id,
+                              )
+                            : undefined
+                        }
+                        editorRef={composerEditorRef}
+                        richTextEnabled={settings.composerRichTextEnabled}
+                        literalText={isLiteralPendingAnswer}
+                        isPathQueryActive={isPathQueryActiveStable}
+                        value={activePendingProgress ? activePendingProgress.customAnswer : prompt}
+                        cursor={composerCursor}
+                        contextRecords={composerContextRecords}
+                        buildContextClipboardFragment={buildContextClipboardFragmentStable}
+                        importContextFragment={importContextFragmentStable}
+                        skills={selectedProviderSkills}
+                        className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
+                        onChange={onPromptChangeStable}
+                        onCommandKeyDown={onComposerCommandKeyStable}
+                        onPageScrollKeyDown={onPageScrollKeyDown}
+                        onPageScrollKeyUp={onPageScrollKeyUp}
+                        onPageScrollRelease={onPageScrollRelease}
+                        onCitationSubmitAndSend={submitCitationAndSendStable}
+                        onCitationDraftSave={saveCitationDraftToPromptStable}
+                        onPaste={onComposerPasteStable}
+                        placeholder={
+                          isComposerApprovalState
+                            ? activePendingApproval?.supportsFeedback
+                              ? gt("Send feedback to decline this request")
+                              : gt("Send a message to decline and redirect the agent")
+                            : activePendingProgress
+                              ? isChoiceOnlyPendingQuestion
+                                ? gt("Choose an option above")
+                                : activePendingProgress.activeQuestion?.options.length === 0
+                                  ? gt("Type your answer")
+                                  : gt(
+                                      "Type your own answer, or leave this blank to use the selected option",
+                                    )
+                              : projectSelectionRequired
+                                ? gt("Choose a project above to start a thread")
+                                : showProviderUnavailable
+                                  ? gt("Enable a provider in Settings to send a message")
+                                  : (runningIdlePlaceholder ??
+                                    offeredPromptSuggestion ??
+                                    m(ORCA_COMPOSER_PLACEHOLDER))
+                        }
+                        placeholderSuffix={
+                          offeredPromptSuggestion !== null ? (
+                            // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              aria-label={gt("Use suggested prompt")}
+                              className="pointer-events-auto ml-2 inline-flex cursor-pointer rounded align-[1px] [&:hover_kbd]:text-foreground"
+                              onPointerDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                const accepted = promptSuggestionToAccept(
+                                  offeredPromptSuggestion,
+                                  promptRef.current,
+                                );
+                                if (accepted !== null) applyPromptReplacementStable(0, 0, accepted);
+                              }}
+                            >
+                              <Kbd variant="outline">⇥ Tab</Kbd>
+                            </button>
+                          ) : undefined
+                        }
+                        disabled={
+                          projectSelectionRequired ||
+                          isChoiceOnlyPendingQuestion ||
+                          activePendingIsResponding ||
+                          speechInput.freezesEditor
+                        }
+                      />
+                    </ComposerContextActionsContext>
+                    {showMobilePendingAnswerActions ? (
                       <div
-                        data-chat-composer-actions="left"
-                        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-clip"
+                        data-chat-composer-mobile-pending-actions="true"
+                        className="absolute bottom-0 right-0 flex items-center justify-end gap-1"
                       >
-                        {composerAttachButton}
-                        <div
-                          ref={attachExpandedComposerControls}
-                          data-chat-composer-controls="footer"
-                          data-chat-composer-footer-controls="true"
-                          className="relative flex min-w-0 flex-1 items-center gap-0.5 overflow-x-clip [&_button]:max-w-full [&_button]:min-w-0"
-                        >
-                          {composerControls}
-                        </div>
+                        <ComposerPrimaryActions
+                          compact
+                          canOperateThread={canOperateThread}
+                          pendingAction={pendingPrimaryAction}
+                          isRunning={false}
+                          canInterrupt={false}
+                          isSendBusy={isSendBusy}
+                          sendDisabledReason={primaryActionSendDisabledReason}
+                          isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
+                          isPreparingWorktree={false}
+                          hasSendableContent={false}
+                          preserveComposerFocusOnPointerDown
+                          onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
+                          onInterrupt={handleInterruptPrimaryActionStable}
+                        />
                       </div>
                     ) : null}
-                    <div
-                      data-chat-composer-actions="right"
-                      data-chat-composer-transition-actions="true"
-                      data-chat-composer-primary-actions-compact={
-                        isComposerPrimaryActionsCompact ? "true" : "false"
-                      }
-                      className={cn(
-                        "flex min-w-0 shrink-0 flex-nowrap items-center justify-end gap-1.5",
-                        dictationTakesFooter && "flex-1",
-                      )}
-                    >
-                      {!dictationTakesFooter && !isComposerTelemetryWrapped && !hiddenThread ? (
+                  </div>
+                </div>
+
+                <ComposerPromptLengthValidation
+                  message={providerInputSubmissionError ?? composerSubmissionError}
+                />
+
+                {speechInput.preview ? (
+                  // column-reverse pins the scroll to the bottom; the single inner div keeps the text in normal order.
+                  <div
+                    aria-label={gt("Live transcription")}
+                    className="mx-3 mb-3 flex max-h-32 flex-col-reverse overflow-y-auto rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap sm:mx-4"
+                  >
+                    <div>
+                      <span>{speechInput.preview.committed}</span>
+                      <span className="text-muted-foreground">{speechInput.preview.tentative}</span>
+                    </div>
+                  </div>
+                ) : null}
+
+                {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
+                  <div
+                    data-chat-composer-footer="true"
+                    data-composer-telemetry-wrapped={isComposerTelemetryWrapped ? "true" : "false"}
+                    className={cn(
+                      "flex min-w-0 flex-col gap-1 overflow-visible px-2.5 pb-2 pt-0.5",
+                      pendingUserInputs.length > 0 && "pt-2",
+                      showMobilePendingAnswerActions &&
+                        speechInput.state.phase === "idle" &&
+                        "hidden sm:flex",
+                    )}
+                  >
+                    <div className="flex min-w-0 w-full flex-nowrap items-center justify-between gap-2">
+                      {!dictationTakesFooter ? (
+                        <div
+                          data-chat-composer-actions="left"
+                          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-clip"
+                        >
+                          {composerAttachButton}
+                          <div
+                            ref={attachExpandedComposerControls}
+                            data-chat-composer-controls="footer"
+                            data-chat-composer-footer-controls="true"
+                            className="relative flex min-w-0 flex-1 items-center gap-0.5 overflow-x-clip [&_button]:max-w-full [&_button]:min-w-0"
+                          >
+                            {composerControls}
+                          </div>
+                        </div>
+                      ) : null}
+                      <div
+                        data-chat-composer-actions="right"
+                        data-chat-composer-transition-actions="true"
+                        data-chat-composer-primary-actions-compact={
+                          isComposerPrimaryActionsCompact ? "true" : "false"
+                        }
+                        className={cn(
+                          "flex min-w-0 shrink-0 flex-nowrap items-center justify-end gap-1.5",
+                          dictationTakesFooter && "flex-1",
+                        )}
+                      >
+                        {!dictationTakesFooter && !isComposerTelemetryWrapped && !hiddenThread ? (
+                          <ComposerLiveTelemetryStrip
+                            placement="inline"
+                            threadId={activeThreadId ?? routeThreadRef.threadId}
+                            contextWindow={props.contextWindow ?? null}
+                            providerStatuses={providerStatuses}
+                            selectedModelId={reportedModelSelection?.model ?? selectedModel ?? null}
+                            selectedProvider={selectedProvider ?? null}
+                            className="ms-0"
+                          />
+                        ) : null}
+                        {!dictationTakesFooter &&
+                        !showProviderUnavailable &&
+                        compatibleRuntimeModeOptions.length > 0 ? (
+                          <ComposerFooterModeControls
+                            runtimeMode={compatibleRuntimeMode}
+                            runtimeModeOptions={compatibleRuntimeModeOptions}
+                            size="sm"
+                            hidden={dictationTakesFooter || composerControlsCollapsed}
+                            accessDisplay="icon"
+                            emphasized={compatibleRuntimeMode !== props.defaultRuntimeMode}
+                            readOnlyBtwLock={props.readOnlyBtwLock === true}
+                            chiefWorkspaceMode={chiefWorkspaceMode}
+                            onRuntimeModeChange={handleEffectiveRuntimeModeChange}
+                          />
+                        ) : null}
+                        <div
+                          data-pmx-composer-primary-cluster="true"
+                          className="inline-flex shrink-0 items-center gap-1.5"
+                        >
+                          <ComposerFooterPrimaryActions
+                            // Stop state belongs to one thread; the composer stays mounted across threads.
+                            key={`${environmentId}:${activeThreadId ?? "new"}`}
+                            compact={isComposerPrimaryActionsCompact}
+                            canOperateThread={canOperateThread}
+                            pendingAction={pendingPrimaryAction}
+                            hidePendingActionButtons={pendingUserInputs.length > 0}
+                            isRunning={isTurnRunningForComposer}
+                            canInterrupt={canInterrupt}
+                            runId={activeThread?.runtime?.activeRunId ?? null}
+                            followUpBehavior={followUpBehavior}
+                            canSteer={canSteer}
+                            sendShortcutLabel={primarySendShortcutLabel}
+                            alternateShortcutLabel={alternateShortcutLabel}
+                            stopShortcutLabel={stopShortcutLabel}
+                            escStopArmed={escStopArmed}
+                            queuedCount={canSteerEmptyQueue ? steerableQueuedCount : 0}
+                            voiceInputActive={voiceInputActive}
+                            isSendBusy={isSendBusy}
+                            isSendHeld={composerSendHeld}
+                            sendDisabledReason={primaryActionSendDisabledReason}
+                            isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
+                            isPreparingWorktree={isPreparingWorktree}
+                            hasSendableContent={hasMessageToSend || voiceInputActive}
+                            canResume={showResumeAction}
+                            preserveComposerFocusOnPointerDown={isMobileViewport}
+                            isEditingQueuedMessage={isEditingQueuedMessage}
+                            onSubmitMessage={handleSubmitMessageStable}
+                            onAlternateSubmitMessage={handleAlternateSubmitMessageStable}
+                            onSteerQueuedMessages={
+                              canSteerEmptyQueue ? steerQueuedMessagesStable : undefined
+                            }
+                            onResume={onResume}
+                            onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
+                            onInterrupt={handleInterruptPrimaryActionStable}
+                            compactBeforeSendTokens={props.resumeCompactionTokens}
+                            hideCompactToggle={dictationTakesFooter}
+                            keepFullHistory={props.keepFullHistory}
+                            onToggleKeepFullHistory={props.onToggleKeepFullHistory}
+                          >
+                            {speechInput.available ? (
+                              <>
+                                <ComposerSpeechRecordingPill
+                                  state={speechInput.state}
+                                  progress={null}
+                                  finishShortcutLabel={dictationShortcutLabel}
+                                  cancelShortcutLabel="Esc"
+                                  level={speechInput.level}
+                                  recordingStartedAt={speechInput.recordingStartedAt}
+                                  disabled={dictationDisabled}
+                                  onStart={() => void speechInput.start()}
+                                  onStop={() => void speechInput.stop()}
+                                  onCancel={() => speechInput.cancel()}
+                                  onSkipPostProcessing={() => speechInput.skipPostProcessing()}
+                                />
+                                <ComposerSpeechButton
+                                  state={speechInput.state}
+                                  shortcutLabel={dictationShortcutLabel}
+                                  disabled={dictationDisabled}
+                                  onStart={() => void speechInput.start()}
+                                />
+                              </>
+                            ) : null}
+                            <VoiceInputSetup
+                              environmentId={speechInput.transcriptionEnvironmentId}
+                              open={speechInput.setup.open}
+                              step={speechInput.setup.step}
+                              status={speechInput.status}
+                              model={speechInput.setup.model}
+                              language={speechInput.setup.language}
+                              downloading={speechInput.setup.downloading}
+                              error={speechInput.setup.error}
+                              onOpenChange={speechInput.setup.setOpen}
+                              onRetryCatalog={speechInput.setup.retryCatalog}
+                              onDownload={() => void speechInput.setup.download()}
+                              onCancelDownload={() => void speechInput.setup.cancelDownload()}
+                              onStartRecording={() => void speechInput.setup.startRecording()}
+                            />
+                          </ComposerFooterPrimaryActions>
+                        </div>
+                      </div>
+                    </div>
+                    {!dictationTakesFooter && isComposerTelemetryWrapped && !hiddenThread ? (
+                      <div
+                        data-composer-telemetry-wrap-row="true"
+                        className="flex min-w-0 w-full items-center justify-end overflow-x-clip border-t border-border/25 pt-1"
+                      >
                         <ComposerLiveTelemetryStrip
                           placement="inline"
                           threadId={activeThreadId ?? routeThreadRef.threadId}
@@ -4669,147 +4789,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           selectedProvider={selectedProvider ?? null}
                           className="ms-0"
                         />
-                      ) : null}
-                      {!dictationTakesFooter &&
-                      !showProviderUnavailable &&
-                      compatibleRuntimeModeOptions.length > 0 ? (
-                        <ComposerFooterModeControls
-                          runtimeMode={compatibleRuntimeMode}
-                          runtimeModeOptions={compatibleRuntimeModeOptions}
-                          size="sm"
-                          hidden={dictationTakesFooter || composerControlsCollapsed}
-                          accessDisplay="icon"
-                          emphasized={compatibleRuntimeMode !== props.defaultRuntimeMode}
-                          readOnlyBtwLock={props.readOnlyBtwLock === true}
-                          chiefWorkspaceMode={chiefWorkspaceMode}
-                          onRuntimeModeChange={handleEffectiveRuntimeModeChange}
-                        />
-                      ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+                {showInlineRestingControls ? (
+                  <div className="h-8">
+                    <div
+                      ref={setInlineRestingControlsHost}
+                      className="absolute bottom-2 inset-x-4 min-w-0"
+                    >
                       <div
-                        data-pmx-composer-primary-cluster="true"
-                        className="inline-flex shrink-0 items-center gap-1.5"
+                        ref={attachRestingComposerControls}
+                        data-chat-composer-resting-controls="true"
+                        aria-hidden={restingControlsVisible ? undefined : true}
+                        inert={restingControlsVisible ? undefined : true}
+                        className={cn(
+                          "relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
+                          !restingControlsVisible && "invisible",
+                        )}
                       >
-                        <ComposerFooterPrimaryActions
-                          // Stop state belongs to one thread; the composer stays mounted across threads.
-                          key={`${environmentId}:${activeThreadId ?? "new"}`}
-                          compact={isComposerPrimaryActionsCompact}
-                          canOperateThread={canOperateThread}
-                          pendingAction={pendingPrimaryAction}
-                          hidePendingActionButtons={pendingUserInputs.length > 0}
-                          isRunning={isTurnRunningForComposer}
-                          canInterrupt={canInterrupt}
-                          runId={activeThread?.runtime?.activeRunId ?? null}
-                          followUpBehavior={followUpBehavior}
-                          canSteer={canSteer}
-                          sendShortcutLabel={primarySendShortcutLabel}
-                          alternateShortcutLabel={alternateShortcutLabel}
-                          stopShortcutLabel={stopShortcutLabel}
-                          escStopArmed={escStopArmed}
-                          queuedCount={canSteerEmptyQueue ? steerableQueuedCount : 0}
-                          voiceInputActive={voiceInputActive}
-                          isSendBusy={isSendBusy}
-                          isSendHeld={composerSendHeld}
-                          sendDisabledReason={primaryActionSendDisabledReason}
-                          isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
-                          isPreparingWorktree={isPreparingWorktree}
-                          hasSendableContent={hasMessageToSend || voiceInputActive}
-                          canResume={showResumeAction}
-                          preserveComposerFocusOnPointerDown={isMobileViewport}
-                          isEditingQueuedMessage={isEditingQueuedMessage}
-                          onSubmitMessage={handleSubmitMessageStable}
-                          onAlternateSubmitMessage={handleAlternateSubmitMessageStable}
-                          onSteerQueuedMessages={
-                            canSteerEmptyQueue ? steerQueuedMessagesStable : undefined
-                          }
-                          onResume={onResume}
-                          onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
-                          onInterrupt={handleInterruptPrimaryActionStable}
-                          compactBeforeSendTokens={props.resumeCompactionTokens}
-                          hideCompactToggle={dictationTakesFooter}
-                          keepFullHistory={props.keepFullHistory}
-                          onToggleKeepFullHistory={props.onToggleKeepFullHistory}
-                        >
-                          {speechInput.available ? (
-                            <>
-                              <ComposerSpeechRecordingPill
-                                state={speechInput.state}
-                                progress={null}
-                                finishShortcutLabel={dictationShortcutLabel}
-                                cancelShortcutLabel="Esc"
-                                level={speechInput.level}
-                                recordingStartedAt={speechInput.recordingStartedAt}
-                                disabled={dictationDisabled}
-                                onStart={() => void speechInput.start()}
-                                onStop={() => void speechInput.stop()}
-                                onCancel={() => speechInput.cancel()}
-                                onSkipPostProcessing={() => speechInput.skipPostProcessing()}
-                              />
-                              <ComposerSpeechButton
-                                state={speechInput.state}
-                                shortcutLabel={dictationShortcutLabel}
-                                disabled={dictationDisabled}
-                                onStart={() => void speechInput.start()}
-                              />
-                            </>
-                          ) : null}
-                          <VoiceInputSetup
-                            environmentId={speechInput.transcriptionEnvironmentId}
-                            open={speechInput.setup.open}
-                            step={speechInput.setup.step}
-                            status={speechInput.status}
-                            model={speechInput.setup.model}
-                            language={speechInput.setup.language}
-                            downloading={speechInput.setup.downloading}
-                            error={speechInput.setup.error}
-                            onOpenChange={speechInput.setup.setOpen}
-                            onRetryCatalog={speechInput.setup.retryCatalog}
-                            onDownload={() => void speechInput.setup.download()}
-                            onCancelDownload={() => void speechInput.setup.cancelDownload()}
-                            onStartRecording={() => void speechInput.setup.startRecording()}
-                          />
-                        </ComposerFooterPrimaryActions>
+                        {composerControls}
                       </div>
                     </div>
                   </div>
-                  {!dictationTakesFooter && isComposerTelemetryWrapped && !hiddenThread ? (
-                    <div
-                      data-composer-telemetry-wrap-row="true"
-                      className="flex min-w-0 w-full items-center justify-end overflow-x-clip border-t border-border/25 pt-1"
-                    >
-                      <ComposerLiveTelemetryStrip
-                        placement="inline"
-                        threadId={activeThreadId ?? routeThreadRef.threadId}
-                        contextWindow={props.contextWindow ?? null}
-                        providerStatuses={providerStatuses}
-                        selectedModelId={reportedModelSelection?.model ?? selectedModel ?? null}
-                        selectedProvider={selectedProvider ?? null}
-                        className="ms-0"
-                      />
-                    </div>
-                  ) : null}
-                </div>
-              )}
-              {showInlineRestingControls ? (
-                <div className="h-8">
-                  <div
-                    ref={setInlineRestingControlsHost}
-                    className="absolute bottom-2 inset-x-4 min-w-0"
-                  >
-                    <div
-                      ref={attachRestingComposerControls}
-                      data-chat-composer-resting-controls="true"
-                      aria-hidden={restingControlsVisible ? undefined : true}
-                      inert={restingControlsVisible ? undefined : true}
-                      className={cn(
-                        "relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
-                        !restingControlsVisible && "invisible",
-                      )}
-                    >
-                      {composerControls}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
           </ComposerSurface.Main>
         </div>

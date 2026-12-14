@@ -1,4 +1,5 @@
 import {
+  isStaleIdleStreamSessionError,
   latestExecutedRun,
   latestRootProviderFailure,
   latestRootProviderFailureItem,
@@ -437,7 +438,14 @@ export function deriveThreadStructureRuntime(
   const activeRunId =
     latestMatchingRun(projection, (run) => INTERRUPTIBLE_RUN_STATUSES.has(run.status))?.id ?? null;
   const failureItem = latestRootProviderFailureItem(latestRunProjection, projection.turnItems);
-  const sessionError = providerSession?.lastError ?? null;
+  const latestExecutedStatus = latestExecutedRun(projection.runs)?.status ?? null;
+  const rawSessionError = providerSession?.lastError ?? null;
+  const sessionError =
+    failureItem === null &&
+    (latestRunProjection?.status === "completed" || latestExecutedStatus === "completed") &&
+    isStaleIdleStreamSessionError(rawSessionError)
+      ? null
+      : rawSessionError;
   return {
     status: usageLimitedRun
       ? "failed"
@@ -451,7 +459,9 @@ export function deriveThreadStructureRuntime(
         : DateTime.formatIso(orchestrationV2RunWorkStartedAt(liveActivityRun)),
     providerInstanceId: projection.thread.providerInstanceId,
     providerName: providerSession?.driver ?? null,
-    ...threadErrorSummary(failureItem?.failure ?? null, sessionError),
+    ...threadErrorSummary(failureItem?.failure ?? null, sessionError, {
+      latestRunStatus: latestRunProjection?.status ?? latestExecutedStatus,
+    }),
     lastErrorSource: threadErrorSource(failureItem, sessionError, projection),
   };
 }

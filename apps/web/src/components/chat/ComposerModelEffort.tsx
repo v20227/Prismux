@@ -1243,7 +1243,7 @@ function ComposerUnifiedOptionsFooterBody(props: {
             disabled={locked}
             locale={sliderLocale}
             label={gt("Reasoning effort")}
-            showStops
+            showStops={false}
             showRunner
             runnerPreference={reasoningSliderConfig?.preference}
             runnerSizePercent={reasoningSliderConfig?.runnerSizePercent}

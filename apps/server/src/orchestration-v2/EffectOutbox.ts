@@ -6,6 +6,7 @@ import {
   ModelSelection,
   NodeId,
   NonNegativeInt,
+  ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
   RunAttemptId,
@@ -16,6 +17,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TrimmedNonEmptyString,
 } from "@prismux/core-contracts";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@prismux/core-shared/nodeSqliteClient";
@@ -145,6 +147,19 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
   }),
+  Schema.Struct({
+    type: Schema.Literal("worktree.reclaim"),
+    projectId: ProjectId,
+    worktreePath: TrimmedNonEmptyString,
+    baseRepoRoot: Schema.optional(TrimmedNonEmptyString),
+    branch: Schema.optional(Schema.NullOr(Schema.String)),
+    reason: Schema.Literals([
+      "task_finalized",
+      "task_cancelled",
+      "thread_archived",
+      "thread_deleted",
+    ]),
+  }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
@@ -160,6 +175,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "attachment.cleanup",
   "thread-title.generate",
   "delegated-tasks.stop",
+  "worktree.reclaim",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [

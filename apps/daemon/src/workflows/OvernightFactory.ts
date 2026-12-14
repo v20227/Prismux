@@ -71,9 +71,11 @@ const execFileAsync = promisify(execFile);
 
 export const OVERNIGHT_FACTORY_MILESTONE = "M5" as const;
 export const DEFAULT_STALE_FACTORY_WORKTREE_AGE_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_FACTORY_WORKTREE_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface StaleFactoryWorktreesSweepResult {
   scannedDir: string;
+  scannedDirs?: string[];
   removedPaths: string[];
   freedBytes: number;
   errors: string[];
@@ -197,12 +199,13 @@ export function resolveFactoryWorktreeRootForRepo(repoPath: string): string {
 }
 
 /**
- * Sweeps crashed `%TEMP%\prismux-factory-worktrees\*` directories older than `maxAgeMs`
- * (default 24h) asynchronously without following symlinks outside the base directory.
+ * Sweeps crashed factory worktree directories older than `maxAgeMs` (default 24h)
+ * across the base temp dir and any resolved `factory-jobs` roots without following symlinks.
  */
 export async function sweepStaleFactoryWorktrees(
   options: {
     baseDir?: string;
+    extraDirs?: readonly string[];
     maxAgeMs?: number;
     nowMs?: number;
   } = {},
@@ -214,33 +217,85 @@ export async function sweepStaleFactoryWorktrees(
   const errors: string[] = [];
   let freedBytes = 0;
 
-  let entries: string[];
-  try {
-    entries = await readdirAsync(baseDir);
-  } catch {
-    return { scannedDir: baseDir, removedPaths, freedBytes, errors };
+  const seenDirs = new Set<string>();
+  const dirsToScan: string[] = [];
+  for (const rawDir of [baseDir, ...(options.extraDirs ?? [])]) {
+    const resolvedDir = resolve(rawDir);
+    const key = process.platform === "win32" ? resolvedDir.toLowerCase() : resolvedDir;
+    if (seenDirs.has(key)) continue;
+    seenDirs.add(key);
+    dirsToScan.push(resolvedDir);
   }
 
-  for (const name of entries) {
-    const fullPath = join(baseDir, name);
+  for (const scanDir of dirsToScan) {
+    let entries: string[];
     try {
-      const st = await lstatAsync(fullPath);
-      if (st.isSymbolicLink()) {
-        continue;
+      entries = await readdirAsync(scanDir);
+    } catch {
+      continue;
+    }
+
+    for (const name of entries) {
+      const fullPath = join(scanDir, name);
+      try {
+        const st = await lstatAsync(fullPath);
+        if (st.isSymbolicLink()) {
+          continue;
+        }
+        if (nowMs - st.mtimeMs < maxAgeMs) {
+          continue;
+        }
+        const bytes = st.isDirectory() ? await computeEntryBytesSafe(fullPath) : st.size;
+        await rmAsync(fullPath, { recursive: true, force: true });
+        removedPaths.push(fullPath);
+        freedBytes += bytes;
+      } catch (err) {
+        errors.push(`${fullPath}: ${err instanceof Error ? err.message : String(err)}`);
       }
-      if (nowMs - st.mtimeMs < maxAgeMs) {
-        continue;
-      }
-      const bytes = st.isDirectory() ? await computeEntryBytesSafe(fullPath) : st.size;
-      await rmAsync(fullPath, { recursive: true, force: true });
-      removedPaths.push(fullPath);
-      freedBytes += bytes;
-    } catch (err) {
-      errors.push(`${fullPath}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  return { scannedDir: baseDir, removedPaths, freedBytes, errors };
+  return { scannedDir: baseDir, scannedDirs: dirsToScan, removedPaths, freedBytes, errors };
+}
+
+/** Discovers existing `factory-jobs` directories under Prismux's configured worktree roots. */
+async function discoverConfiguredFactoryJobDirs(repoPaths: Iterable<string>): Promise<string[]> {
+  const dirs = new Set<string>();
+  for (const repoPath of repoPaths) {
+    if (repoPath.trim().length > 0) {
+      dirs.add(resolveFactoryWorktreeRootForRepo(repoPath));
+    }
+  }
+  const home = homedir();
+  const prismuxHome = process.env["PRISMUX_HOME"]?.trim() || join(home, `.${BRAND.appSlug}`);
+  const rootsToProbe = [join(prismuxHome, "worktrees")];
+  const { mode, customDir } = readPrismuxWorktreeSettings();
+  if (mode === "custom" && customDir !== "") {
+    const expanded =
+      customDir.startsWith("~/") || customDir.startsWith("~\\")
+        ? join(home, customDir.slice(2))
+        : customDir === "~"
+          ? home
+          : customDir;
+    if (isAbsolute(expanded)) {
+      rootsToProbe.push(resolve(expanded));
+    }
+  }
+  for (const root of rootsToProbe) {
+    let repoDirs: string[];
+    try {
+      repoDirs = await readdirAsync(root);
+    } catch {
+      continue;
+    }
+    for (const entry of repoDirs) {
+      const candidate = join(root, entry, "factory-jobs");
+      if (existsSync(candidate)) {
+        dirs.add(candidate);
+      }
+    }
+  }
+  return [...dirs];
 }
 
 export type FactoryInboundMode = "gmail-oauth2" | "imap";
@@ -2360,6 +2415,9 @@ export class OvernightFactory {
 
   private readonly processedMessageIds = new Set<string>();
   private readonly inFlightMessageIds = new Set<string>();
+  private readonly trackedRepoPaths = new Set<string>();
+  private worktreeSweepTimer: ReturnType<typeof setInterval> | null = null;
+  private worktreeSweepInFlight = false;
 
   constructor(options?: Partial<FactoryInboundConfig> | OvernightFactoryOptions) {
     const opts: OvernightFactoryOptions = options ?? {};
@@ -2439,15 +2497,71 @@ export class OvernightFactory {
     return this.worktreeBaseDir ?? join(tmpdir(), `${BRAND.appSlug}-factory-worktrees`);
   }
 
+  trackRepoPath(repoPath: string): void {
+    const trimmed = repoPath.trim();
+    if (trimmed.length > 0) {
+      this.trackedRepoPaths.add(resolve(trimmed));
+    }
+  }
+
   async sweepStaleWorktrees(options?: {
     maxAgeMs?: number;
     nowMs?: number;
+    repoPaths?: readonly string[];
+    extraDirs?: readonly string[];
   }): Promise<StaleFactoryWorktreesSweepResult> {
+    const repoPaths = new Set<string>(this.trackedRepoPaths);
+    for (const target of Object.values(this.repos)) {
+      if (target.repoPath) repoPaths.add(resolve(target.repoPath));
+    }
+    if (this.defaultRepoTarget?.repoPath) {
+      repoPaths.add(resolve(this.defaultRepoTarget.repoPath));
+    }
+    for (const repoPath of options?.repoPaths ?? []) {
+      if (repoPath.trim().length > 0) repoPaths.add(resolve(repoPath));
+    }
+    const discoveredFactoryDirs =
+      this.worktreeBaseDir !== undefined &&
+      (options?.repoPaths === undefined || options.repoPaths.length === 0) &&
+      repoPaths.size === 0
+        ? []
+        : await discoverConfiguredFactoryJobDirs(repoPaths);
+    const extraDirs = [...discoveredFactoryDirs, ...(options?.extraDirs ?? [])];
     return sweepStaleFactoryWorktrees({
       baseDir: this.getWorktreeBaseDir(),
+      ...(extraDirs.length > 0 ? { extraDirs } : {}),
       ...(options?.maxAgeMs !== undefined ? { maxAgeMs: options.maxAgeMs } : {}),
       ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
     });
+  }
+
+  /** Starts periodic stale factory worktree sweeping with non-overlapping guard. */
+  startPeriodicWorktreeSweep(
+    intervalMs: number = DEFAULT_FACTORY_WORKTREE_SWEEP_INTERVAL_MS,
+    options?: { readonly maxAgeMs?: number; readonly repoPaths?: readonly string[] },
+  ): void {
+    this.stopPeriodicWorktreeSweep();
+    const safeIntervalMs = Math.max(1_000, Math.floor(intervalMs));
+    this.worktreeSweepTimer = setInterval(() => {
+      if (this.worktreeSweepInFlight) return;
+      this.worktreeSweepInFlight = true;
+      void this.sweepStaleWorktrees(options)
+        .catch(() => {
+          // Non-fatal periodic worktree sweep
+        })
+        .finally(() => {
+          this.worktreeSweepInFlight = false;
+        });
+    }, safeIntervalMs);
+    this.worktreeSweepTimer.unref?.();
+  }
+
+  /** Stops any active periodic stale factory worktree sweep timer. */
+  stopPeriodicWorktreeSweep(): void {
+    if (this.worktreeSweepTimer !== null) {
+      clearInterval(this.worktreeSweepTimer);
+      this.worktreeSweepTimer = null;
+    }
   }
 
   async pollInbound(
@@ -2940,6 +3054,7 @@ export class OvernightFactory {
       email.receivedAt ?? startedAt,
     );
 
+    this.trackRepoPath(repoTarget.repoPath);
     const defaultProjectWorktreeRoot = resolveFactoryWorktreeRootForRepo(repoTarget.repoPath);
     const worktreeRoot = this.worktreeBaseDir ?? defaultProjectWorktreeRoot;
     const worktreePath = runOptions?.worktreePath ?? join(worktreeRoot, jobId);

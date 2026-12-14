@@ -44,16 +44,33 @@ export function latestRootProviderFailureItem(
   return latest;
 }
 
+export const STALE_EVENT_STREAM_CLOSED_PREFIX = "The provider event stream closed unexpectedly";
+
+/** Identifies stale idle provider stream-close banners emitted after a completed turn. */
+export function isStaleIdleStreamSessionError(sessionError: string | null | undefined): boolean {
+  return (
+    typeof sessionError === "string" &&
+    sessionError.trimStart().startsWith(STALE_EVENT_STREAM_CLOSED_PREFIX)
+  );
+}
+
 export function threadErrorSummary(
   failure: OrchestrationV2ProviderFailure | null,
   sessionError: string | null,
+  options?: { readonly latestRunStatus?: OrchestrationV2Run["status"] | "idle" | null },
 ) {
+  const effectiveSessionError =
+    failure === null &&
+    options?.latestRunStatus === "completed" &&
+    isStaleIdleStreamSessionError(sessionError)
+      ? null
+      : sessionError;
   const currentFailure =
-    sessionError !== null && sessionError !== failure?.message ? null : failure;
+    effectiveSessionError !== null && effectiveSessionError !== failure?.message ? null : failure;
   return {
     usageLimitResetAt:
       currentFailure?.class === "usage_limit" ? (currentFailure.resetAt ?? null) : null,
-    lastError: sessionError ?? failure?.message ?? null,
+    lastError: effectiveSessionError ?? failure?.message ?? null,
     lastErrorClass: currentFailure?.class ?? null,
     lastErrorCode: currentFailure?.code ?? null,
   };

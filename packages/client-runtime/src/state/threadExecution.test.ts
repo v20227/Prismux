@@ -239,6 +239,37 @@ describe("thread execution presentation", () => {
     ).toMatchObject({ status: "running", lastError: null, lastErrorClass: null });
   });
 
+  it("suppresses stale idle event-stream session errors when the latest executed run completed", () => {
+    const completed = { ...run("done-1", 1, "completed"), completedAt: now };
+    const staleStreamError =
+      "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.";
+    const runtime = deriveThreadRuntime({
+      ...v2Projection,
+      runs: [completed],
+      turnItems: [],
+      providerSessions: [
+        {
+          id: ProviderSessionId.make("stale-session"),
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: v2Projection.thread.providerInstanceId,
+          status: "error" as const,
+          cwd: "/repo",
+          model: null,
+          capabilities: {} as never,
+          createdAt: now,
+          updatedAt: now,
+          lastError: staleStreamError,
+        },
+      ],
+    });
+    expect(runtime).toMatchObject({
+      status: "completed",
+      lastError: null,
+      lastErrorSource: null,
+      lastErrorClass: null,
+    });
+  });
+
   it.each([
     {
       name: "a provider without native resume",

@@ -93,12 +93,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
       return;
     }
     setSelectedIndicatorTop(selectedItem.offsetTop + selectedItem.offsetHeight / 2 - 10);
-  }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Adding, removing or reordering providers moves the selected item, so the indicator re-measures.
-    props.instanceEntries,
-    props.selectedInstanceId,
-    showFavorites,
-  ]);
+    selectedItem.scrollIntoView?.({ block: "nearest" });
+  }, [props.instanceEntries, props.selectedInstanceId, showFavorites]);
 
   return (
     <Toolbar.Root
@@ -124,8 +120,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           {selectedIndicatorTop !== null ? (
             <div
               data-model-picker-selected-indicator="true"
-              className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-primary transition-[top] duration-200 ease-out"
-              style={{ top: selectedIndicatorTop }}
+              className="pointer-events-none absolute top-0 right-1 z-10 h-5 w-0.75 rounded-full bg-primary transition-transform duration-150 ease-out will-change-transform"
+              style={{ transform: `translate3d(0, ${selectedIndicatorTop}px, 0)` }}
             />
           ) : null}
           {showFavorites ? (

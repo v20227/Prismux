@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { resolveSeasonalSnapshot } from "@prismux/appearance";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- unit test reads local component source to guard Rules-of-Hooks ordering
 import * as NodeFS from "node:fs";
@@ -7,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clampMascotPositionRatio,
+  computeMascotPropVisitRatio,
   deriveMascotFsmState,
   getMascotRenderSpec,
   MASCOT_ATLAS_COLUMNS,
@@ -19,6 +22,7 @@ import {
   shouldHideComposerMascot,
   shouldSuspendMascotAnimation,
 } from "./composerMascotFsm";
+import { ComposerMascotSpeechBubble } from "./ComposerMascotRoofStage";
 
 const BASE_INPUTS = {
   isWorking: false,
@@ -363,5 +367,60 @@ describe("composerMascotFsm", () => {
     expect(afterEarlyReturn).not.toMatch(
       /\buse(?:Effect|State|Ref|Memo|Callback|SyncExternalStore|LayoutEffect)\s*\(/,
     );
+  });
+
+  it("computes exact non-overlapping left-edge prop visit ratio across container widths and mascot sizes", () => {
+    for (const stageWidthPx of [360, 560, 640, 920]) {
+      for (const mascotSizePx of [48, 64, 80]) {
+        const propWidthPx = 60;
+        const propAnchorXRatio = 0.84;
+        const visitRatio = computeMascotPropVisitRatio({
+          propAnchorXRatio,
+          propWidthPx,
+          stageWidthPx,
+          mascotSizePx,
+        });
+        const propLeftPx = propAnchorXRatio * stageWidthPx - propWidthPx / 2;
+        const petRightPx = visitRatio * stageWidthPx + mascotSizePx;
+        expect(visitRatio).toBeGreaterThanOrEqual(MASCOT_MIN_POSITION_RATIO);
+        expect(visitRatio).toBeLessThanOrEqual(MASCOT_MAX_POSITION_RATIO);
+        expect(petRightPx).toBeLessThanOrEqual(propLeftPx);
+      }
+    }
+  });
+
+  it("destroys the unstable renderSpec effect dependency bug and registers bidirectional prop summoning", () => {
+    const src = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "ComposerMascotRoofStage.tsx"),
+      "utf8",
+    );
+    // Canvas loop effect must destructure primitives instead of depending on unstable renderSpec object
+    expect(src).not.toMatch(/mountMascotCanvasLoop[\s\S]*?\[[^\]]*\brenderSpec\b[^\]]*\]/);
+    expect(src).toContain("renderAtlasPack");
+    expect(src).toContain("renderRow");
+    expect(src).toContain("renderFrameCount");
+    expect(src).toContain("renderFps");
+    expect(src).toContain("registerActiveComposerMascot");
+    expect(src).toContain("data-composer-mascot-play-mode=");
+  });
+
+  it("renders cute pet-owned horizontal speech bubble with pointer triangle, action label, and pop animation", () => {
+    const html = renderToStaticMarkup(
+      createElement(ComposerMascotSpeechBubble, {
+        message: "🧨 戴好福字帽啦！本喵帮主人点亮红灯笼放烟花～",
+        actionLabel: "摇灯笼放烟花",
+        accentColor: "#D97757",
+        positionRatio: 0.69,
+      }),
+    );
+    expect(html).toContain('data-pmx-pet-speech-bubble="1"');
+    expect(html).toContain("w-max");
+    expect(html).toContain("max-w-[230px]");
+    expect(html).toContain("whitespace-normal");
+    expect(html).toContain("rounded-2xl");
+    expect(html).toContain("pmx-pet-bubble-pop");
+    expect(html).toContain('data-pmx-pet-bubble-pointer="1"');
+    expect(html).toContain("摇灯笼放烟花");
+    expect(html).toContain("本喵帮主人点亮红灯笼放烟花");
   });
 });

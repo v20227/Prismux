@@ -1,7 +1,7 @@
 import { GTProvider, initializeGT } from "gt-react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { CHATGPT_USAGE_LIMIT_CODE } from "@prismux/core-shared/usageLimits";
 
 import {
@@ -116,4 +116,71 @@ describe("ThreadErrorBanner", () => {
     expect(html).toContain("ChatGPT usage limit reached");
     expect(html).toContain('data-variant="warning"');
   });
+
+  it("persists dismissed banner keys in localStorage across reloads with FIFO cap of 200", async () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: (index: number) => [...store.keys()][index] ?? null,
+      get length() {
+        return store.size;
+      },
+    } satisfies Storage;
+    vi.stubGlobal("localStorage", fakeStorage);
+    try {
+      vi.resetModules();
+      const firstLoad = await import("./ThreadErrorBanner");
+      const oldestKey = firstLoad.getThreadErrorBannerKey("env:thread-0", "err-0", "src-0");
+      firstLoad.dismissThreadErrorBannerForSession(oldestKey);
+      for (let i = 1; i <= 200; i++) {
+        firstLoad.dismissThreadErrorBannerForSession(
+          firstLoad.getThreadErrorBannerKey(`env:thread-${i}`, `err-${i}`, `src-${i}`),
+        );
+      }
+      const newestKey = firstLoad.getThreadErrorBannerKey("env:thread-200", "err-200", "src-200");
+
+      const persistedRaw = store.get("prismux.dismissedThreadErrorBanners.v1");
+      expect(persistedRaw).toBeDefined();
+      expect(JSON.parse(persistedRaw!)).toHaveLength(200);
+
+      // Simulate full page reload by re-importing with fresh in-memory state.
+      vi.resetModules();
+      const afterReload = await import("./ThreadErrorBanner");
+      expect(afterReload.isThreadErrorBannerDismissedForSession(newestKey)).toBe(true);
+      expect(afterReload.isThreadErrorBannerDismissedForSession(oldestKey)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back safely to in-memory dismissal when localStorage throws", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    });
+    try {
+      const key = getThreadErrorBannerKey("env:thread-throw", "err", "src");
+      expect(() => dismissThreadErrorBannerForSession(key)).not.toThrow();
+      expect(isThreadErrorBannerDismissedForSession(key)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });

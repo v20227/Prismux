@@ -4,7 +4,12 @@
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { SeasonalParticleKind, SeasonalSceneSnapshot } from "@prismux/appearance";
+import type {
+  FestivalId,
+  SeasonalAccumulationKind,
+  SeasonalParticleKind,
+  SeasonalSceneSnapshot,
+} from "@prismux/appearance";
 import { observeResize } from "~/lib/observeResize";
 import { SeasonalPropArtwork } from "./SeasonalPropArtworks";
 import { emitRoofParticleLanding } from "./seasonalPhysicsEngine";
@@ -16,6 +21,8 @@ import {
 } from "./seasonalSceneBridge";
 
 export const DEFAULT_ROOF_PROP_ANCHOR_X_RATIO = 0.84;
+export const DEFAULT_ROOF_PROP_WIDTH_PX = 60;
+export const PROP_INTERACTION_BURST_MS = 2_800;
 export const AMBIENT_CANVAS_HEIGHT_PX = 112;
 export const MAX_AMBIENT_PARTICLES = 22;
 export const AMBIENT_DEPTH_LAYERS = 3;
@@ -96,7 +103,75 @@ const DEPTH_PROFILES: readonly [DepthLayerProfile, DepthLayerProfile, DepthLayer
   },
 ];
 
+export type AmbientStampKind = SeasonalParticleKind | "christmas-sparkles" | "qingming-mist";
+
+export interface AmbientParticleTrackPlan {
+  readonly primaryKind: AmbientStampKind;
+  readonly secondaryKind: AmbientStampKind | null;
+  readonly primaryShare: number;
+  readonly isDualTrack: boolean;
+}
+
+/**
+ * Resolves single-track (base season) vs dual-track (active festival + base season)
+ * ambient particles within the <= 22 particle budget.
+ */
+export function resolveAmbientParticleTracks(
+  seasonParticleKind: SeasonalParticleKind,
+  festivalParticleKind: SeasonalParticleKind,
+  festivalId: FestivalId | null,
+): AmbientParticleTrackPlan {
+  if (festivalId === null) {
+    return {
+      primaryKind: seasonParticleKind,
+      secondaryKind: null,
+      primaryShare: 1,
+      isDualTrack: false,
+    };
+  }
+  if (festivalId === "qingming") {
+    return {
+      primaryKind: "willow-rain",
+      secondaryKind: "qingming-mist",
+      primaryShare: 0.6,
+      isDualTrack: true,
+    };
+  }
+  if (festivalParticleKind === seasonParticleKind) {
+    return {
+      primaryKind: festivalId === "christmas" ? "christmas-sparkles" : festivalParticleKind,
+      secondaryKind: festivalId === "christmas" ? "snow" : "starlight",
+      primaryShare: 0.58,
+      isDualTrack: true,
+    };
+  }
+  return {
+    primaryKind: festivalParticleKind,
+    secondaryKind: seasonParticleKind,
+    primaryShare: 0.6,
+    isDualTrack: true,
+  };
+}
+
+/** Splits a total particle budget (<= MAX_AMBIENT_PARTICLES) across primary & secondary tracks. */
+export function allocateDualTrackCounts(
+  totalParticles: number,
+  plan: AmbientParticleTrackPlan,
+): { readonly primary: number; readonly secondary: number } {
+  const clampedTotal = Math.max(0, Math.min(MAX_AMBIENT_PARTICLES, Math.round(totalParticles)));
+  if (!plan.isDualTrack || plan.secondaryKind === null || clampedTotal <= 1) {
+    return { primary: clampedTotal, secondary: 0 };
+  }
+  const primary = Math.max(
+    1,
+    Math.min(clampedTotal - 1, Math.round(clampedTotal * plan.primaryShare)),
+  );
+  return { primary, secondary: clampedTotal - primary };
+}
+
 interface AmbientParticle {
+  track: "primary" | "secondary";
+  kind: AmbientStampKind;
   x: number;
   y: number;
   vx: number;
@@ -113,7 +188,7 @@ interface AmbientParticle {
   variantIdx: number;
 }
 
-const PARTICLE_PALETTES: Readonly<Record<SeasonalParticleKind, readonly string[]>> = {
+const PARTICLE_PALETTES: Readonly<Record<AmbientStampKind, readonly string[]>> = {
   sakura: ["#fbcfe8", "#f9a8d4", "#ffe4e6", "#f472b6"],
   fireflies: ["#fef08a", "#fde047", "#7dd3fc", "#bef264"],
   "maple-leaves": ["#dc2626", "#ea580c", "#f59e0b", "#b91c1c"],
@@ -121,6 +196,7 @@ const PARTICLE_PALETTES: Readonly<Record<SeasonalParticleKind, readonly string[]
   fireworks: ["#ef4444", "#fbbf24", "#fde047", "#f472b6"],
   "lantern-sparks": ["#fb923c", "#fde047", "#fef3c7", "#f97316"],
   "willow-rain": ["#6ee7b7", "#a7f3d0", "#bae6fd", "#34d399"],
+  "qingming-mist": ["#a7f3d0", "#bae6fd", "#6ee7b7", "#9ab8ae"],
   "river-petals": ["#34d399", "#fbbf24", "#7dd3fc", "#6ee7b7"],
   starlight: ["#c4b5fd", "#f472b6", "#fef08a", "#93c5fd"],
   osmanthus: ["#fde047", "#fbbf24", "#fef9c3", "#f59e0b"],
@@ -129,15 +205,20 @@ const PARTICLE_PALETTES: Readonly<Record<SeasonalParticleKind, readonly string[]
   hearts: ["#fb7185", "#f43f5e", "#fda4af", "#e11d48"],
   "pastel-sparkles": ["#c084fc", "#6ee7b7", "#fbcfe8", "#fde047"],
   "spooky-bats": ["#f97316", "#a855f7", "#fde047", "#c084fc"],
+  "christmas-sparkles": ["#fde047", "#ef4444", "#fbbf24", "#4ade80"],
 };
 
-function isRisingParticleKind(kind: SeasonalParticleKind): boolean {
+function isRisingParticleKind(kind: AmbientStampKind): boolean {
   return (
-    kind === "fireflies" || kind === "lantern-sparks" || kind === "hearts" || kind === "starlight"
+    kind === "fireflies" ||
+    kind === "lantern-sparks" ||
+    kind === "hearts" ||
+    kind === "starlight" ||
+    kind === "christmas-sparkles"
   );
 }
 
-function usesFlutterScale(kind: SeasonalParticleKind): boolean {
+function usesFlutterScale(kind: AmbientStampKind): boolean {
   return (
     kind === "maple-leaves" ||
     kind === "sakura" ||
@@ -147,7 +228,7 @@ function usesFlutterScale(kind: SeasonalParticleKind): boolean {
   );
 }
 
-function baseDrawSizeForKind(kind: SeasonalParticleKind): number {
+function baseDrawSizeForKind(kind: AmbientStampKind): number {
   switch (kind) {
     case "maple-leaves":
       return 14.5;
@@ -161,9 +242,12 @@ function baseDrawSizeForKind(kind: SeasonalParticleKind): number {
       return 14;
     case "willow-rain":
       return 15.5;
+    case "qingming-mist":
+      return 11.5;
     case "fireworks":
     case "starlight":
     case "pastel-sparkles":
+    case "christmas-sparkles":
       return 13.5;
     case "spooky-bats":
       return 15.5;
@@ -176,7 +260,7 @@ function baseDrawSizeForKind(kind: SeasonalParticleKind): number {
 
 function renderStampArtwork(
   ctx: CanvasRenderingContext2D,
-  kind: SeasonalParticleKind,
+  kind: AmbientStampKind,
   color: string,
   variantIdx: number,
   isDark: boolean,
@@ -403,9 +487,35 @@ function renderStampArtwork(
       break;
     }
 
+    case "qingming-mist": {
+      if (variantIdx % 2 === 0) {
+        // Soft solemn pale celadon spring-mist droplet
+        const g = ctx.createRadialGradient(-2, -2, 0.5, 0, 0, 12);
+        g.addColorStop(0, "rgba(236, 253, 245, 0.9)");
+        g.addColorStop(0.5, color);
+        g.addColorStop(1, "rgba(167, 243, 208, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Whisper-delicate pale celadon willow leaf drifting gently
+        ctx.rotate(-0.3);
+        ctx.beginPath();
+        ctx.moveTo(0, -14);
+        ctx.quadraticCurveTo(4.8, -1, 0, 14);
+        ctx.quadraticCurveTo(-4.8, -1, 0, -14);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+      break;
+    }
+
     case "fireworks":
     case "starlight":
-    case "pastel-sparkles": {
+    case "pastel-sparkles":
+    case "christmas-sparkles": {
       // Radiant 4/8-point starburst + soft colored bokeh aura
       const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 17);
       halo.addColorStop(0, "#ffffff");
@@ -426,7 +536,7 @@ function renderStampArtwork(
       ctx.closePath();
       ctx.fill();
 
-      if (kind === "fireworks") {
+      if (kind === "fireworks" || kind === "christmas-sparkles") {
         ctx.strokeStyle = "#fef9c3";
         ctx.lineWidth = 1.4;
         ctx.lineCap = "round";
@@ -602,7 +712,7 @@ interface StampSet {
   readonly soft: readonly HTMLCanvasElement[];
 }
 
-function buildStampSet(kind: SeasonalParticleKind, isDark: boolean): StampSet | null {
+function buildStampSet(kind: AmbientStampKind, isDark: boolean): StampSet | null {
   if (typeof document === "undefined") return null;
   const palette = PARTICLE_PALETTES[kind] ?? PARTICLE_PALETTES.snow;
   const crisp: HTMLCanvasElement[] = [];
@@ -648,7 +758,8 @@ function pickDepthLayer(index: number, total: number): DepthLayer {
 function spawnParticle(
   width: number,
   height: number,
-  kind: SeasonalParticleKind,
+  kind: AmbientStampKind,
+  track: "primary" | "secondary",
   layer: DepthLayer,
   randomY: boolean,
 ): AmbientParticle {
@@ -660,13 +771,17 @@ function spawnParticle(
   const baseVy =
     kind === "willow-rain"
       ? 1.15 + Math.random() * 0.75
-      : isRising
-        ? -(0.22 + Math.random() * 0.34)
-        : 0.3 + Math.random() * 0.48;
+      : kind === "qingming-mist"
+        ? 0.28 + Math.random() * 0.34
+        : isRising
+          ? -(0.22 + Math.random() * 0.34)
+          : 0.3 + Math.random() * 0.48;
   const baseVx =
     kind === "willow-rain" ? -(0.28 + Math.random() * 0.2) : (Math.random() - 0.5) * 0.42;
 
   return {
+    track,
+    kind,
     x: Math.random() * width,
     y: randomY ? Math.random() * height : isRising ? height + drawSize : -drawSize,
     vx: baseVx * profile.speedMul,
@@ -674,9 +789,9 @@ function spawnParticle(
     layer,
     scale,
     drawSize,
-    rot: kind === "willow-rain" ? 0 : Math.random() * Math.PI * 2,
+    rot: kind === "willow-rain" || kind === "qingming-mist" ? 0 : Math.random() * Math.PI * 2,
     vrot:
-      kind === "willow-rain" || kind === "fireflies"
+      kind === "willow-rain" || kind === "qingming-mist" || kind === "fireflies"
         ? 0
         : (Math.random() - 0.5) * 0.036 * profile.speedMul,
     phase: Math.random() * Math.PI * 2,
@@ -687,7 +802,12 @@ function spawnParticle(
   };
 }
 
-function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticleKind): () => void {
+function mountAmbientCanvasLoop(
+  canvas: HTMLCanvasElement,
+  trackPlan: AmbientParticleTrackPlan,
+  accumulationKind: SeasonalAccumulationKind,
+  festivalId: FestivalId | null,
+): () => void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return () => {};
 
@@ -695,7 +815,10 @@ function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticl
   const cssHeight = AMBIENT_CANVAS_HEIGHT_PX;
   let dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   let isDark = isDocumentDarkTheme();
-  let stamps = buildStampSet(kind, isDark);
+  let primaryStamps = buildStampSet(trackPlan.primaryKind, isDark);
+  let secondaryStamps = trackPlan.secondaryKind
+    ? buildStampSet(trackPlan.secondaryKind, isDark)
+    : null;
 
   const applyCanvasSize = (nextWidth: number) => {
     const clampedWidth = Math.max(180, Math.round(nextWidth));
@@ -715,23 +838,36 @@ function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticl
 
   const particles: AmbientParticle[] = [];
   const syncParticleCount = (w: number) => {
-    const target = desiredCount(w);
-    if (particles.length === 0) {
-      for (let i = 0; i < target; i += 1) {
-        particles.push(spawnParticle(w, cssHeight, kind, pickDepthLayer(i, target), true));
+    const total = desiredCount(w);
+    const { primary, secondary } = allocateDualTrackCounts(total, trackPlan);
+    particles.length = 0;
+    for (let i = 0; i < primary; i += 1) {
+      particles.push(
+        spawnParticle(
+          w,
+          cssHeight,
+          trackPlan.primaryKind,
+          "primary",
+          pickDepthLayer(i, primary),
+          true,
+        ),
+      );
+    }
+    if (trackPlan.secondaryKind !== null) {
+      for (let i = 0; i < secondary; i += 1) {
+        particles.push(
+          spawnParticle(
+            w,
+            cssHeight,
+            trackPlan.secondaryKind,
+            "secondary",
+            pickDepthLayer(i, secondary),
+            true,
+          ),
+        );
       }
-    } else if (particles.length < target) {
-      while (particles.length < target) {
-        const idx = particles.length;
-        particles.push(spawnParticle(w, cssHeight, kind, pickDepthLayer(idx, target), true));
-      }
-    } else if (particles.length > target) {
-      particles.length = target;
     }
     particles.sort((a, b) => a.layer - b.layer);
-    for (const p of particles) {
-      if (p.x > w + 16) p.x = Math.random() * w;
-    }
   };
 
   syncParticleCount(cssWidth);
@@ -752,7 +888,10 @@ function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticl
           const nextDark = isDocumentDarkTheme();
           if (nextDark !== isDark) {
             isDark = nextDark;
-            stamps = buildStampSet(kind, isDark);
+            primaryStamps = buildStampSet(trackPlan.primaryKind, isDark);
+            secondaryStamps = trackPlan.secondaryKind
+              ? buildStampSet(trackPlan.secondaryKind, isDark)
+              : null;
           }
         })
       : null;
@@ -763,8 +902,6 @@ function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticl
 
   let rafId = 0;
   let lastTs = 0;
-  const isRising = isRisingParticleKind(kind);
-  const flutter = usesFlutterScale(kind);
 
   const tick = (ts: number) => {
     if (isHostLowPowerOrOccluded()) {
@@ -787,55 +924,68 @@ function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticl
       for (let i = 0; i < particles.length; i += 1) {
         const p = particles[i];
         if (!p) continue;
+        const pRising = isRisingParticleKind(p.kind);
+        const pFlutter = usesFlutterScale(p.kind);
         const profile = DEPTH_PROFILES[p.layer];
         p.phase += p.vphase * dt;
         p.flutterPhase += 0.065 * dt;
-        const sway = kind === "willow-rain" ? 0 : Math.sin(p.phase) * profile.swayAmp;
+        const sway = p.kind === "willow-rain" ? 0 : Math.sin(p.phase) * profile.swayAmp;
         p.x += (p.vx + sway) * dt;
         p.y += p.vy * dt;
         p.rot += p.vrot * dt;
 
         const margin = p.drawSize + 10;
-        // Real-time roof collision deposition: when falling snow/leaves/petals hit the eaves,
-        // physically deposit material onto the 1D roof heightfield before recycling the particle.
-        if (!isRising && p.y >= cssHeight - 2) {
+        // Real-time roof collision deposition: dispatch by festivalId FIRST so southern-hemisphere
+        // seasons never drop festival particles (snow/osmanthus/confetti/bats/petals).
+        if (!pRising && p.y >= cssHeight - 2) {
           if (p.x >= 0 && p.x <= cssWidth) {
-            const targetAcc =
-              kind === "snow"
-                ? "winter-snow"
-                : kind === "maple-leaves" || kind === "osmanthus" || kind === "chrysanthemum"
-                  ? "autumn-leaves"
-                  : kind === "sakura" || kind === "willow-rain"
-                    ? "sakura-petals"
-                    : null;
-            if (targetAcc) {
+            if (festivalId !== null) {
               emitRoofParticleLanding({
                 xNorm: p.x / Math.max(1, cssWidth),
                 weight: 0.14 + p.layer * 0.08,
-                kind: targetAcc,
+                kind: accumulationKind,
+                festivalId,
               });
+            } else {
+              const targetAcc =
+                p.kind === "snow"
+                  ? "winter-snow"
+                  : p.kind === "maple-leaves"
+                    ? "autumn-leaves"
+                    : p.kind === "sakura"
+                      ? "sakura-petals"
+                      : null;
+              if (targetAcc) {
+                emitRoofParticleLanding({
+                  xNorm: p.x / Math.max(1, cssWidth),
+                  weight: 0.14 + p.layer * 0.08,
+                  kind: targetAcc,
+                  festivalId: null,
+                });
+              }
             }
           }
-          particles[i] = spawnParticle(cssWidth, cssHeight, kind, p.layer, false);
+          particles[i] = spawnParticle(cssWidth, cssHeight, p.kind, p.track, p.layer, false);
           continue;
         }
-        if ((isRising && p.y < -margin) || p.x < -margin - 8 || p.x > cssWidth + margin + 8) {
-          particles[i] = spawnParticle(cssWidth, cssHeight, kind, p.layer, false);
+        if ((pRising && p.y < -margin) || p.x < -margin - 8 || p.x > cssWidth + margin + 8) {
+          particles[i] = spawnParticle(cssWidth, cssHeight, p.kind, p.track, p.layer, false);
           continue;
         }
 
-        const bank = profile.softFocus ? stamps?.soft : stamps?.crisp;
+        const stampSet = p.track === "secondary" ? secondaryStamps : primaryStamps;
+        const bank = profile.softFocus ? stampSet?.soft : stampSet?.crisp;
         const stamp = bank?.[p.variantIdx % Math.max(1, bank.length)];
         if (!stamp) continue;
 
         ctx.save();
         ctx.translate(p.x, p.y);
         ctx.rotate(p.rot);
-        if (flutter) {
+        if (pFlutter) {
           const flipX = 0.48 + 0.52 * Math.abs(Math.cos(p.flutterPhase));
           ctx.scale(flipX, 1);
         }
-        const pulse = isRising ? 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(p.phase * 1.6)) : 1;
+        const pulse = pRising ? 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(p.phase * 1.6)) : 1;
         ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha * pulse));
         const halfDraw = p.drawSize / 2;
         ctx.drawImage(stamp, -halfDraw, -halfDraw, p.drawSize, p.drawSize);
@@ -856,19 +1006,40 @@ function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticl
 
 function AmbientSeasonalCanvas({
   kind,
+  seasonParticleKind,
+  accumulationKind,
+  festivalId,
   suspended,
 }: {
   readonly kind: SeasonalParticleKind;
+  readonly seasonParticleKind: SeasonalParticleKind;
+  readonly accumulationKind: SeasonalAccumulationKind;
+  readonly festivalId: FestivalId | null;
   readonly suspended: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const trackPlan = resolveAmbientParticleTracks(seasonParticleKind, kind, festivalId);
+  const { primaryKind, secondaryKind, primaryShare, isDualTrack } = trackPlan;
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives HiDPI Canvas2D 3-depth ambient particle RAF loop, ResizeObserver sizing, and theme-change stamp baking
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives HiDPI Canvas2D 3-depth single/dual-track ambient particle RAF loop and ResizeObserver sizing
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || suspended) return;
-    return mountAmbientCanvasLoop(canvas, kind);
-  }, [kind, suspended]);
+    return mountAmbientCanvasLoop(
+      canvas,
+      { primaryKind, secondaryKind, primaryShare, isDualTrack },
+      accumulationKind,
+      festivalId,
+    );
+  }, [
+    accumulationKind,
+    festivalId,
+    isDualTrack,
+    primaryKind,
+    primaryShare,
+    secondaryKind,
+    suspended,
+  ]);
 
   if (suspended) return null;
   return (
@@ -876,7 +1047,9 @@ function AmbientSeasonalCanvas({
       ref={canvasRef}
       aria-hidden="true"
       data-pmx-ambient-canvas="1"
-      data-pmx-ambient-kind={kind}
+      data-pmx-ambient-kind={primaryKind}
+      data-pmx-ambient-dual={isDualTrack ? "1" : "0"}
+      data-pmx-ambient-secondary-kind={secondaryKind ?? ""}
       data-pmx-ambient-layers={String(AMBIENT_DEPTH_LAYERS)}
       className="pointer-events-none absolute inset-x-0 bottom-0 h-[112px] w-full"
       style={{
@@ -887,6 +1060,18 @@ function AmbientSeasonalCanvas({
       }}
     />
   );
+}
+
+function mountStageWidthObserver(
+  el: HTMLDivElement,
+  onWidth: (widthPx: number) => void,
+): () => void {
+  const initial = Math.round(el.getBoundingClientRect().width);
+  if (initial > 40) onWidth(initial);
+  return observeResize(el, (entries) => {
+    const w = Math.round(entries[0]?.contentRect.width ?? 0);
+    if (w > 40) onWidth(w);
+  });
 }
 
 export interface ComposerSeasonalPropStageProps {
@@ -911,6 +1096,8 @@ export function ComposerSeasonalPropStage({
     getSeasonalBridgeState,
     getSeasonalBridgeState,
   );
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageWidthPx, setStageWidthPx] = useState<number>(640);
   const [suspended, setSuspended] = useState<boolean>(() => isHostLowPowerOrOccluded());
   const [dismissedBurstSeq, setDismissedBurstSeq] = useState(0);
   const [dismissedBubbleSeq, setDismissedBubbleSeq] = useState(0);
@@ -919,6 +1106,15 @@ export function ComposerSeasonalPropStage({
   const intensity = bridge.config.intensity;
   const shouldRender =
     !hidden && !hasTopDrawerOverlap && snapshot.active && intensity !== "badge-only";
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- tracks live roof stage width for zero-overlap pet-to-prop arrival bounds
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || !shouldRender || snapshotOverride) return;
+    return mountStageWidthObserver(el, (nextW) => {
+      setStageWidthPx((prev) => (Math.abs(prev - nextW) >= 4 ? nextW : prev));
+    });
+  }, [shouldRender, snapshotOverride]);
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- observes host low-power, occlusion, focus, visibility, and reduced-motion signals so ambient particles drop to 0 FPS immediately
   useEffect(() => {
@@ -964,19 +1160,31 @@ export function ComposerSeasonalPropStage({
       propId: `roof:${snapshot.propKind}`,
       propKind: snapshot.propKind,
       anchorXRatio: DEFAULT_ROOF_PROP_ANCHOR_X_RATIO,
+      propWidthPx: DEFAULT_ROOF_PROP_WIDTH_PX,
+      stageWidthPx,
       labelZh: snapshot.propNameZh,
       labelEn: snapshot.propNameEn,
     });
     return () => {
       registerSeasonalRoofProp(null);
     };
-  }, [shouldRender, snapshot.propKind, snapshot.propNameEn, snapshot.propNameZh, snapshotOverride]);
+  }, [
+    shouldRender,
+    snapshot.propKind,
+    snapshot.propNameEn,
+    snapshot.propNameZh,
+    snapshotOverride,
+    stageWidthPx,
+  ]);
 
   const lastSeq = bridge.lastInteraction?.seq ?? 0;
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- schedules ephemeral burst and speech-bubble auto-dismiss timers in response to external user/pet interaction events
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- schedules ephemeral burst (2.8s synced with pet play) and standalone bubble auto-dismiss timers
   useEffect(() => {
     if (lastSeq === 0 || snapshotOverride) return;
-    const burstTimer = window.setTimeout(() => setDismissedBurstSeq(lastSeq), 1_500);
+    const burstTimer = window.setTimeout(
+      () => setDismissedBurstSeq(lastSeq),
+      PROP_INTERACTION_BURST_MS,
+    );
     const bubbleTimer = window.setTimeout(() => setDismissedBubbleSeq(lastSeq), 4_200);
     return () => {
       window.clearTimeout(burstTimer);
@@ -988,23 +1196,34 @@ export function ComposerSeasonalPropStage({
 
   const isBursting =
     burstingOverride || (!snapshotOverride && lastSeq > 0 && dismissedBurstSeq !== lastSeq);
+  // Ownership rule: whenever actor==="pet" OR an active pet is mounted, the pet owns the speech bubble.
+  const suppressPropBubble =
+    bubbleOverride === undefined &&
+    (bridge.hasActivePet || bridge.lastInteraction?.actor === "pet");
   const activeBubble =
     bubbleOverride !== undefined
       ? bubbleOverride
-      : !snapshotOverride && lastSeq > 0 && dismissedBubbleSeq !== lastSeq
+      : !suppressPropBubble && !snapshotOverride && lastSeq > 0 && dismissedBubbleSeq !== lastSeq
         ? (bridge.lastInteraction?.messageZh ?? null)
         : null;
   const showAmbientParticles = intensity === "full" && !snapshotOverride;
 
   return (
     <div
+      ref={stageRef}
       data-pmx-seasonal-roof-stage="1"
       data-pmx-seasonal-prop={snapshot.propKind}
       data-pmx-seasonal-festival={snapshot.festival?.id ?? "none"}
       className="pointer-events-none absolute inset-x-0 bottom-full z-[19] h-[72px] overflow-visible select-none"
     >
       {showAmbientParticles ? (
-        <AmbientSeasonalCanvas kind={snapshot.particleKind} suspended={suspended} />
+        <AmbientSeasonalCanvas
+          kind={snapshot.particleKind}
+          seasonParticleKind={snapshot.season.particleKind}
+          accumulationKind={snapshot.accumulationKind}
+          festivalId={snapshot.festival?.id ?? null}
+          suspended={suspended}
+        />
       ) : null}
 
       {/* Interactive roof prop anchored on the right side of the composer roof */}
@@ -1016,9 +1235,13 @@ export function ComposerSeasonalPropStage({
           <div
             role="status"
             data-pmx-seasonal-bubble="1"
-            className="pointer-events-none absolute right-0 bottom-full z-30 mb-1.5 max-w-[240px] whitespace-normal rounded-xl border border-border/80 bg-popover/95 px-2.5 py-1.5 text-2xs leading-snug font-medium text-popover-foreground shadow-lg backdrop-blur-md"
+            className="pmx-pet-bubble pmx-pet-bubble-pop pointer-events-none absolute right-0 bottom-full z-30 mb-2 w-max max-w-[230px] whitespace-normal rounded-2xl border border-border/80 bg-popover/96 px-3 py-1.5 text-2xs leading-snug font-medium text-popover-foreground shadow-lg backdrop-blur-xl"
           >
-            {activeBubble}
+            <span>{activeBubble}</span>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-[5px] right-6 size-2 rotate-45 border-r border-b border-border/80 bg-popover/96"
+            />
           </div>
         ) : null}
 
@@ -1037,7 +1260,11 @@ export function ComposerSeasonalPropStage({
           }
           className="group relative flex cursor-pointer items-end justify-center rounded-lg bg-transparent p-0.5 transition-transform duration-150 hover:scale-105 active:scale-95 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         >
-          <SeasonalPropArtwork kind={snapshot.propKind} bursting={isBursting} sizePx={60} />
+          <SeasonalPropArtwork
+            kind={snapshot.propKind}
+            bursting={isBursting}
+            sizePx={DEFAULT_ROOF_PROP_WIDTH_PX}
+          />
         </button>
       </div>
     </div>

@@ -1,6 +1,6 @@
 {
   "name": "@prismux/plugin-qq",
-  "version": "0.6.0-rc.2",
+  "version": "0.6.0-rc.3",
   "private": true,
   "description": "Official optional OneBot v11 QQ private Chief Supervisor bridge & isolated group chat plugin for Prismux.",
   "files": [

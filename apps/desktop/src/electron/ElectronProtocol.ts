@@ -197,6 +197,18 @@ const proxyRequest = Effect.fn("desktop.protocol.proxyRequest")(function* (
   return withContentSecurityPolicy(response, contentSecurityPolicy);
 });
 
+const IMMUTABLE_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
+const NO_STORE_CACHE_CONTROL = "no-store";
+
+function resolveDesktopAssetCacheControl(relativePath: string, isResolvedFile: boolean): string {
+  if (!isResolvedFile) return NO_STORE_CACHE_CONTROL;
+  const normalized = relativePath.replaceAll("\\", "/");
+  if (normalized.startsWith("assets/") && !normalized.endsWith(".html")) {
+    return IMMUTABLE_ASSET_CACHE_CONTROL;
+  }
+  return NO_STORE_CACHE_CONTROL;
+}
+
 const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   request: Request,
   assetDirectory: string,
@@ -216,8 +228,9 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
     return new Response(null, { status: 404 });
   }
   const stat = yield* fileSystem.stat(assetPath).pipe(Effect.orElseSucceed(() => null));
+  const isResolvedFile = stat?.type === "File";
   let filePath = assetPath;
-  if (stat?.type !== "File") {
+  if (!isResolvedFile) {
     const wantsHtml = request.headers.get("accept")?.includes("text/html") ?? false;
     if (path.extname(assetPath) !== "" && !wantsHtml) {
       return new Response(null, { status: 404 });
@@ -226,10 +239,11 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   }
   const contents = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
   if (contents === null) return new Response(null, { status: 404 });
+  const relativePath = path.relative(root, filePath);
   return new Response(request.method === "HEAD" ? null : new Uint8Array(contents), {
     headers: {
       "content-type": Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream"),
-      "cache-control": "no-store",
+      "cache-control": resolveDesktopAssetCacheControl(relativePath, isResolvedFile),
     },
   });
 });

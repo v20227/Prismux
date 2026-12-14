@@ -1,3 +1,7 @@
+import {
+  isStaleIdleStreamSessionError,
+  latestExecutedRun,
+} from "@prismux/core-shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@prismux/core-shared/projectSettings";
 import {
   CommandId,
@@ -944,11 +948,19 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      const latestExecuted = latestExecutedRun(projection.runs);
+      const canHealStaleStreamError = latestExecuted?.status === "completed";
       for (const session of projection.providerSessions.filter(
         (candidate) =>
           (candidate.status !== "stopped" && candidate.status !== "error") ||
-          (candidate.status === "error" && (candidate.extensionStatuses?.length ?? 0) > 0),
+          (candidate.status === "error" &&
+            ((candidate.extensionStatuses?.length ?? 0) > 0 ||
+              (canHealStaleStreamError && isStaleIdleStreamSessionError(candidate.lastError)))),
       )) {
+        const healStaleError =
+          session.status === "error" &&
+          canHealStaleStreamError &&
+          isStaleIdleStreamSessionError(session.lastError);
         events.push({
           id: yield* allocateEventId(),
           type: "provider-session.updated",
@@ -958,10 +970,10 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...session,
-            status: session.status === "error" ? "error" : "stopped",
+            status: session.status === "error" && !healStaleError ? "error" : "stopped",
             ...(session.extensionStatuses === undefined ? {} : { extensionStatuses: [] }),
             updatedAt: now,
-            lastError: session.status === "error" ? session.lastError : null,
+            lastError: session.status === "error" && !healStaleError ? session.lastError : null,
           },
         });
       }

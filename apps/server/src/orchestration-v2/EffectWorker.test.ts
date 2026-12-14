@@ -43,6 +43,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorktreePoolService from "../workspace/WorktreePoolService.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
 const oldSessionId = ProviderSessionId.make("provider-session:effect-worker-restart:old");
@@ -837,5 +838,91 @@ it.effect.each([3, 4])(
         yield* Ref.get(events),
         processLossCount > 3 ? ["recover-child"] : ["dispatch", "recover-child"],
       );
+    }),
+);
+
+it.effect(
+  "executes worktree.reclaim outbox effect only when no other active thread shares it",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const events = yield* Ref.make<ReadonlyArray<string>>([]);
+      const reclaimed: Array<WorktreePoolService.ReclaimWorktreeInput> = [];
+      let otherActive = false;
+
+      const poolLayer = Layer.succeed(
+        WorktreePoolService.WorktreePoolService,
+        WorktreePoolService.WorktreePoolService.of({
+          acquire: () => Effect.succeedNone,
+          reclaim: (input) =>
+            Effect.sync(() => {
+              reclaimed.push(input);
+              return { outcome: "pooled" as const, worktreePath: input.worktreePath, poolSize: 1 };
+            }),
+          listWarm: () => Effect.succeed([]),
+          getWarmPaths: Effect.succeed(new Set()),
+          evictExpired: () => Effect.succeed(0),
+          drain: () => Effect.succeed(0),
+        }),
+      );
+
+      const baseLayer = EffectWorker.layerExecutor.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({}),
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+            Layer.mock(ProviderTurnStartService.ProviderTurnStartServiceV2)({}),
+            Layer.mock(RunFinalizationService.RunFinalizationService)({}),
+            Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
+            Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
+            Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  threads: otherActive
+                    ? [
+                        {
+                          id: ThreadId.make("thread:other-occupant"),
+                          deletedAt: null,
+                          archivedAt: null,
+                          activeRunId: null,
+                        },
+                      ]
+                    : [{ id: threadId, deletedAt: null, archivedAt: null, activeRunId: null }],
+                  archivedThreads: [],
+                } as never),
+            }),
+            ServerSettings.layerTest({ worktreePoolMaxPerRepo: 3 }),
+            poolLayer,
+          ),
+        ),
+      );
+
+      const reclaimEffect = {
+        ...restartEffect(now, { type: "detach" }),
+        request: {
+          type: "worktree.reclaim" as const,
+          projectId: ProjectId.make("project:reclaim-worker"),
+          worktreePath: "/repo/.worktrees/wt-worker",
+          baseRepoRoot: "/repo",
+          branch: "swarm/worker",
+          reason: "thread_archived" as const,
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        otherActive = true;
+        yield* executor.execute(reclaimEffect);
+        assert.equal(reclaimed.length, 0);
+
+        otherActive = false;
+        yield* executor.execute(reclaimEffect);
+        assert.equal(reclaimed.length, 1);
+        assert.equal(reclaimed[0]?.maxPoolSize, 3);
+        assert.equal(reclaimed[0]?.baseRepoRoot, "/repo");
+      }).pipe(Effect.provide(baseLayer));
+      assert.deepEqual(yield* Ref.get(events), []);
     }),
 );

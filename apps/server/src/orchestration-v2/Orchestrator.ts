@@ -27,6 +27,7 @@ import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type ChatAttachment,
   CommandId,
+  DEFAULT_DELEGATE_SESSION_WARM_TTL_MS,
   type GuestMessageId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
@@ -103,11 +104,13 @@ import {
   hasPendingBackgroundSubagent,
   pendingBackgroundTurnItems,
 } from "@prismux/core-shared/orchestrationV2PendingBackgroundWork";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -117,6 +120,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -1176,6 +1180,83 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const memoryDaemonClient = yield* Effect.serviceOption(MemoryDaemonClient);
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const messageIntake = yield* KeyedLock.make<ThreadId>();
+  const warmDelegateReleaseScope = yield* Scope.make("parallel");
+  yield* Effect.addFinalizer(() => Scope.close(warmDelegateReleaseScope, Exit.void));
+  const warmDelegateReleases = new Map<
+    ThreadId,
+    {
+      readonly generation: number;
+      readonly fiber: Fiber.Fiber<void, never>;
+      readonly resultRunId: RunId;
+      readonly taskId: NodeId;
+    }
+  >();
+  let warmDelegateReleaseSeq = 0;
+  let recoveringDelegatedTasks = 0;
+
+  const cancelWarmDelegateRelease = Effect.fn("Orchestrator.cancelWarmDelegateRelease")(function* (
+    childThreadId: ThreadId,
+  ) {
+    const existing = warmDelegateReleases.get(childThreadId);
+    if (existing === undefined) return;
+    warmDelegateReleases.delete(childThreadId);
+    yield* Fiber.interrupt(existing.fiber).pipe(Effect.ignore);
+  });
+
+  const normalizeWorktreePathKey = (rawPath: string) =>
+    rawPath.trim().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+
+  /** Builds a deterministic `worktree.reclaim` outbox effect for isolated ephemeral subagent worktrees. */
+  const buildWorktreeReclaimEffect = Effect.fn("Orchestrator.buildWorktreeReclaimEffect")(
+    function* (input: {
+      readonly commandId: CommandId;
+      readonly thread: Pick<
+        OrchestrationV2AppThread,
+        "id" | "projectId" | "worktreePath" | "branch" | "lineage" | "delegatedFrom"
+      >;
+      readonly parentWorktreePath?: string | null;
+      readonly reason: "task_finalized" | "task_cancelled" | "thread_archived" | "thread_deleted";
+    }) {
+      const worktreePath = input.thread.worktreePath;
+      if (worktreePath === null) return null;
+      if (
+        input.thread.lineage.relationshipToParent !== "subagent" &&
+        input.thread.delegatedFrom === undefined
+      ) {
+        return null;
+      }
+      const project = Option.getOrUndefined(
+        yield* projects.get(input.thread.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
+      );
+      if (project === undefined) return null;
+      const worktreeKey = normalizeWorktreePathKey(worktreePath);
+      if (worktreeKey === normalizeWorktreePathKey(project.workspaceRoot)) return null;
+      const parentPath =
+        input.parentWorktreePath !== undefined
+          ? input.parentWorktreePath
+          : input.thread.lineage.parentThreadId === null
+            ? null
+            : ((yield* projectionStore
+                .getThreadShell(input.thread.lineage.parentThreadId)
+                .pipe(Effect.orElseSucceed(() => null)))?.worktreePath ?? null);
+      if (parentPath !== null && worktreeKey === normalizeWorktreePathKey(parentPath)) {
+        return null;
+      }
+      return {
+        id: `effect:${input.commandId}:worktree.reclaim:${input.thread.id}:${input.reason}`,
+        commandId: input.commandId,
+        threadId: input.thread.id,
+        request: {
+          type: "worktree.reclaim",
+          projectId: input.thread.projectId,
+          worktreePath,
+          baseRepoRoot: project.workspaceRoot,
+          branch: input.thread.branch,
+          reason: input.reason,
+        },
+      } satisfies PendingOrchestrationEffectV2;
+    },
+  );
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
   const runtimeModeCeiling: RuntimeModeCeiling | undefined =
@@ -5318,6 +5399,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (command.type === "thread.archive") {
+      const reclaimEffect = yield* buildWorktreeReclaimEffect({
+        commandId: command.commandId,
+        thread,
+        reason: "thread_archived",
+      });
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
@@ -5326,6 +5412,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           request: { type: "terminal.cleanup" },
         } satisfies PendingOrchestrationEffectV2,
+        ...(reclaimEffect === null ? [] : [reclaimEffect]),
       ]);
     }
   });
@@ -5369,6 +5456,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(command.reason === undefined ? {} : { reason: command.reason }),
         },
       });
+      const revokeMcpCredential =
+        command.reason === "Delegated task warm session TTL expired." ||
+        command.reason === "Delegated task finished.";
       const pendingEffect = {
         id: `effect:${command.commandId}:provider-session.detach:${command.providerSessionId}`,
         commandId: command.commandId,
@@ -5377,6 +5467,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           type: "provider-session.detach",
           providerSessionId: command.providerSessionId,
           ...(command.reason === undefined ? {} : { detail: command.reason }),
+          ...(revokeMcpCredential ? { revokeMcpCredential: true } : {}),
         },
       } satisfies PendingOrchestrationEffectV2;
       yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
@@ -14662,10 +14753,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
   });
 
-  // A finished delegate otherwise keeps its provider process until the idle timeout. Callers hold
-  // the parent lock; the child lock orders this after any follow-up that started a run meanwhile.
-  const releaseFinishedDelegateSessions = Effect.fn("Orchestrator.releaseFinishedDelegateSessions")(
-    function* (childThreadId: ThreadId, resultRunId: RunId, taskId: NodeId) {
+  const detachFinishedDelegateSessionsNow = Effect.fn(
+    "Orchestrator.detachFinishedDelegateSessionsNow",
+  )(
+    function* (childThreadId: ThreadId, resultRunId: RunId, taskId: NodeId, reason: string) {
       yield* threadDispatch.withLock(
         childThreadId,
         Effect.gen(function* () {
@@ -14675,6 +14766,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Unawaited background tasks still allow a result but die with the process; the idle
           // timer keeps their process pinned.
           if (
+            child.thread.deletedAt !== null ||
+            child.thread.archivedAt !== null ||
+            child.runs.some(isLiveRun) ||
             progress.state !== "result_available" ||
             child.providerThreads.some((thread) => (thread.pendingBackgroundTasks ?? []).length > 0)
           )
@@ -14697,7 +14791,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
               threadId: childThreadId,
               providerSessionId: session.id,
-              reason: "Delegated task finished.",
+              reason,
             });
           }
         }),
@@ -14707,6 +14801,76 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.logWarning("Failed to release a finished delegate's provider session", { cause }),
     ),
   );
+
+  // Keeps finished delegate sessions warm for a configurable zero-token idle TTL so follow-ups reuse
+  // them cleanly, then deterministically detaches and revokes MCP credentials on expiry.
+  const releaseFinishedDelegateSessions = Effect.fn("Orchestrator.releaseFinishedDelegateSessions")(
+    function* (
+      childThreadId: ThreadId,
+      resultRunId: RunId,
+      taskId: NodeId,
+      options?: { readonly immediate?: boolean },
+    ) {
+      const ttlMs =
+        options?.immediate === true || recoveringDelegatedTasks > 0
+          ? 0
+          : yield* serverSettings.getSettings.pipe(
+              Effect.map((settings) => settings.delegateSessionWarmTtlMs),
+              Effect.orElseSucceed(() => DEFAULT_DELEGATE_SESSION_WARM_TTL_MS),
+            );
+      yield* cancelWarmDelegateRelease(childThreadId);
+      if (ttlMs <= 0 || recoveringDelegatedTasks > 0) {
+        yield* detachFinishedDelegateSessionsNow(
+          childThreadId,
+          resultRunId,
+          taskId,
+          "Delegated task finished.",
+        );
+        return;
+      }
+      const generation = ++warmDelegateReleaseSeq;
+      const fiber = yield* Effect.sleep(Duration.millis(ttlMs)).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (warmDelegateReleases.get(childThreadId)?.generation !== generation) {
+              return Effect.void;
+            }
+            warmDelegateReleases.delete(childThreadId);
+            return detachFinishedDelegateSessionsNow(
+              childThreadId,
+              resultRunId,
+              taskId,
+              "Delegated task warm session TTL expired.",
+            );
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("Failed to release expired warm delegate session", {
+                childThreadId,
+                cause,
+              }),
+        ),
+        Effect.forkIn(warmDelegateReleaseScope),
+      );
+      warmDelegateReleases.set(childThreadId, { generation, fiber, resultRunId, taskId });
+    },
+  );
+
+  const flushWarmDelegateReleasesNow = Effect.gen(function* () {
+    const entries = [...warmDelegateReleases.entries()];
+    for (const [childThreadId, entry] of entries) {
+      warmDelegateReleases.delete(childThreadId);
+      yield* Fiber.interrupt(entry.fiber).pipe(Effect.ignore);
+      yield* detachFinishedDelegateSessionsNow(
+        childThreadId,
+        entry.resultRunId,
+        entry.taskId,
+        "Delegated task finished.",
+      );
+    }
+  });
 
   const readAllDelegatedChildControls = (childThreadId: ThreadId) =>
     projectionStore.getThreadRecords(
@@ -14746,6 +14910,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly syncRunId?: RunId;
         readonly task: OrchestrationV2Subagent;
         readonly resultRun?: OrchestrationV2Run;
+        readonly immediateSessionRelease?: boolean;
+        readonly reclaimReason?: "task_finalized" | "task_cancelled";
       },
     ) {
       const childThreadId = childControls.thread.id;
@@ -15058,8 +15224,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: resultTransfer,
         },
       ];
-      yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
-      yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id);
+      const reclaimEffect = yield* buildWorktreeReclaimEffect({
+        commandId: CommandId.make(`command:system:delegated-reclaim:${childRun.id}:${task.id}`),
+        thread: childControls.thread,
+        parentWorktreePath: parentProjection.thread.worktreePath,
+        reason:
+          options.reclaimReason ??
+          (terminalStatus === "cancelled" ? "task_cancelled" : "task_finalized"),
+      });
+      yield* writeSystemEvents(completionEvents, reclaimEffect === null ? [] : [reclaimEffect], {
+        updateDelegatedCompletionOnly: true,
+      });
+      yield* releaseFinishedDelegateSessions(childThreadId, childRun.id, task.id, {
+        immediate: options.immediateSessionRelease === true || terminalStatus === "cancelled",
+      });
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
@@ -15078,7 +15256,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const finalizeAppOwnedSubagent = Effect.fn("Orchestrator.finalizeAppOwnedSubagent")(function* (
     childThreadId: ThreadId,
-    options?: { readonly settledContinuationOf?: RunId; readonly syncRunId?: RunId },
+    options?: {
+      readonly settledContinuationOf?: RunId;
+      readonly syncRunId?: RunId;
+      readonly immediateSessionRelease?: boolean;
+      readonly reclaimReason?: "task_finalized" | "task_cancelled";
+    },
   ) {
     const child = yield* projectionStore.getThreadRecords(childThreadId, ["contextTransfers"]);
     const parentThreadId = child.thread.lineage.parentThreadId;
@@ -15373,6 +15556,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
 
+  const collectDelegatedChildrenForRoots = Effect.fn(
+    "Orchestrator.collectDelegatedChildrenForRoots",
+  )(function* (rootIds: ReadonlyArray<ThreadId>) {
+    const visited = new Set<ThreadId>(rootIds);
+    const delegatedChildIds: Array<ThreadId> = [];
+    const queue: Array<ThreadId> = [...rootIds];
+    while (queue.length > 0) {
+      const currentId = queue.shift()!;
+      const records = yield* projectionStore
+        .getThreadRecords(currentId, ["subagents"])
+        .pipe(Effect.option);
+      if (Option.isNone(records)) continue;
+      for (const task of records.value.subagents) {
+        const childId = task.childThreadId;
+        if (childId === null || visited.has(childId)) continue;
+        const childShell = yield* findThread(childId);
+        if (childShell === null || childShell.deletedAt !== null) continue;
+        visited.add(childId);
+        delegatedChildIds.push(childId);
+        queue.push(childId);
+      }
+    }
+    return delegatedChildIds;
+  });
+
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: OrchestrationV2ServerCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
@@ -15497,30 +15705,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         // Collect all non-deleted delegated child threads so deleting a parent cascades cleanly
         // to every subagent thread and triggers unified native session cleanup across all drivers.
-        const plannedThreadIds = new Set<ThreadId>([command.threadId, ...sideChatIds]);
-        const delegatedChildIds: Array<ThreadId> = [];
-        const collectDelegatedChildren = Effect.fn("Orchestrator.collectDelegatedChildren")(
-          function* (rootIds: ReadonlyArray<ThreadId>) {
-            const queue: Array<ThreadId> = [...rootIds];
-            while (queue.length > 0) {
-              const currentId = queue.shift()!;
-              const records = yield* projectionStore
-                .getThreadRecords(currentId, ["subagents"])
-                .pipe(Effect.option);
-              if (Option.isNone(records)) continue;
-              for (const task of records.value.subagents) {
-                const childId = task.childThreadId;
-                if (childId === null || plannedThreadIds.has(childId)) continue;
-                const childShell = yield* findThread(childId);
-                if (childShell === null || childShell.deletedAt !== null) continue;
-                plannedThreadIds.add(childId);
-                delegatedChildIds.push(childId);
-                queue.push(childId);
-              }
-            }
-          },
-        );
-        yield* collectDelegatedChildren([command.threadId, ...sideChatIds]);
+        const delegatedChildIds = yield* collectDelegatedChildrenForRoots([
+          command.threadId,
+          ...sideChatIds,
+        ]);
+        for (const id of [command.threadId, ...sideChatIds, ...delegatedChildIds]) {
+          yield* cancelWarmDelegateRelease(id);
+        }
+        const reclaimEffects: Array<PendingOrchestrationEffectV2> = [];
+        for (const id of [command.threadId, ...sideChatIds, ...delegatedChildIds]) {
+          const threadShell = yield* findThread(id);
+          if (threadShell === null) continue;
+          const reclaimEffect = yield* buildWorktreeReclaimEffect({
+            commandId: CommandId.make(`${command.commandId}:delete-reclaim:${id}`),
+            thread: threadShell,
+            reason: "thread_deleted",
+          });
+          if (reclaimEffect !== null) reclaimEffects.push(reclaimEffect);
+        }
 
         // The dispatch wrapper holds each side chat's lock, so none can commit after this plan.
         const plans = [
@@ -15542,14 +15744,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ];
         return {
           events: plans.flatMap((plan) => plan.events),
-          effects: plans.flatMap((plan) => plan.effects),
+          effects: [...plans.flatMap((plan) => plan.effects), ...reclaimEffects],
         };
       }
       case "thread.archive":
       case "thread.unarchive": {
         const parentArchivedAt = (yield* findThread(command.threadId))?.archivedAt ?? null;
         yield* dispatchThreadMutation(command, events, effects);
-        // Unarchive restores the side chats this parent's archive took, not ones archived before it.
+        if (command.type === "thread.archive") {
+          yield* cancelWarmDelegateRelease(command.threadId);
+        }
+        // Unarchive restores the side chats and delegated children this parent's archive took, not ones archived before it.
         for (const threadId of sideChatIds) {
           const sideChatArchivedAt = (yield* findThread(threadId))?.archivedAt ?? null;
           const follows =
@@ -15566,12 +15771,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .getThreadRecords(threadId, ["subagents"])
               .pipe(mapDispatchError(command));
             if (hasRunningDelegatedTasks(subagents)) continue;
+            yield* cancelWarmDelegateRelease(threadId);
           }
           yield* dispatchThreadMutation(
             {
               ...command,
               commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
               threadId,
+            },
+            events,
+            effects,
+          );
+        }
+        const delegatedChildIds = yield* collectDelegatedChildrenForRoots([
+          command.threadId,
+          ...sideChatIds,
+        ]);
+        for (const childId of delegatedChildIds) {
+          const childThread = yield* findThread(childId);
+          if (childThread === null || childThread.deletedAt !== null) continue;
+          const childArchivedAt = childThread.archivedAt;
+          const follows =
+            command.type === "thread.archive"
+              ? childArchivedAt === null
+              : childArchivedAt !== null &&
+                parentArchivedAt !== null &&
+                DateTime.toEpochMillis(childArchivedAt) >= DateTime.toEpochMillis(parentArchivedAt);
+          if (!follows) continue;
+          if (command.type === "thread.archive") {
+            const childRecords = yield* projectionStore
+              .getThreadRecords(childId, ["runs", "subagents"], { turnItemTypes: [] })
+              .pipe(mapDispatchError(command));
+            if (
+              childRecords.runs.some(isLiveRun) ||
+              hasRunningDelegatedTasks(childRecords.subagents)
+            ) {
+              continue;
+            }
+            yield* cancelWarmDelegateRelease(childId);
+          }
+          yield* dispatchThreadMutation(
+            {
+              ...command,
+              commandId: CommandId.make(`${command.commandId}:subagent:${childId}`),
+              threadId: childId,
             },
             events,
             effects,
@@ -15634,6 +15877,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
       case "message.dispatch": {
+        yield* cancelWarmDelegateRelease(command.threadId);
         const thread = yield* refuseNativeSubagentMessage(command);
         const guestSend =
           command.guestMessageId === undefined
@@ -16657,121 +16901,139 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.forkScoped,
   );
 
-  const recoverDelegatedTasks = Effect.gen(function* () {
-    yield* projectionStore.getRecoveryThreadIds("subagent-results").pipe(
-      Effect.tap((threadIds) =>
-        Effect.annotateCurrentSpan("recovery.subagentResultThreads", threadIds.length),
-      ),
-      Effect.flatMap((threadIds) =>
-        Effect.forEach(
-          threadIds,
-          (threadId) =>
-            Effect.gen(function* () {
-              const thread = yield* projectionStore.getThreadShell(threadId);
-              const parentThreadId = thread?.lineage.parentThreadId;
-              if (parentThreadId === undefined || parentThreadId === null) return;
-              yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));
-            }).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to recover terminal app-owned subagent", {
-                  childThreadId: threadId,
-                  cause,
-                }),
-              ),
-            ),
-          { concurrency: 8, discard: true },
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to inspect app-owned subagents during recovery", {
-          cause,
-        }),
-      ),
-    );
-    yield* projectionStore.getRecoveryThreadIds("delegated-completions").pipe(
-      Effect.tap((threadIds) =>
-        Effect.annotateCurrentSpan("recovery.delegatedCompletionThreads", threadIds.length),
-      ),
-      Effect.flatMap((threadIds) =>
-        Effect.forEach(
-          threadIds,
-          (threadId) =>
-            threadDispatch
-              .withLock(
-                threadId,
+  const recoverDelegatedTasks = Effect.acquireUseRelease(
+    Effect.sync(() => {
+      recoveringDelegatedTasks += 1;
+    }),
+    () =>
+      Effect.gen(function* () {
+        yield* flushWarmDelegateReleasesNow;
+        yield* projectionStore.getRecoveryThreadIds("subagent-results").pipe(
+          Effect.tap((threadIds) =>
+            Effect.annotateCurrentSpan("recovery.subagentResultThreads", threadIds.length),
+          ),
+          Effect.flatMap((threadIds) =>
+            Effect.forEach(
+              threadIds,
+              (threadId) =>
                 Effect.gen(function* () {
-                  const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-                  // Only the current delivery's run can settle its cohort; revisiting historical delivery runs repeatedly reloads the thread.
-                  const openDeliveryMessageIds = new Set(
-                    projection.runs.flatMap((run) =>
-                      run.delegatedCompletion?.delivery == null
-                        ? []
-                        : [run.delegatedCompletion.delivery.messageId],
-                    ),
+                  const thread = yield* projectionStore.getThreadShell(threadId);
+                  const parentThreadId = thread?.lineage.parentThreadId;
+                  if (parentThreadId === undefined || parentThreadId === null) return;
+                  yield* threadDispatch.withLock(
+                    parentThreadId,
+                    finalizeAppOwnedSubagent(threadId, { immediateSessionRelease: true }),
                   );
-                  const terminalDeliveryRunIds = projection.runs
-                    .filter(
-                      (run) =>
-                        delegatedTaskTerminalStatus(run.status) !== null &&
-                        openDeliveryMessageIds.has(run.userMessageId),
-                    )
-                    .map((run) => run.id);
-                  for (const runId of terminalDeliveryRunIds) {
-                    yield* finalizeDelegatedCompletionDelivery(threadId, runId);
-                  }
-                  const refreshed =
-                    terminalDeliveryRunIds.length === 0
-                      ? projection
-                      : yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-                  for (const run of refreshed.runs) {
-                    if (
-                      run.delegatedCompletion?.delivery !== null &&
-                      run.delegatedCompletion !== undefined
-                    ) {
-                      yield* offerDelegatedCompletionDelivery(threadId, run.id);
-                    }
-                  }
-                }),
-              )
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to recover delegated completion delivery", {
-                    threadId,
-                    cause,
-                  }),
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to recover terminal app-owned subagent", {
+                      childThreadId: threadId,
+                      cause,
+                    }),
+                  ),
                 ),
-              ),
-          { concurrency: 8, discard: true },
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to inspect delegated completion delivery during recovery", {
-          cause,
-        }),
-      ),
-    );
-    // Recovery leaves a steer the provider had not read pending, and no run update follows it.
-    yield* projectionStore.getRecoveryThreadIds("unread-steers").pipe(
-      Effect.flatMap((threadIds) =>
-        Effect.forEach(
-          threadIds,
-          (threadId) =>
-            threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to requeue an unread steer during recovery", {
-                  threadId,
-                  cause,
-                }),
-              ),
+              { concurrency: 8, discard: true },
             ),
-          { discard: true },
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to inspect unread steers during recovery", { cause }),
-      ),
-    );
-  });
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to inspect app-owned subagents during recovery", {
+              cause,
+            }),
+          ),
+        );
+        yield* flushWarmDelegateReleasesNow;
+        yield* projectionStore.getRecoveryThreadIds("delegated-completions").pipe(
+          Effect.tap((threadIds) =>
+            Effect.annotateCurrentSpan("recovery.delegatedCompletionThreads", threadIds.length),
+          ),
+          Effect.flatMap((threadIds) =>
+            Effect.forEach(
+              threadIds,
+              (threadId) =>
+                threadDispatch
+                  .withLock(
+                    threadId,
+                    Effect.gen(function* () {
+                      const projection = yield* projectionStore.getThreadRecords(threadId, [
+                        "runs",
+                      ]);
+                      // Only the current delivery's run can settle its cohort; revisiting historical delivery runs repeatedly reloads the thread.
+                      const openDeliveryMessageIds = new Set(
+                        projection.runs.flatMap((run) =>
+                          run.delegatedCompletion?.delivery == null
+                            ? []
+                            : [run.delegatedCompletion.delivery.messageId],
+                        ),
+                      );
+                      const terminalDeliveryRunIds = projection.runs
+                        .filter(
+                          (run) =>
+                            delegatedTaskTerminalStatus(run.status) !== null &&
+                            openDeliveryMessageIds.has(run.userMessageId),
+                        )
+                        .map((run) => run.id);
+                      for (const runId of terminalDeliveryRunIds) {
+                        yield* finalizeDelegatedCompletionDelivery(threadId, runId);
+                      }
+                      const refreshed =
+                        terminalDeliveryRunIds.length === 0
+                          ? projection
+                          : yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+                      for (const run of refreshed.runs) {
+                        if (
+                          run.delegatedCompletion?.delivery !== null &&
+                          run.delegatedCompletion !== undefined
+                        ) {
+                          yield* offerDelegatedCompletionDelivery(threadId, run.id);
+                        }
+                      }
+                    }),
+                  )
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("Failed to recover delegated completion delivery", {
+                        threadId,
+                        cause,
+                      }),
+                    ),
+                  ),
+              { concurrency: 8, discard: true },
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to inspect delegated completion delivery during recovery", {
+              cause,
+            }),
+          ),
+        );
+        // Recovery leaves a steer the provider had not read pending, and no run update follows it.
+        yield* projectionStore.getRecoveryThreadIds("unread-steers").pipe(
+          Effect.flatMap((threadIds) =>
+            Effect.forEach(
+              threadIds,
+              (threadId) =>
+                threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to requeue an unread steer during recovery", {
+                      threadId,
+                      cause,
+                    }),
+                  ),
+                ),
+              { discard: true },
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to inspect unread steers during recovery", { cause }),
+          ),
+        );
+        yield* flushWarmDelegateReleasesNow;
+      }),
+    () =>
+      Effect.sync(() => {
+        recoveringDelegatedTasks = Math.max(0, recoveringDelegatedTasks - 1);
+      }),
+  );
 
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
     function* (childThreadId: ThreadId, taskId?: NodeId) {
@@ -16920,7 +17182,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* dispatchWithReceiptEffect(command, [], cancelledTask);
           }),
         );
-        yield* finalizeAppOwnedSubagent(command.threadId).pipe(mapDispatchError(command));
+        yield* finalizeAppOwnedSubagent(command.threadId, {
+          immediateSessionRelease: true,
+          reclaimReason: "task_cancelled",
+        }).pipe(mapDispatchError(command));
       }),
     );
   });

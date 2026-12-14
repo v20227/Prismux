@@ -14,6 +14,7 @@ import {
   AuthSourceControlWriteScope,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_V2_WS_METHODS,
   EnvironmentId,
   EventId,
   GitManagerError,
@@ -2775,4 +2776,188 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       ),
     ),
   ),
+);
+
+it.effect(
+  "getArchivedShellSnapshot returns countsByCategory and filters by optional category",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.makeUnsafe("2026-10-23T00:00:00.000Z");
+      const archiveProject = {
+        id: ProjectId.make("project:archive-cat"),
+        title: "Archive Repo",
+        workspaceRoot: "/workspace/archive",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-10-23T00:00:00.000Z",
+        updatedAt: "2026-10-23T00:00:00.000Z",
+      };
+      const makeArchivedShell = (
+        id: string,
+        overrides: Partial<OrchestrationV2ThreadShell> = {},
+      ): OrchestrationV2ThreadShell => ({
+        createdBy: "user",
+        creationSource: "web",
+        id: ThreadId.make(id),
+        projectId: archiveProject.id,
+        title: id,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make(id),
+        },
+        forkedFrom: null,
+        activeProviderThreadId: null,
+        latestRunId: null,
+        activeRunId: null,
+        status: "idle",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+        pendingBackgroundTasks: [],
+        providerInstanceHistory: [],
+        itemCount: 0,
+        visibleItemCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: now,
+        settledOverride: null,
+        settledAt: null,
+        deletedAt: null,
+        ...overrides,
+      });
+      const convThread = makeArchivedShell("thread:arch-conv", {
+        archiveCategory: "conversation",
+      });
+      const subagentThread = makeArchivedShell("thread:arch-subagent", {
+        lineage: {
+          parentThreadId: ThreadId.make("thread:arch-conv"),
+          relationshipToParent: "subagent",
+          rootThreadId: ThreadId.make("thread:arch-conv"),
+        },
+        archiveCategory: "swarm_subagent",
+      });
+      const scheduledThread = makeArchivedShell("thread:arch-scheduled", {
+        creationSource: "server",
+        archiveCategory: "scheduled",
+      });
+      const sideChatThread = makeArchivedShell("thread:arch-side", {
+        lineage: {
+          parentThreadId: ThreadId.make("thread:arch-conv"),
+          relationshipToParent: "fork",
+          rootThreadId: ThreadId.make("thread:arch-conv"),
+          sideChat: true,
+        },
+        archiveCategory: "side_chat",
+      });
+      const archivedRows = [convThread, subagentThread, scheduledThread, sideChatThread];
+
+      const dependencies = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.fresh(layerConfigSources),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+        Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({}),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          listShells: () => Effect.succeed([archiveProject]),
+        }),
+        Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({
+          getAvailable: () =>
+            Effect.succeed({
+              repositoryIdentity: null,
+              repositoryIdentityResolved: false,
+            } as never),
+        }),
+        Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          latestApplicationSequence: Effect.succeed(12),
+        }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          readShellSnapshot: () =>
+            Effect.succeed(
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 12,
+                threads: [],
+                archivedThreads: archivedRows,
+              }),
+            ),
+        }),
+        Layer.succeed(SqlClient.SqlClient, sql),
+      );
+      const services = AcpRegistrySessions.layer.pipe(Layer.provideMerge(dependencies));
+      const archivedRpcs = RpcGroup.make(
+        WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot)!,
+      );
+      const client = yield* RpcTest.makeClient(archivedRpcs).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("archive-cat-test"),
+              subject: "archive-cat-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(
+            Layer.provide(services),
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+          ),
+        ),
+      );
+
+      const allSnapshot = yield* client[ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]({});
+      assert.equal(allSnapshot.threads.length, 4);
+      assert.deepEqual(allSnapshot.countsByCategory, {
+        all: 4,
+        conversation: 1,
+        swarm_subagent: 1,
+        scheduled: 1,
+        side_chat: 1,
+      });
+
+      const subagentSnapshot = yield* client[ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]({
+        category: "swarm_subagent",
+      });
+      assert.deepEqual(
+        subagentSnapshot.threads.map((row) => row.id),
+        [ThreadId.make("thread:arch-subagent")],
+      );
+      assert.deepEqual(subagentSnapshot.countsByCategory, {
+        all: 4,
+        conversation: 1,
+        swarm_subagent: 1,
+        scheduled: 1,
+        side_chat: 1,
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
 );

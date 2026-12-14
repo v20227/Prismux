@@ -1,21 +1,32 @@
 /**
  * Composer Seasonal Frame & 1:1 HiDPI Context-Linked Roof Buildup Overlay.
- * Renders non-obstructive corner WebP artworks + Canvas2D organic buildup & compaction physics burst.
+ * Supports dual-layer glass splitting (`layer="roof"` outer / `layer="frame"` inner) and 12 festivals.
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FestivalId, SeasonalAccumulationKind } from "@prismux/appearance";
 import { observeResize } from "~/lib/observeResize";
-import { SEASONAL_FRAME_ASSETS, type SeasonalFrameAssetId } from "./seasonalAssetManifest";
+import {
+  FESTIVAL_FRAME_CORNER_ASSETS,
+  SEASONAL_FRAME_ASSETS,
+  type SeasonalFrameAssetId,
+} from "./seasonalAssetManifest";
 import {
   SeasonalHeightfield,
+  computeFestivalRoofProfile,
   computeSculptedBotanicalProfile,
   computeSculptedWinterProfile,
+  doesRoofLandingMatchTarget,
+  renderOuterTopHairlineGlow,
+  renderPhysicsFestivalRoofBuildup,
   renderPhysicsMaplePile,
   renderPhysicsSakuraPile,
   renderPhysicsSnowRidge,
+  renderPhysicsSummerLushPile,
   renderProceduralRimGlassEffect,
+  resolveRoofVisualThemeId,
   subscribeRoofParticleLanding,
+  type SeasonalRoofVisualThemeId,
 } from "./seasonalPhysicsEngine";
 import {
   computeSeasonalBuildupLevel,
@@ -23,8 +34,12 @@ import {
   subscribeSeasonalBridge,
 } from "./seasonalSceneBridge";
 
+export type ComposerSeasonalOverlayLayer = "all" | "roof" | "frame";
+
 export interface ComposerSeasonalFrameOverlayProps {
-  /** Hide top roof buildup when an attached drawer / pinned queue sits directly on top of the composer. */
+  /** Select `"roof"` for outer shell, `"frame"` for inner glass card, or `"all"` (default). */
+  readonly layer?: ComposerSeasonalOverlayLayer;
+  /** Hide top roof buildup when an attached drawer / pinned queue sits directly on top. */
   readonly hideRoofBuildup?: boolean;
   /** Optional explicit ratio override for deterministic previews/tests. */
   readonly contextRatioOverride?: number;
@@ -38,7 +53,103 @@ const COMPACTION_SETTLE_DURATION_MS = 520;
 
 const AUTUMN_LEAF_PALETTE = ["#dc2626", "#ea580c", "#f59e0b", "#b91c1c", "#eab308"] as const;
 const SAKURA_PETAL_PALETTE = ["#fff1f2", "#fbcfe8", "#f9a8d4", "#f472b6"] as const;
-const QINGMING_WILLOW_PALETTE = ["#6ee7b7", "#34d399", "#a7f3d0", "#10b981"] as const;
+const QINGMING_WILLOW_PALETTE = ["#86efac", "#6ee7b7", "#a7f3d0", "#6c9a8b"] as const;
+
+interface FestivalFrameOverlayStyle {
+  readonly radialBg: string;
+  readonly insetShadow: string;
+  readonly trFilterCss?: string;
+  readonly blFilterCss?: string;
+  readonly maxCornerOpacity?: number;
+}
+
+const FESTIVAL_FRAME_OVERLAY_STYLES: Readonly<Record<FestivalId, FestivalFrameOverlayStyle>> = {
+  "spring-festival": {
+    radialBg:
+      "radial-gradient(150px 88px at 100% 4%, rgba(239,68,68,0.18), rgba(251,191,36,0.06) 54%, transparent 78%), radial-gradient(130px 76px at 0% 96%, rgba(251,191,36,0.15), rgba(239,68,68,0.06) 54%, transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(251,191,36,0.28), inset -1px 0 0 rgba(239,68,68,0.18)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(180, 83, 9, 0.26))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(153, 27, 27, 0.22))",
+  },
+  "lantern-festival": {
+    radialBg:
+      "radial-gradient(150px 88px at 100% 4%, rgba(251,146,60,0.18), rgba(253,224,71,0.06) 54%, transparent 78%), radial-gradient(128px 76px at 0% 96%, rgba(253,224,71,0.14), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(253,224,71,0.26), inset -1px 0 0 rgba(251,146,60,0.18)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(180, 83, 9, 0.24))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(154, 52, 18, 0.2))",
+  },
+  qingming: {
+    radialBg:
+      "radial-gradient(148px 90px at 100% 8%, rgba(108,154,139,0.14), transparent 76%), radial-gradient(118px 74px at 0% 94%, rgba(154,184,174,0.11), transparent 74%)",
+    insetShadow: "inset 0 1px 0 rgba(154,184,174,0.22)",
+    trFilterCss: "drop-shadow(0 1px 3px rgba(6, 95, 70, 0.16))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(6, 95, 70, 0.14))",
+    maxCornerOpacity: 0.78,
+  },
+  "dragon-boat": {
+    radialBg:
+      "radial-gradient(150px 88px at 100% 6%, rgba(16,185,129,0.17), rgba(110,231,183,0.06) 54%, transparent 78%), radial-gradient(126px 76px at 0% 94%, rgba(5,150,105,0.13), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(52,211,153,0.26), inset -1px 0 0 rgba(16,185,129,0.16)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(6, 78, 59, 0.22))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(6, 78, 59, 0.18))",
+  },
+  qixi: {
+    radialBg:
+      "radial-gradient(150px 88px at 100% 6%, rgba(167,139,250,0.18), rgba(244,114,182,0.06) 54%, transparent 78%), radial-gradient(128px 76px at 0% 94%, rgba(244,114,182,0.14), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(196,181,253,0.26), inset -1px 0 0 rgba(244,114,182,0.18)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(76, 29, 149, 0.24))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(131, 24, 67, 0.18))",
+  },
+  "mid-autumn": {
+    radialBg:
+      "radial-gradient(154px 92px at 100% 6%, rgba(250,204,21,0.18), rgba(254,243,199,0.07) 54%, transparent 78%), radial-gradient(130px 78px at 0% 94%, rgba(245,158,11,0.14), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(254,240,138,0.3), inset -1px 0 0 rgba(245,158,11,0.18)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(146, 64, 14, 0.22))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(146, 64, 14, 0.18))",
+  },
+  "double-ninth": {
+    radialBg:
+      "radial-gradient(152px 90px at 100% 6%, rgba(234,179,8,0.17), rgba(217,119,6,0.06) 54%, transparent 78%), radial-gradient(128px 78px at 0% 94%, rgba(245,158,11,0.14), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(250,204,21,0.26), inset -1px 0 0 rgba(217,119,6,0.16)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(120, 53, 15, 0.22))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(120, 53, 15, 0.18))",
+  },
+  "new-year": {
+    radialBg:
+      "radial-gradient(152px 90px at 100% 6%, rgba(250,204,21,0.17), rgba(125,211,252,0.07) 54%, transparent 78%), radial-gradient(128px 78px at 0% 94%, rgba(56,189,248,0.15), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(254,240,138,0.28), inset -1px 0 0 rgba(125,211,252,0.2)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(30, 64, 175, 0.22))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(146, 64, 14, 0.18))",
+  },
+  valentines: {
+    radialBg:
+      "radial-gradient(152px 90px at 100% 6%, rgba(251,113,133,0.18), rgba(253,164,175,0.07) 54%, transparent 78%), radial-gradient(128px 78px at 0% 94%, rgba(244,63,94,0.14), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(253,164,175,0.28), inset -1px 0 0 rgba(251,113,133,0.18)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(136, 19, 55, 0.22))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(136, 19, 55, 0.18))",
+  },
+  easter: {
+    radialBg:
+      "radial-gradient(152px 90px at 100% 6%, rgba(192,132,252,0.17), rgba(110,231,183,0.07) 54%, transparent 78%), radial-gradient(128px 78px at 0% 94%, rgba(110,231,183,0.14), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(216,180,254,0.26), inset -1px 0 0 rgba(110,231,183,0.18)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(91, 33, 182, 0.18))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(5, 150, 105, 0.16))",
+  },
+  halloween: {
+    radialBg:
+      "radial-gradient(152px 90px at 100% 6%, rgba(168,85,247,0.18), rgba(249,115,22,0.06) 54%, transparent 78%), radial-gradient(128px 78px at 0% 94%, rgba(249,115,22,0.13), transparent 76%)",
+    insetShadow: "inset 0 1px 0 rgba(192,132,252,0.24), inset -1px 0 0 rgba(249,115,22,0.16)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(88, 28, 135, 0.28))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(88, 28, 135, 0.24))",
+  },
+  christmas: {
+    radialBg:
+      "radial-gradient(156px 96px at 100% 6%, rgba(186,230,253,0.2), rgba(52,211,153,0.07) 54%, transparent 78%), radial-gradient(132px 84px at 0% 96%, rgba(52,211,153,0.15), rgba(186,230,253,0.06) 54%, transparent 78%)",
+    insetShadow: "inset 0 1px 0 rgba(224,242,254,0.32), inset -1px 0 0 rgba(52,211,153,0.2)",
+    trFilterCss: "drop-shadow(0 1px 4px rgba(20, 83, 45, 0.22))",
+    blFilterCss: "drop-shadow(0 1px 3px rgba(20, 83, 45, 0.2))",
+  },
+};
 
 function clamp01(v: number): number {
   if (!Number.isFinite(v)) return 0;
@@ -74,27 +185,16 @@ function isDocumentDarkTheme(): boolean {
 }
 
 /**
- * Computes organic winter snow height in CSS px along normalized horizontal coordinate `xNorm` in [0..1].
- *
- * - For `ratio <= 0.20`: ONLY left (`0..0.24`) and right (`0.76..1.0`) fluffy corner snow pillows
- *   form; the middle span (`0.24..0.76`) is strictly `0` (never a flat full-width white strip).
- * - For `ratio > 0.20`: multi-octave fBm drifts bridge organically into sculpted powder snow ridges.
+ * Computes winter snow height in CSS px along `xNorm` in [0..1].
+ * Keeps `< 4%` center clear, converges 4..10% to a full thin layer at 10%, thickens to 100%.
  */
 export function computeWinterSnowEnvelope(xNorm: number, ratio: number): number {
   return computeSculptedWinterProfile(xNorm, ratio);
 }
 
-/**
- * Computes natural organic botanical pile height (for autumn maple leaves & spring sakura drifts).
- * Keeps 0..20% light and corner-focused, building lush non-repeating clusters across 20..100%.
- */
+/** Computes organic botanical & midsummer pile height along the unified 10% buildup curve. */
 export function computeBotanicalPileEnvelope(xNorm: number, ratio: number): number {
   return computeSculptedBotanicalProfile(xNorm, ratio);
-}
-
-function deterministicHash(seed: number): number {
-  const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
-  return s - Math.floor(s);
 }
 
 function drawMapleLeafGlyph(
@@ -114,7 +214,6 @@ function drawMapleLeafGlyph(
   ctx.globalAlpha = alpha;
 
   if (isGinkgo) {
-    // Golden fan-shaped ginkgo leaf with delicate notch
     ctx.beginPath();
     ctx.moveTo(0, 5.5);
     ctx.quadraticCurveTo(-7.2, 0.5, -6.2, -5.2);
@@ -126,11 +225,7 @@ function drawMapleLeafGlyph(
     ctx.closePath();
     ctx.fillStyle = fill;
     ctx.fill();
-    ctx.strokeStyle = "rgba(120, 53, 15, 0.42)";
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
   } else {
-    // 5-lobe serrated autumn maple leaf
     ctx.beginPath();
     ctx.moveTo(0, -8.4);
     ctx.lineTo(1.7, -3.8);
@@ -149,23 +244,7 @@ function drawMapleLeafGlyph(
     ctx.closePath();
     ctx.fillStyle = fill;
     ctx.fill();
-    ctx.strokeStyle = "rgba(124, 45, 18, 0.42)";
-    ctx.lineWidth = 0.55;
-    ctx.stroke();
-
-    // Central vein + stem
-    ctx.strokeStyle = "rgba(254, 243, 199, 0.52)";
-    ctx.lineWidth = 0.55;
-    ctx.beginPath();
-    ctx.moveTo(0, 3.6);
-    ctx.lineTo(0, -6.4);
-    ctx.moveTo(0, 0.8);
-    ctx.lineTo(5.2, -2.6);
-    ctx.moveTo(0, 0.8);
-    ctx.lineTo(-5.2, -2.6);
-    ctx.stroke();
   }
-
   ctx.restore();
 }
 
@@ -224,86 +303,6 @@ function drawWillowLeafGlyph(
   ctx.restore();
 }
 
-function drawSummerDewRoofBuildup(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  ratio: number,
-  isDark: boolean,
-): void {
-  // Realistic 3D glass condensation beads along the top composer rim + hovering summer fireflies
-  const beadCount = Math.min(28, Math.max(6, Math.round(7 + ratio * 19)));
-  for (let i = 0; i < beadCount; i += 1) {
-    const xNorm = 0.04 + deterministicHash(i * 27.3 + 1.7) * 0.92;
-    if (ratio <= 0.2 && xNorm > 0.28 && xNorm < 0.72) continue;
-
-    const bx = xNorm * width;
-    const rx = 2.6 + deterministicHash(i * 13.9) * 3.1 + ratio * 0.9;
-    const ry = rx * (0.64 + deterministicHash(i * 5.7) * 0.14);
-    const by = ROOF_BASELINE_Y - ry * 0.62;
-
-    // Grounded refracted contact shadow
-    ctx.save();
-    ctx.fillStyle = isDark ? "rgba(8, 47, 73, 0.46)" : "rgba(14, 116, 144, 0.24)";
-    ctx.beginPath();
-    ctx.ellipse(bx, ROOF_BASELINE_Y + 0.8, rx * 0.95, 1.4, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Clear spherical glass droplet body
-    const dropGrad = ctx.createRadialGradient(
-      bx - rx * 0.28,
-      by - ry * 0.34,
-      0.4,
-      bx,
-      by,
-      rx * 1.05,
-    );
-    dropGrad.addColorStop(0, "rgba(255, 255, 255, 0.86)");
-    dropGrad.addColorStop(0.38, isDark ? "rgba(186, 230, 253, 0.44)" : "rgba(125, 211, 252, 0.46)");
-    dropGrad.addColorStop(0.84, isDark ? "rgba(56, 189, 248, 0.36)" : "rgba(14, 165, 233, 0.32)");
-    dropGrad.addColorStop(1, isDark ? "rgba(224, 242, 254, 0.72)" : "rgba(2, 132, 199, 0.44)");
-
-    ctx.fillStyle = dropGrad;
-    ctx.beginPath();
-    ctx.ellipse(bx, by, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Bottom bright caustic refraction rim
-    ctx.strokeStyle = isDark ? "rgba(224, 242, 254, 0.72)" : "rgba(255, 255, 255, 0.88)";
-    ctx.lineWidth = 0.75;
-    ctx.beginPath();
-    ctx.ellipse(bx, by + ry * 0.16, rx * 0.68, ry * 0.56, 0, 0.2, Math.PI - 0.2);
-    ctx.stroke();
-
-    // Sharp top-left specular pinpoint
-    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
-    ctx.beginPath();
-    ctx.ellipse(bx - rx * 0.32, by - ry * 0.32, rx * 0.22, ry * 0.18, -0.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Soft glowing firefly orbs hovering slightly above the eaves
-  const fireflyCount = Math.min(9, Math.max(3, Math.round(3 + ratio * 6)));
-  for (let i = 0; i < fireflyCount; i += 1) {
-    const xNorm = 0.08 + deterministicHash(i * 41.9 + 7.2) * 0.84;
-    const fx = xNorm * width;
-    const fy = ROOF_BASELINE_Y - 5 - deterministicHash(i * 19.1) * (9 + ratio * 6);
-    const isAqua = i % 3 === 1;
-    const glowR = 5.5 + deterministicHash(i * 9.3) * 3.5;
-
-    ctx.save();
-    const glow = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, glowR);
-    glow.addColorStop(0, "#ffffff");
-    glow.addColorStop(0.3, isAqua ? "rgba(125, 211, 252, 0.82)" : "rgba(254, 240, 138, 0.88)");
-    glow.addColorStop(1, isAqua ? "rgba(56, 189, 248, 0)" : "rgba(253, 224, 71, 0)");
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(fx, fy, glowR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-}
-
 interface CompactionBurstParticle {
   x: number;
   y: number;
@@ -322,6 +321,21 @@ interface CompactionBurstParticle {
   variant: number;
 }
 
+const FESTIVAL_BURST_PALETTES: Readonly<Record<FestivalId, readonly string[]>> = {
+  "spring-festival": ["#ef4444", "#fbbf24", "#fde047", "#dc2626"],
+  "lantern-festival": ["#fb923c", "#fde047", "#fffbeb", "#f97316"],
+  qingming: QINGMING_WILLOW_PALETTE,
+  "dragon-boat": ["#10b981", "#34d399", "#6ee7b7", "#fbbf24"],
+  qixi: ["#c4b5fd", "#f472b6", "#fef08a", "#a78bfa"],
+  "mid-autumn": ["#fef08a", "#fde047", "#facc15", "#f59e0b"],
+  "double-ninth": ["#fde047", "#facc15", "#f59e0b", "#dc2626"],
+  "new-year": ["#fef08a", "#facc15", "#7dd3fc", "#38bdf8"],
+  valentines: ["#ffe4e6", "#fda4af", "#fb7185", "#e11d48"],
+  easter: ["#e9d5ff", "#fbcfe8", "#a7f3d0", "#fef08a"],
+  halloween: ["#c084fc", "#a855f7", "#f97316", "#fde047"],
+  christmas: ["#ffffff", "#fde047", "#22c55e", "#ef4444"],
+};
+
 function spawnCompactionBurstParticles(
   width: number,
   kind: SeasonalAccumulationKind,
@@ -329,15 +343,43 @@ function spawnCompactionBurstParticles(
   dropDelta: number,
 ): CompactionBurstParticle[] {
   const intensity = Math.max(0.45, Math.min(1, dropDelta * 1.45));
-  const count = Math.round(18 + intensity * 16);
+  const isQingming = festivalId === "qingming";
+  const count = isQingming ? Math.round(12 + intensity * 8) : Math.round(18 + intensity * 16);
   const particles: CompactionBurstParticle[] = [];
 
   for (let i = 0; i < count; i += 1) {
     const xNorm = 0.05 + Math.random() * 0.9;
     const x = xNorm * width;
     const y = ROOF_BASELINE_Y - 2 - Math.random() * 10;
-    const spreadVx = (Math.random() - 0.5) * (kind === "autumn-leaves" ? 3.2 : 2.6);
 
+    if (festivalId !== null) {
+      const palette = FESTIVAL_BURST_PALETTES[festivalId];
+      const color = palette[i % palette.length] ?? "#fde047";
+      const speedMul = isQingming ? 0.55 : 1;
+      particles.push({
+        x,
+        y,
+        vx: (Math.random() - 0.5) * 2.8 * speedMul,
+        vy: -(1.2 + Math.random() * 2.1) * speedMul,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * (isQingming ? 0.06 : 0.16),
+        size:
+          festivalId === "mid-autumn" || festivalId === "easter"
+            ? 2.6 + Math.random() * 2.2
+            : 0.72 + Math.random() * 0.45,
+        gravity: isQingming ? 0.032 : 0.058,
+        drag: 0.978,
+        swayAmp: isQingming ? 0.35 : 0.55,
+        flutterPhase: Math.random() * Math.PI * 2,
+        life: 0,
+        maxLife: 820 + Math.random() * 280,
+        color,
+        variant: i % 3,
+      });
+      continue;
+    }
+
+    const spreadVx = (Math.random() - 0.5) * (kind === "autumn-leaves" ? 3.2 : 2.6);
     if (kind === "winter-snow") {
       particles.push({
         x,
@@ -375,7 +417,6 @@ function spawnCompactionBurstParticles(
         variant: i % 4 === 2 ? 1 : 0,
       });
     } else if (kind === "sakura-petals") {
-      const palette = festivalId === "qingming" ? QINGMING_WILLOW_PALETTE : SAKURA_PETAL_PALETTE;
       particles.push({
         x,
         y,
@@ -390,27 +431,33 @@ function spawnCompactionBurstParticles(
         flutterPhase: Math.random() * Math.PI * 2,
         life: 0,
         maxLife: 860 + Math.random() * 260,
-        color: palette[i % palette.length] ?? "#fbcfe8",
-        variant: festivalId === "qingming" ? 1 : 0,
+        color: SAKURA_PETAL_PALETTE[i % SAKURA_PETAL_PALETTE.length] ?? "#fbcfe8",
+        variant: 0,
       });
     } else {
-      const isFirefly = i % 3 === 0;
+      const variant = i % 3;
+      const isFirefly = variant === 1;
+      const isMintLeaf = variant === 2;
       particles.push({
         x,
         y,
-        vx: spreadVx * (isFirefly ? 0.85 : 1.15),
-        vy: isFirefly ? -(1.2 + Math.random() * 1.8) : -(1.6 + Math.random() * 2.1),
-        rot: 0,
-        vrot: 0,
-        size: isFirefly ? 4.2 + Math.random() * 2.4 : 1.8 + Math.random() * 1.6,
-        gravity: isFirefly ? -0.015 : 0.15,
+        vx: spreadVx * (isFirefly ? 0.85 : 1.1),
+        vy: isFirefly ? -(1.2 + Math.random() * 1.8) : -(1.5 + Math.random() * 2.1),
+        rot: isMintLeaf ? Math.random() * Math.PI * 2 : 0,
+        vrot: isMintLeaf ? (Math.random() - 0.5) * 0.14 : 0,
+        size: isFirefly
+          ? 4.4 + Math.random() * 2.4
+          : isMintLeaf
+            ? 0.72 + Math.random() * 0.38
+            : 2.0 + Math.random() * 1.6,
+        gravity: isFirefly ? -0.015 : isMintLeaf ? 0.048 : 0.14,
         drag: 0.98,
-        swayAmp: isFirefly ? 0.45 : 0,
+        swayAmp: isFirefly || isMintLeaf ? 0.48 : 0,
         flutterPhase: Math.random() * Math.PI * 2,
         life: 0,
-        maxLife: 760 + Math.random() * 340,
-        color: isFirefly ? "#fef08a" : "#7dd3fc",
-        variant: isFirefly ? 1 : 0,
+        maxLife: 780 + Math.random() * 340,
+        color: isFirefly ? "#fef08a" : isMintLeaf ? "#34d399" : "#7dd3fc",
+        variant,
       });
     }
   }
@@ -420,6 +467,7 @@ function spawnCompactionBurstParticles(
 function drawCompactionBurstParticles(
   ctx: CanvasRenderingContext2D,
   kind: SeasonalAccumulationKind,
+  festivalId: FestivalId | null,
   particles: readonly CompactionBurstParticle[],
   isDark: boolean,
 ): void {
@@ -428,13 +476,73 @@ function drawCompactionBurstParticles(
     if (progress >= 1) continue;
     const alpha = Math.max(0, 1 - Math.pow(progress, 1.55));
 
+    if (festivalId !== null) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.globalAlpha = alpha * 0.92;
+      if (festivalId === "qingming" || festivalId === "dragon-boat") {
+        drawWillowLeafGlyph(ctx, 0, 0, p.size, 0, p.color, alpha * 0.9);
+      } else if (festivalId === "mid-autumn") {
+        // 4-petal golden osmanthus floret (zero maple leaves!)
+        ctx.fillStyle = p.color;
+        for (let k = 0; k < 4; k += 1) {
+          ctx.save();
+          ctx.rotate((k * Math.PI) / 2);
+          ctx.beginPath();
+          ctx.ellipse(0, -p.size * 0.65, p.size * 0.36, p.size * 0.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else if (festivalId === "valentines") {
+        drawSakuraPetalGlyph(ctx, 0, 0, p.size, 0, p.color, alpha * 0.92, isDark);
+      } else if (festivalId === "halloween" && p.variant === 0) {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(0, -2);
+        ctx.quadraticCurveTo(3.5, -5, 6.5, -1.5);
+        ctx.quadraticCurveTo(3, 1.5, 0, 3);
+        ctx.quadraticCurveTo(-3, 1.5, -6.5, -1.5);
+        ctx.quadraticCurveTo(-3.5, -5, 0, -2);
+        ctx.fill();
+      } else if (
+        festivalId === "spring-festival" ||
+        festivalId === "new-year" ||
+        festivalId === "qixi" ||
+        festivalId === "lantern-festival" ||
+        festivalId === "christmas"
+      ) {
+        if (p.variant === 0) {
+          const r = 3.2 + p.size;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.moveTo(0, -r);
+          ctx.quadraticCurveTo(0.6, -0.6, r, 0);
+          ctx.quadraticCurveTo(0.6, 0.6, 0, r);
+          ctx.quadraticCurveTo(-0.6, 0.6, -r, 0);
+          ctx.quadraticCurveTo(-0.6, -0.6, 0, -r);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-3.2, -1.5, 6.4, 3.0);
+        }
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 3.2, 1.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
     if (kind === "winter-snow") {
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.rot);
       ctx.globalAlpha = alpha * 0.94;
       if (p.variant === 0) {
-        // Fluffy flying snow clump
         ctx.fillStyle = p.color;
         ctx.beginPath();
         ctx.arc(0, 0, p.size * 0.7, 0, Math.PI * 2);
@@ -446,7 +554,6 @@ function drawCompactionBurstParticles(
           ctx.stroke();
         }
       } else {
-        // Tiny sparkling ice shard diamond
         ctx.fillStyle = isDark ? "#e0f2fe" : "#38bdf8";
         ctx.beginPath();
         ctx.moveTo(0, -p.size);
@@ -469,11 +576,7 @@ function drawCompactionBurstParticles(
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.scale(flutterScale, 1);
-      if (p.variant === 1) {
-        drawWillowLeafGlyph(ctx, 0, 0, p.size, p.rot, p.color, alpha * 0.88);
-      } else {
-        drawSakuraPetalGlyph(ctx, 0, 0, p.size, p.rot, p.color, alpha * 0.92, isDark);
-      }
+      drawSakuraPetalGlyph(ctx, 0, 0, p.size, p.rot, p.color, alpha * 0.92, isDark);
       ctx.restore();
     } else {
       ctx.save();
@@ -487,6 +590,8 @@ function drawCompactionBurstParticles(
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
         ctx.fill();
+      } else if (p.variant === 2) {
+        drawWillowLeafGlyph(ctx, p.x, p.y, p.size, p.rot, p.color, alpha * 0.92);
       } else {
         ctx.fillStyle = isDark ? "rgba(186, 230, 253, 0.85)" : "rgba(56, 189, 248, 0.78)";
         ctx.beginPath();
@@ -520,19 +625,30 @@ function mountRoofCanvasController({
   const ctx = canvas.getContext("2d");
   if (!ctx) return () => {};
 
+  const themeId: SeasonalRoofVisualThemeId = resolveRoofVisualThemeId(kind, festivalId);
   let cssWidth = Math.max(180, Math.round(canvas.getBoundingClientRect().width || 560));
   let dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   let isDark = isDocumentDarkTheme();
   let rafId = 0;
   let pendingDepositTimer = 0;
 
-  // Live 1D cellular heightfield with angle-of-repose relaxation & real-time particle deposition
-  const heightfield = new SeasonalHeightfield(180, kind === "winter-snow" ? 3.2 : 3.8);
+  const heightfield = new SeasonalHeightfield(
+    180,
+    themeId === "winter-snow" || themeId === "christmas" ? 3.2 : 3.8,
+  );
 
   const syncBaseProfile = (renderRatio: number) => {
-    if (kind === "winter-snow") {
+    if (festivalId !== null) {
+      heightfield.setBaseProfile((xNorm) =>
+        computeFestivalRoofProfile(festivalId, xNorm, renderRatio),
+      );
+    } else if (kind === "winter-snow") {
       heightfield.setBaseProfile((xNorm) => computeSculptedWinterProfile(xNorm, renderRatio));
-    } else if (kind === "autumn-leaves" || kind === "sakura-petals") {
+    } else if (kind === "summer-dew") {
+      heightfield.setBaseProfile((xNorm) =>
+        computeSculptedBotanicalProfile(xNorm, renderRatio, 19.3, 0.92),
+      );
+    } else {
       heightfield.setBaseProfile((xNorm) => computeSculptedBotanicalProfile(xNorm, renderRatio));
     }
   };
@@ -554,7 +670,20 @@ function mountRoofCanvasController({
     ctx.clearRect(0, 0, cssWidth, ROOF_CANVAS_HEIGHT_PX);
     syncBaseProfile(renderRatio);
 
-    if (kind === "winter-snow") {
+    // Subtle outer top-edge atmospheric hairline glow smoothly wrapping rounded-[20px] shoulder
+    renderOuterTopHairlineGlow(ctx, cssWidth, ROOF_BASELINE_Y, themeId, renderRatio, isDark);
+
+    if (festivalId !== null) {
+      renderPhysicsFestivalRoofBuildup(
+        ctx,
+        cssWidth,
+        ROOF_BASELINE_Y,
+        heightfield,
+        festivalId,
+        renderRatio,
+        isDark,
+      );
+    } else if (kind === "winter-snow") {
       renderPhysicsSnowRidge(ctx, cssWidth, ROOF_BASELINE_Y, heightfield, renderRatio, isDark);
     } else if (kind === "autumn-leaves") {
       renderPhysicsMaplePile(ctx, cssWidth, ROOF_BASELINE_Y, heightfield, renderRatio, isDark);
@@ -565,15 +694,15 @@ function mountRoofCanvasController({
         ROOF_BASELINE_Y,
         heightfield,
         renderRatio,
-        festivalId,
+        null,
         isDark,
       );
     } else {
-      drawSummerDewRoofBuildup(ctx, cssWidth, renderRatio, isDark);
+      renderPhysicsSummerLushPile(ctx, cssWidth, ROOF_BASELINE_Y, heightfield, renderRatio, isDark);
     }
 
     if (burstParticles && burstParticles.length > 0) {
-      drawCompactionBurstParticles(ctx, kind, burstParticles, isDark);
+      drawCompactionBurstParticles(ctx, kind, festivalId, burstParticles, isDark);
     }
   };
 
@@ -640,11 +769,15 @@ function mountRoofCanvasController({
     drawScene(ratio, null);
   }
 
-  // Subscribe to real-time falling particle landings from ambient snow/maple/sakura stage
   const unsubscribeLanding = subscribeRoofParticleLanding((evt) => {
-    if (evt.kind !== kind || rafId !== 0 || isHostLowPowerOrReducedMotion()) return;
-    // Keep 0%..20% center span strictly clear — only deposit onto active corner pillows
-    if (ratio <= 0.2 && evt.xNorm > 0.22 && evt.xNorm < 0.78) return;
+    if (
+      !doesRoofLandingMatchTarget(evt, kind, festivalId) ||
+      rafId !== 0 ||
+      isHostLowPowerOrReducedMotion()
+    ) {
+      return;
+    }
+    if (ratio < 0.04 && evt.xNorm > 0.22 && evt.xNorm < 0.78) return;
     heightfield.deposit(evt.xNorm, evt.weight, 2);
     if (pendingDepositTimer === 0) {
       pendingDepositTimer = window.setTimeout(() => {
@@ -713,7 +846,7 @@ function ComposerSeasonalRoofCanvas({
   const prevRatioRef = useRef<number>(ratio);
   const lastBurstKeyRef = useRef<string>(`${compactionSeq}:${compactionPulseOverride ? 1 : 0}`);
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives 1:1 HiDPI Canvas2D roof pileup rendering, ResizeObserver sizing, WebP pile texture decode redraw, and transient compaction physics burst loop (0 FPS when idle)
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives 1:1 HiDPI Canvas2D roof buildup & compaction physics loop (0 FPS when idle)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -744,6 +877,7 @@ function ComposerSeasonalRoofCanvas({
       aria-hidden="true"
       data-pmx-composer-roof-hidpi="1"
       data-pmx-composer-roof-kind={kind}
+      data-pmx-composer-roof-theme={resolveRoofVisualThemeId(kind, festivalId)}
       className="pointer-events-none block h-[46px] w-full"
     />
   );
@@ -817,7 +951,7 @@ function ComposerRimGlassCanvas({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- mounts 1:1 HiDPI procedural crystalline glass rim controller synchronized with ResizeObserver & theme changes (0 FPS idle)
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- mounts 1:1 HiDPI procedural glass rim controller synchronized with ResizeObserver & theme changes (0 FPS idle)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -830,6 +964,7 @@ function ComposerRimGlassCanvas({
       aria-hidden="true"
       data-pmx-composer-rim-glass="1"
       data-pmx-composer-rim-kind={kind}
+      data-pmx-composer-rim-theme={resolveRoofVisualThemeId(kind, festivalId)}
       className="pointer-events-none absolute inset-0 h-full w-full"
     />
   );
@@ -851,8 +986,8 @@ function FrameCornerTexture({
   readonly heightPx: number;
   readonly opacity: number;
   readonly scale: number;
-  readonly mirror180?: boolean;
-  readonly filterCss?: string;
+  readonly mirror180?: boolean | undefined;
+  readonly filterCss?: string | undefined;
 }) {
   const src = SEASONAL_FRAME_ASSETS[assetId];
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -892,7 +1027,12 @@ function FrameCornerTexture({
 }
 
 export function ComposerSeasonalFrameOverlay(props: ComposerSeasonalFrameOverlayProps) {
-  const { hideRoofBuildup = false, contextRatioOverride, compactionPulseOverride = false } = props;
+  const {
+    layer = "all",
+    hideRoofBuildup = false,
+    contextRatioOverride,
+    compactionPulseOverride = false,
+  } = props;
   const bridge = useSyncExternalStore(
     subscribeSeasonalBridge,
     getSeasonalBridgeState,
@@ -925,21 +1065,28 @@ export function ComposerSeasonalFrameOverlay(props: ComposerSeasonalFrameOverlay
     compactionPulseOverride || (compactionSeq > 0 && dismissedCompactionSeq !== compactionSeq);
   const kind = snapshot.accumulationKind;
   const festivalId = snapshot.festival?.id ?? null;
+  const themeId = resolveRoofVisualThemeId(kind, festivalId);
+  const isSolemnQingming = festivalId === "qingming";
 
-  // Smooth corner frost/botanical expansion scaled by live context fill ratio
+  const showRoof = !hideRoofBuildup && (layer === "all" || layer === "roof");
+  const showFrame = layer === "all" || layer === "frame";
+
   const cornerOpacity = Number((0.28 + level * 0.56).toFixed(3));
   const cornerScale = Number((0.76 + level * 0.32).toFixed(3));
+  const festivalCorners = festivalId ? FESTIVAL_FRAME_CORNER_ASSETS[festivalId] : null;
+  const festivalStyle = festivalId ? FESTIVAL_FRAME_OVERLAY_STYLES[festivalId] : null;
 
   return (
     <>
-      {/* Layer A: 1:1 HiDPI Canvas2D top-edge seasonal buildup + physics compaction burst */}
-      {!hideRoofBuildup ? (
+      {/* Layer A: 1:1 HiDPI Canvas2D top-edge buildup + smooth rounded-[20px] shoulder wrap */}
+      {showRoof ? (
         <div
           aria-hidden="true"
           data-pmx-composer-seasonal-roof={kind}
+          data-pmx-composer-seasonal-theme={themeId}
           data-pmx-composer-seasonal-level={level.toFixed(2)}
           data-pmx-composer-seasonal-compacting={isShaking ? "1" : "0"}
-          className={`pointer-events-none absolute inset-x-[10px] -top-[30px] z-20 h-[46px] overflow-visible select-none ${isShaking ? "pmx-sbuildup-shake" : ""}`}
+          className={`pointer-events-none absolute inset-x-[4px] -top-[30px] z-20 h-[46px] overflow-visible select-none ${isShaking && !isSolemnQingming ? "pmx-sbuildup-shake" : ""}`}
         >
           <ComposerSeasonalRoofCanvas
             kind={kind}
@@ -952,220 +1099,187 @@ export function ComposerSeasonalFrameOverlay(props: ComposerSeasonalFrameOverlay
         </div>
       ) : null}
 
-      {/* Layer B: Inner rounded-frame HiDPI procedural crystalline frost + complementary corner inlays */}
-      <div
-        aria-hidden="true"
-        data-pmx-composer-seasonal-frame={kind}
-        data-pmx-composer-seasonal-festival={festivalId ?? ""}
-        className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-[inherit] select-none"
-      >
-        <ComposerRimGlassCanvas kind={kind} festivalId={festivalId} ratio={ratio} />
-        {kind === "winter-snow" ? (
-          <>
-            {/* Icy crystalline radial corner mist creeping inward as context grows */}
-            <div
-              className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
-              style={{
-                opacity: Number((cornerOpacity * 0.72).toFixed(3)),
-                background:
-                  "radial-gradient(156px 96px at 100% 6%, rgba(186,230,253,0.22), rgba(125,211,252,0.06) 54%, transparent 78%), radial-gradient(132px 88px at 0% 96%, rgba(186,230,253,0.18), rgba(125,211,252,0.05) 52%, transparent 78%)",
-                boxShadow:
-                  "inset 0 1px 0 rgba(224,242,254,0.34), inset -1px 0 0 rgba(186,230,253,0.24), inset 1px 0 0 rgba(186,230,253,0.16)",
-              }}
-            />
-            {/* Subtle frost texture complement blended seamlessly beneath procedural ice needles */}
-            <FrameCornerTexture
-              assetId="winter-frost-tr"
-              corner="top-right"
-              widthPx={156}
-              heightPx={110}
-              opacity={Number(Math.min(0.48, cornerOpacity * 0.56).toFixed(3))}
-              scale={cornerScale}
-            />
-            <FrameCornerTexture
-              assetId="winter-frost-bl"
-              corner="bottom-left"
-              widthPx={132}
-              heightPx={93}
-              opacity={Number(Math.min(0.42, cornerOpacity * 0.48).toFixed(3))}
-              scale={cornerScale}
-            />
-            {festivalId === "christmas" ? (
+      {/* Layer B: Inner rounded-frame HiDPI rim glass + bespoke TR/BL corner inlays */}
+      {showFrame ? (
+        <div
+          aria-hidden="true"
+          data-pmx-composer-seasonal-frame={kind}
+          data-pmx-composer-seasonal-festival={festivalId ?? ""}
+          data-pmx-composer-seasonal-theme={themeId}
+          className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-[inherit] select-none"
+        >
+          <ComposerRimGlassCanvas kind={kind} festivalId={festivalId} ratio={ratio} />
+
+          {/* Festival-first dispatch: all 12 festivals get bespoke TR + BL corner inlays */}
+          {festivalId && festivalCorners && festivalStyle ? (
+            <>
               <div
-                className="pointer-events-none absolute top-0 right-0 h-16 w-24"
-                style={{ opacity: Math.min(0.9, cornerOpacity + 0.1) }}
-              >
-                <span
-                  className="absolute top-3 right-6 size-1 rounded-full"
-                  style={{ backgroundColor: "#fde047", boxShadow: "0 0 6px #fde047" }}
-                />
-                <span
-                  className="absolute top-8 right-3 size-1 rounded-full"
-                  style={{ backgroundColor: "#ef4444", boxShadow: "0 0 6px #ef4444" }}
-                />
-                <span
-                  className="absolute top-11 right-8 size-1 rounded-full"
-                  style={{ backgroundColor: "#22c55e", boxShadow: "0 0 6px #22c55e" }}
-                />
-              </div>
-            ) : null}
-          </>
-        ) : null}
-
-        {kind === "autumn-leaves" ? (
-          <>
-            <div
-              className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
-              style={{
-                opacity: cornerOpacity,
-                background:
-                  "radial-gradient(156px 96px at 100% 8%, rgba(249,115,22,0.16), rgba(245,158,11,0.06) 56%, transparent 80%), radial-gradient(132px 86px at 0% 94%, rgba(239,68,68,0.13), transparent 76%)",
-                boxShadow:
-                  "inset 0 1px 0 rgba(251,146,60,0.26), inset -1px 0 0 rgba(245,158,11,0.16)",
-              }}
-            />
-            <FrameCornerTexture
-              assetId="autumn-maple-corner-tr"
-              corner="top-right"
-              widthPx={172}
-              heightPx={121}
-              opacity={Math.min(0.88, cornerOpacity + 0.04)}
-              scale={cornerScale}
-              filterCss="drop-shadow(0 2px 4px rgba(124, 45, 18, 0.22))"
-            />
-            <FrameCornerTexture
-              assetId="autumn-maple-corner-bl"
-              corner="bottom-left"
-              widthPx={146}
-              heightPx={103}
-              opacity={Number((cornerOpacity * 0.82).toFixed(3))}
-              scale={cornerScale}
-              filterCss="drop-shadow(0 1px 3px rgba(124, 45, 18, 0.18))"
-            />
-          </>
-        ) : null}
-
-        {kind === "sakura-petals" ? (
-          <>
-            <div
-              className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
-              style={{
-                opacity: cornerOpacity,
-                background:
-                  festivalId === "qingming"
-                    ? "radial-gradient(148px 90px at 100% 8%, rgba(52,211,153,0.14), transparent 76%), radial-gradient(118px 74px at 0% 94%, rgba(110,231,183,0.1), transparent 74%)"
-                    : "radial-gradient(152px 92px at 100% 8%, rgba(249,168,212,0.18), transparent 76%), radial-gradient(124px 78px at 0% 94%, rgba(251,207,232,0.13), transparent 74%)",
-                boxShadow:
-                  festivalId === "qingming"
-                    ? "inset 0 1px 0 rgba(110,231,183,0.22)"
-                    : "inset 0 1px 0 rgba(249,168,212,0.26)",
-              }}
-            />
-            {festivalId === "qingming" ? (
-              <FrameCornerTexture
-                assetId="spring-qingming-willow-tr"
-                corner="top-right"
-                widthPx={166}
-                heightPx={117}
-                opacity={Math.min(0.84, cornerOpacity + 0.04)}
-                scale={cornerScale}
-                filterCss="drop-shadow(0 1px 3px rgba(6, 95, 70, 0.18))"
+                className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
+                style={{
+                  opacity: isSolemnQingming
+                    ? Number((cornerOpacity * 0.72).toFixed(3))
+                    : cornerOpacity,
+                  background: festivalStyle.radialBg,
+                  boxShadow: festivalStyle.insetShadow,
+                }}
               />
-            ) : (
-              <>
-                <FrameCornerTexture
-                  assetId="spring-sakura-corner-tr"
-                  corner="top-right"
-                  widthPx={170}
-                  heightPx={120}
-                  opacity={Math.min(0.86, cornerOpacity + 0.04)}
-                  scale={cornerScale}
-                  filterCss="drop-shadow(0 1px 3px rgba(190, 24, 93, 0.16))"
-                />
-                <FrameCornerTexture
-                  assetId="spring-sakura-corner-tr"
-                  corner="bottom-left"
-                  widthPx={120}
-                  heightPx={84}
-                  opacity={Number((cornerOpacity * 0.66).toFixed(3))}
-                  scale={cornerScale}
-                  mirror180
-                />
-              </>
-            )}
-          </>
-        ) : null}
+              <FrameCornerTexture
+                assetId={festivalCorners.tr}
+                corner="top-right"
+                widthPx={164}
+                heightPx={115}
+                opacity={Number(
+                  Math.min(festivalStyle.maxCornerOpacity ?? 0.86, cornerOpacity + 0.06).toFixed(3),
+                )}
+                scale={cornerScale}
+                filterCss={festivalStyle.trFilterCss}
+              />
+              <FrameCornerTexture
+                assetId={festivalCorners.bl}
+                corner="bottom-left"
+                widthPx={142}
+                heightPx={100}
+                opacity={Number(
+                  Math.min(festivalStyle.maxCornerOpacity ?? 0.8, cornerOpacity * 0.84).toFixed(3),
+                )}
+                scale={cornerScale}
+                filterCss={festivalStyle.blFilterCss}
+              />
+            </>
+          ) : null}
 
-        {kind === "summer-dew" ? (
-          <>
-            <div
-              className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
-              style={{
-                opacity: cornerOpacity,
-                background:
-                  "radial-gradient(148px 88px at 100% 10%, rgba(56,189,248,0.16), rgba(52,211,153,0.06) 54%, transparent 78%), radial-gradient(122px 76px at 0% 92%, rgba(125,211,252,0.12), transparent 74%)",
-                boxShadow: "inset 0 1px 0 rgba(125,211,252,0.28)",
-              }}
-            />
-            <FrameCornerTexture
-              assetId="summer-dew-corner-tr"
-              corner="top-right"
-              widthPx={166}
-              heightPx={117}
-              opacity={Math.min(0.88, cornerOpacity + 0.06)}
-              scale={cornerScale}
-              filterCss="drop-shadow(0 1px 3px rgba(14, 116, 144, 0.22))"
-            />
-          </>
-        ) : null}
+          {/* Base 4-season fallback (only when festivalId === null) */}
+          {festivalId === null && kind === "winter-snow" ? (
+            <>
+              <div
+                className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
+                style={{
+                  opacity: Number((cornerOpacity * 0.72).toFixed(3)),
+                  background:
+                    "radial-gradient(156px 96px at 100% 6%, rgba(186,230,253,0.22), rgba(125,211,252,0.06) 54%, transparent 78%), radial-gradient(132px 88px at 0% 96%, rgba(186,230,253,0.18), rgba(125,211,252,0.05) 52%, transparent 78%)",
+                  boxShadow:
+                    "inset 0 1px 0 rgba(224,242,254,0.34), inset -1px 0 0 rgba(186,230,253,0.24), inset 1px 0 0 rgba(186,230,253,0.16)",
+                }}
+              />
+              <FrameCornerTexture
+                assetId="winter-frost-tr"
+                corner="top-right"
+                widthPx={156}
+                heightPx={110}
+                opacity={Number(Math.min(0.48, cornerOpacity * 0.56).toFixed(3))}
+                scale={cornerScale}
+              />
+              <FrameCornerTexture
+                assetId="winter-frost-bl"
+                corner="bottom-left"
+                widthPx={132}
+                heightPx={93}
+                opacity={Number(Math.min(0.42, cornerOpacity * 0.48).toFixed(3))}
+                scale={cornerScale}
+              />
+            </>
+          ) : null}
 
-        {/* Spring Festival gilded-crimson auspicious clouds corner ornament */}
-        {festivalId === "spring-festival" ? (
-          <>
-            <div
-              className="absolute inset-0 rounded-[inherit]"
-              style={{
-                opacity: 0.44,
-                background:
-                  "radial-gradient(144px 82px at 100% 0%, rgba(239,68,68,0.18), transparent 72%), radial-gradient(124px 72px at 0% 100%, rgba(251,191,36,0.14), transparent 72%)",
-                boxShadow: "inset 0 0 0 1px rgba(251,191,36,0.24)",
-              }}
-            />
-            <FrameCornerTexture
-              assetId="festival-cny-corner-tr"
-              corner="top-right"
-              widthPx={164}
-              heightPx={115}
-              opacity={0.82}
-              scale={1}
-              filterCss="drop-shadow(0 1px 4px rgba(180, 83, 9, 0.26))"
-            />
-          </>
-        ) : null}
+          {festivalId === null && kind === "autumn-leaves" ? (
+            <>
+              <div
+                className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
+                style={{
+                  opacity: cornerOpacity,
+                  background:
+                    "radial-gradient(156px 96px at 100% 8%, rgba(249,115,22,0.16), rgba(245,158,11,0.06) 56%, transparent 80%), radial-gradient(132px 86px at 0% 94%, rgba(239,68,68,0.13), transparent 76%)",
+                  boxShadow:
+                    "inset 0 1px 0 rgba(251,146,60,0.26), inset -1px 0 0 rgba(245,158,11,0.16)",
+                }}
+              />
+              <FrameCornerTexture
+                assetId="autumn-maple-corner-tr"
+                corner="top-right"
+                widthPx={172}
+                heightPx={121}
+                opacity={Math.min(0.88, cornerOpacity + 0.04)}
+                scale={cornerScale}
+                filterCss="drop-shadow(0 2px 4px rgba(124, 45, 18, 0.22))"
+              />
+              <FrameCornerTexture
+                assetId="autumn-maple-corner-bl"
+                corner="bottom-left"
+                widthPx={146}
+                heightPx={103}
+                opacity={Number((cornerOpacity * 0.82).toFixed(3))}
+                scale={cornerScale}
+                filterCss="drop-shadow(0 1px 3px rgba(124, 45, 18, 0.18))"
+              />
+            </>
+          ) : null}
 
-        {/* Halloween delicate cobweb & mystic twilight corner ornament */}
-        {festivalId === "halloween" ? (
-          <>
-            <div
-              className="absolute inset-0 rounded-[inherit]"
-              style={{
-                opacity: 0.42,
-                background:
-                  "radial-gradient(140px 80px at 100% 0%, rgba(168,85,247,0.16), transparent 74%)",
-              }}
-            />
-            <FrameCornerTexture
-              assetId="festival-halloween-corner-tr"
-              corner="top-right"
-              widthPx={162}
-              heightPx={114}
-              opacity={0.8}
-              scale={1}
-              filterCss="drop-shadow(0 1px 4px rgba(88, 28, 135, 0.28))"
-            />
-          </>
-        ) : null}
-      </div>
+          {festivalId === null && kind === "sakura-petals" ? (
+            <>
+              <div
+                className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
+                style={{
+                  opacity: cornerOpacity,
+                  background:
+                    "radial-gradient(152px 92px at 100% 8%, rgba(249,168,212,0.18), transparent 76%), radial-gradient(124px 78px at 0% 94%, rgba(251,207,232,0.13), transparent 74%)",
+                  boxShadow: "inset 0 1px 0 rgba(249,168,212,0.26)",
+                }}
+              />
+              <FrameCornerTexture
+                assetId="spring-sakura-corner-tr"
+                corner="top-right"
+                widthPx={170}
+                heightPx={120}
+                opacity={Math.min(0.86, cornerOpacity + 0.04)}
+                scale={cornerScale}
+                filterCss="drop-shadow(0 1px 3px rgba(190, 24, 93, 0.16))"
+              />
+              <FrameCornerTexture
+                assetId="spring-sakura-corner-tr"
+                corner="bottom-left"
+                widthPx={120}
+                heightPx={84}
+                opacity={Number((cornerOpacity * 0.66).toFixed(3))}
+                scale={cornerScale}
+                mirror180
+              />
+            </>
+          ) : null}
+
+          {festivalId === null && kind === "summer-dew" ? (
+            <>
+              <div
+                className="absolute inset-0 rounded-[inherit] transition-opacity duration-500"
+                style={{
+                  opacity: cornerOpacity,
+                  background:
+                    "radial-gradient(156px 94px at 100% 8%, rgba(56,189,248,0.18), rgba(52,211,153,0.08) 54%, transparent 78%), radial-gradient(132px 82px at 0% 94%, rgba(52,211,153,0.15), rgba(254,240,138,0.06) 56%, transparent 76%)",
+                  boxShadow:
+                    "inset 0 1px 0 rgba(125,211,252,0.3), inset -1px 0 0 rgba(52,211,153,0.2)",
+                }}
+              />
+              <FrameCornerTexture
+                assetId="summer-dew-corner-tr"
+                corner="top-right"
+                widthPx={168}
+                heightPx={118}
+                opacity={Math.min(0.88, cornerOpacity + 0.06)}
+                scale={cornerScale}
+                filterCss="drop-shadow(0 1px 3px rgba(14, 116, 144, 0.22))"
+              />
+              <FrameCornerTexture
+                assetId="summer-dew-corner-tr"
+                corner="bottom-left"
+                widthPx={118}
+                heightPx={83}
+                opacity={Number((cornerOpacity * 0.64).toFixed(3))}
+                scale={cornerScale}
+                mirror180
+                filterCss="drop-shadow(0 1px 3px rgba(6, 95, 70, 0.16))"
+              />
+            </>
+          ) : null}
+        </div>
+      ) : null}
     </>
   );
 }

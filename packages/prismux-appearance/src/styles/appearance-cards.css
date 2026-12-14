@@ -1417,6 +1417,7 @@ html[data-pmx-reduced-transparency="1"] .pmx-plugin-overlay-surface {
     var(--pmx-thumb-inset) + (100% - 2 * var(--pmx-thumb-inset)) * var(--pmx-progress)
   );
   --pmx-re-fill: var(--pmx-re-anchor);
+  --pmx-re-fill-scale: 0.5;
   --pmx-re-accent: var(--pmx-re-accent-light, #2855c9);
   --pmx-re-runner-frames: 16;
   --pmx-re-runner-scale: 1;
@@ -1752,13 +1753,33 @@ html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-root {
 }
 
 .pmx-re-slider {
+  --pmx-re-x: calc(
+    var(--pmx-thumb-inset) + (var(--pmx-re-track-w, 100cqi) - 2 * var(--pmx-thumb-inset)) *
+      var(--pmx-progress)
+  );
   position: relative;
   width: 100%;
+  min-width: 0;
   height: 28px;
   flex: 1 1 auto;
   border-radius: 999px;
+  container-type: inline-size;
   isolation: isolate;
   transition: filter 180ms ease;
+}
+.pmx-re-slider::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 20px color-mix(in srgb, var(--pmx-re-track-accent) 52%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.pmx-re-slider[data-top]::before {
+  will-change: opacity;
+  animation: pmx-re-breathe-opacity 1.9s ease-in-out infinite;
 }
 .pmx-re-root.is-compact .pmx-re-slider {
   height: 24px;
@@ -1767,6 +1788,7 @@ html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-root {
 /* Base Dark / Glass Track */
 .pmx-re-track {
   position: absolute;
+  z-index: 1;
   inset: 0;
   overflow: hidden;
   border-radius: inherit;
@@ -1780,14 +1802,17 @@ html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-root {
   content: "";
   position: absolute;
   z-index: 0;
-  inset: 0 auto 0 0;
-  width: var(--pmx-re-fill);
+  inset: 0;
+  width: 100%;
   border-radius: inherit;
   background: var(--pmx-re-track-dark-fill);
-  transition: width 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: left center;
+  transform: scaleX(var(--pmx-re-fill-scale, 0.5));
+  will-change: transform;
+  transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .pmx-re-slider[data-top] .pmx-re-track::before {
-  width: 100%;
+  transform: scaleX(1);
   background: var(--pmx-re-track-dark-peak);
 }
 .pmx-re-root.is-dragging .pmx-re-track::before {
@@ -1876,7 +1901,7 @@ html:not(.dark):not([data-pmx-theme="dark"])
   position: absolute;
   z-index: 3;
   top: 50%;
-  left: var(--pmx-re-anchor);
+  left: 0;
   width: 72px;
   height: 44px;
   border-radius: 50%;
@@ -1890,9 +1915,10 @@ html:not(.dark):not([data-pmx-theme="dark"])
   );
   filter: blur(2px) saturate(1.25);
   mix-blend-mode: screen;
-  transform: translate(-100%, -50%);
+  transform: translate3d(calc(var(--pmx-re-x) - 100%), -50%, 0);
+  will-change: transform;
   transition:
-    left 70ms linear,
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
     filter 140ms ease;
   pointer-events: none;
 }
@@ -1953,12 +1979,12 @@ html:not(.dark):not([data-pmx-theme="dark"])
   );
 }
 
-/* Orb fallback knob */
+/* Orb fallback knob (GPU-composited transform positioning) */
 .pmx-re-knob {
   position: absolute;
   z-index: 4;
   top: 50%;
-  left: calc(var(--pmx-thumb-inset) + (100% - 2 * var(--pmx-thumb-inset)) * var(--pmx-progress));
+  left: 0;
   width: 24px;
   height: 24px;
   border: 1px solid rgba(255, 255, 255, 0.92);
@@ -1968,16 +1994,15 @@ html:not(.dark):not([data-pmx-theme="dark"])
     0 0 0 2px color-mix(in srgb, var(--pmx-re-track-accent) 18%, transparent),
     0 0 14px color-mix(in srgb, var(--pmx-re-track-accent) 52%, transparent),
     0 2px 7px rgba(0, 0, 0, 0.3);
-  transform: translate(-50%, -50%);
+  transform: translate3d(calc(var(--pmx-re-x) - 50%), -50%, 0);
+  will-change: transform;
   transition:
-    left 190ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 160ms ease,
-    box-shadow 180ms ease,
-    filter 140ms ease;
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease;
   pointer-events: none;
 }
 .pmx-re-root.is-orb.is-dragging .pmx-re-knob {
-  transform: translate(-50%, -50%) scale(1.07);
+  transform: translate3d(calc(var(--pmx-re-x) - 50%), -50%, 0) scale(1.07);
   transition: box-shadow 140ms ease;
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--pmx-re-track-accent) 26%, transparent),
@@ -1985,35 +2010,35 @@ html:not(.dark):not([data-pmx-theme="dark"])
     0 3px 8px rgba(0, 0, 0, 0.32);
 }
 
-/* 16-frame Chibi running sprite knob (WAAPI updatePlaybackRate drives drag sprint seamlessly) */
+/* 16-frame Chibi running sprite knob (GPU inner translate3d strip + WAAPI sprint acceleration) */
 .pmx-re-root.is-runner .pmx-re-knob {
-  left: calc(var(--pmx-thumb-inset) + (100% - 2 * var(--pmx-thumb-inset)) * var(--pmx-progress));
   width: var(--pmx-re-runner-width, 36px);
   height: var(--pmx-re-runner-height, 49px);
+  overflow: hidden;
   border: 0;
   border-radius: 8px;
-  background-color: transparent;
-  background-image: var(--pmx-re-sprite);
-  background-repeat: no-repeat;
-  background-position: 0 0;
-  background-size: calc(var(--pmx-re-runner-frames, 16) * 100%) 100%;
+  background: transparent;
   box-shadow: none !important;
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.28))
-    drop-shadow(0 0 5px color-mix(in srgb, var(--pmx-re-track-accent) 44%, transparent));
-  animation: pmx-re-runner-run 720ms steps(var(--pmx-re-runner-frames, 16), jump-none) infinite;
   transform-origin: 50% 68%;
 }
 .pmx-re-root.is-runner.is-compact .pmx-re-knob {
-  left: calc(var(--pmx-thumb-inset) + (100% - 2 * var(--pmx-thumb-inset)) * var(--pmx-progress));
   width: var(--pmx-re-runner-width, 32px);
   height: var(--pmx-re-runner-height, 44px);
 }
 .pmx-re-root.is-runner.is-dragging .pmx-re-knob {
-  transform: translate(-50%, -50%) scale(1.06);
+  transform: translate3d(calc(var(--pmx-re-x) - 50%), -50%, 0) scale(1.06);
+  transition: none;
+}
+.pmx-re-runner-strip {
+  display: block;
+  width: calc(var(--pmx-re-runner-frames, 16) * 100%);
+  height: 100%;
+  background-image: var(--pmx-re-sprite);
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  background-size: 100% 100%;
   will-change: transform;
-  transition: filter 140ms ease;
-  filter: drop-shadow(0 2px 1px rgba(0, 0, 0, 0.3))
-    drop-shadow(0 0 8px color-mix(in srgb, var(--pmx-re-track-accent) 72%, transparent));
+  animation: pmx-re-runner-run 720ms steps(var(--pmx-re-runner-frames, 16), end) infinite;
 }
 
 .pmx-re-input {
@@ -2047,11 +2072,11 @@ html:not(.dark):not([data-pmx-theme="dark"])
   filter: blur(1.5px) saturate(1.55) brightness(1.38);
   transition: filter 140ms ease;
 }
-.pmx-re-slider[data-top] .pmx-re-track {
-  animation: pmx-re-dark-breathe 1.9s ease-in-out infinite;
-}
 
 /* ── Light Mode Track Palettes (explicit html:not(.dark), zero prefers-color-scheme) ── */
+html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-slider::before {
+  box-shadow: 0 0 18px color-mix(in srgb, var(--pmx-re-track-accent) 26%, transparent);
+}
 html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-track {
   background: var(--pmx-re-track-light);
   box-shadow:
@@ -2064,9 +2089,6 @@ html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-track::before {
 }
 html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-slider[data-top] .pmx-re-track::before {
   background: var(--pmx-re-track-peak);
-}
-html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-slider[data-top] .pmx-re-track {
-  animation-name: pmx-re-light-breathe;
 }
 html:not(.dark):not([data-pmx-theme="dark"]) .pmx-re-canvas {
   opacity: 0.84;
@@ -2180,38 +2202,19 @@ html[data-pmx-glass="1"] .pmx-re-track {
 
 @keyframes pmx-re-runner-run {
   from {
-    background-position: 0 0;
+    transform: translate3d(0, 0, 0);
   }
   to {
-    background-position: 100% 0;
+    transform: translate3d(-100%, 0, 0);
   }
 }
-@keyframes pmx-re-dark-breathe {
+@keyframes pmx-re-breathe-opacity {
   0%,
   100% {
-    box-shadow:
-      inset 0 1px 0 color-mix(in srgb, var(--pmx-re-track-accent) 20%, transparent),
-      0 3px 10px rgba(8, 25, 55, 0.42);
+    opacity: 0.18;
   }
   50% {
-    box-shadow:
-      inset 0 1px 0 color-mix(in srgb, var(--pmx-re-track-accent) 32%, transparent),
-      0 0 21px color-mix(in srgb, var(--pmx-re-track-accent) 52%, transparent);
-  }
-}
-@keyframes pmx-re-light-breathe {
-  0%,
-  100% {
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.92),
-      inset 0 0 0 1px color-mix(in srgb, var(--pmx-re-track-accent) 16%, transparent),
-      0 3px 10px color-mix(in srgb, var(--pmx-re-track-accent) 13%, transparent);
-  }
-  50% {
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.96),
-      inset 0 0 0 1px color-mix(in srgb, var(--pmx-re-track-accent) 24%, transparent),
-      0 0 19px color-mix(in srgb, var(--pmx-re-track-accent) 26%, transparent);
+    opacity: 1;
   }
 }
 
@@ -2584,9 +2587,12 @@ html:not(.dark):not([data-pmx-theme="dark"]) .pmx-rs-runner-card-body {
 
 @media (prefers-reduced-motion: reduce) {
   .pmx-re-root.is-runner .pmx-re-knob,
-  .pmx-re-slider[data-top] .pmx-re-track {
+  .pmx-re-root.is-runner .pmx-re-runner-strip,
+  .pmx-re-slider[data-top]::before {
     animation: none;
-    background-position: 0 0;
+  }
+  .pmx-re-root.is-runner .pmx-re-runner-strip {
+    transform: translate3d(0, 0, 0);
   }
   .pmx-re-knob,
   .pmx-re-root.is-runner.is-dragging .pmx-re-knob,
@@ -2603,16 +2609,22 @@ html:not(.dark):not([data-pmx-theme="dark"]) .pmx-rs-runner-card-body {
 
 html[data-pmx-gpu="0"] .pmx-re-root.is-runner .pmx-re-knob,
 html[data-prismux-gpu="0"] .pmx-re-root.is-runner .pmx-re-knob,
-html[data-pmx-gpu="0"] .pmx-re-slider[data-top] .pmx-re-track,
-html[data-prismux-gpu="0"] .pmx-re-slider[data-top] .pmx-re-track {
+html[data-pmx-gpu="0"] .pmx-re-root.is-runner .pmx-re-runner-strip,
+html[data-prismux-gpu="0"] .pmx-re-root.is-runner .pmx-re-runner-strip,
+html[data-pmx-gpu="0"] .pmx-re-slider[data-top]::before,
+html[data-prismux-gpu="0"] .pmx-re-slider[data-top]::before {
   animation: none;
-  background-position: 0 0;
+}
+html[data-pmx-gpu="0"] .pmx-re-root.is-runner .pmx-re-runner-strip,
+html[data-prismux-gpu="0"] .pmx-re-root.is-runner .pmx-re-runner-strip {
+  transform: translate3d(0, 0, 0);
 }
 
 html:is([data-pmx-occluded="1"], [data-pmx-window-blurred="1"]) .pmx-re-root.is-runner .pmx-re-knob,
 html:is([data-pmx-occluded="1"], [data-pmx-window-blurred="1"])
-  .pmx-re-slider[data-top]
-  .pmx-re-track {
+  .pmx-re-root.is-runner
+  .pmx-re-runner-strip,
+html:is([data-pmx-occluded="1"], [data-pmx-window-blurred="1"]) .pmx-re-slider[data-top]::before {
   animation-play-state: paused !important;
   will-change: auto !important;
 }

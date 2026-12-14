@@ -558,25 +558,314 @@ export interface WelcomeFestivalTheme {
   readonly motion: WelcomeFestivalMotionMode;
 }
 
+export type WelcomeTopperBrandKey =
+  | "antigravity"
+  | "codex"
+  | "claude-code"
+  | "dsh"
+  | "opencode"
+  | "pi"
+  | "universal";
+
+export const ALL_WELCOME_TOPPER_BRAND_KEYS: readonly WelcomeTopperBrandKey[] = [
+  "antigravity",
+  "codex",
+  "claude-code",
+  "dsh",
+  "opencode",
+  "pi",
+  "universal",
+];
+
+export interface WelcomeTopperAnchor {
+  readonly brandKey: WelcomeTopperBrandKey;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly widthPx: number;
+  readonly heightPx: number;
+}
+
+/** Maps a resolved welcome watermark brand to its topper asset key (`6` vendors + `"universal"`). */
+export function resolveWelcomeTopperBrandKey(
+  brand: WelcomeWatermarkBrandId | string | null | undefined,
+): WelcomeTopperBrandKey {
+  switch (brand) {
+    case "antigravity":
+    case "codex":
+    case "claude-code":
+    case "dsh":
+    case "opencode":
+    case "pi":
+      return brand;
+    default:
+      return "universal";
+  }
+}
+
 /**
- * 12 个中西方节日高精度透明徽章贴图（256×256 WebP）的静态 URL 映射。
- * 使用字面量 `new URL(..., import.meta.url).href`，确保 Vite/Rolldown 静态打包与测试环境均可稳定解析。
+ * Returns measured 68x68 SVG top-contour seating offsets so every topper drapes
+ * directly onto its vendor logo silhouette without floating in mid-air.
  */
-export const WELCOME_FESTIVAL_EMBLEM_URLS: Readonly<Record<FestivalId, string>> = {
-  "spring-festival": new URL("./seasonal/assets/welcome/spring-festival.webp", import.meta.url)
-    .href,
-  "lantern-festival": new URL("./seasonal/assets/welcome/lantern-festival.webp", import.meta.url)
-    .href,
-  qingming: new URL("./seasonal/assets/welcome/qingming.webp", import.meta.url).href,
-  "dragon-boat": new URL("./seasonal/assets/welcome/dragon-boat.webp", import.meta.url).href,
-  qixi: new URL("./seasonal/assets/welcome/qixi.webp", import.meta.url).href,
-  "mid-autumn": new URL("./seasonal/assets/welcome/mid-autumn.webp", import.meta.url).href,
-  "double-ninth": new URL("./seasonal/assets/welcome/double-ninth.webp", import.meta.url).href,
-  "new-year": new URL("./seasonal/assets/welcome/new-year.webp", import.meta.url).href,
-  valentines: new URL("./seasonal/assets/welcome/valentines.webp", import.meta.url).href,
-  easter: new URL("./seasonal/assets/welcome/easter.webp", import.meta.url).href,
-  halloween: new URL("./seasonal/assets/welcome/halloween.webp", import.meta.url).href,
-  christmas: new URL("./seasonal/assets/welcome/christmas.webp", import.meta.url).href,
+export function resolveWelcomeTopperAnchor(
+  brand: WelcomeWatermarkBrandId | string | null | undefined,
+): WelcomeTopperAnchor {
+  switch (brand) {
+    case "antigravity":
+      return { brandKey: "antigravity", offsetX: 0, offsetY: 6, widthPx: 84, heightPx: 52 };
+    case "codex":
+      return { brandKey: "codex", offsetX: -1, offsetY: -1, widthPx: 88, heightPx: 55 };
+    case "claude-code":
+      return { brandKey: "claude-code", offsetX: 0, offsetY: 2, widthPx: 88, heightPx: 55 };
+    case "dsh":
+      return { brandKey: "dsh", offsetX: -3, offsetY: 8, widthPx: 94, heightPx: 59 };
+    case "opencode":
+      return { brandKey: "opencode", offsetX: 0, offsetY: -2, widthPx: 88, heightPx: 55 };
+    case "pi":
+      return { brandKey: "pi", offsetX: -7, offsetY: -2, widthPx: 78, heightPx: 49 };
+    case "prismux":
+      return { brandKey: "universal", offsetX: 0, offsetY: 5, widthPx: 88, heightPx: 55 };
+    case "acp":
+      return { brandKey: "universal", offsetX: 0, offsetY: 4, widthPx: 88, heightPx: 55 };
+    default:
+      return { brandKey: "universal", offsetX: 0, offsetY: 0, widthPx: 88, heightPx: 55 };
+  }
+}
+
+/** Static URL manifest for all 12 festivals × 7 vendor top-of-logo topper WebPs (256x160). */
+export const WELCOME_FESTIVAL_TOPPER_URLS: Readonly<
+  Record<FestivalId, Readonly<Record<WelcomeTopperBrandKey, string>>>
+> = {
+  "spring-festival": {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/spring-festival/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/spring-festival/codex.webp", import.meta.url)
+      .href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/spring-festival/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/spring-festival/dsh.webp", import.meta.url)
+      .href,
+    opencode: new URL(
+      "./seasonal/assets/welcome-toppers/spring-festival/opencode.webp",
+      import.meta.url,
+    ).href,
+    pi: new URL("./seasonal/assets/welcome-toppers/spring-festival/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/spring-festival/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  "lantern-festival": {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/lantern-festival/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/lantern-festival/codex.webp", import.meta.url)
+      .href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/lantern-festival/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/lantern-festival/dsh.webp", import.meta.url)
+      .href,
+    opencode: new URL(
+      "./seasonal/assets/welcome-toppers/lantern-festival/opencode.webp",
+      import.meta.url,
+    ).href,
+    pi: new URL("./seasonal/assets/welcome-toppers/lantern-festival/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/lantern-festival/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  qingming: {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/qingming/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/qingming/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/qingming/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/qingming/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/qingming/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/qingming/pi.webp", import.meta.url).href,
+    universal: new URL("./seasonal/assets/welcome-toppers/qingming/universal.webp", import.meta.url)
+      .href,
+  },
+  "dragon-boat": {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/dragon-boat/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/dragon-boat/codex.webp", import.meta.url)
+      .href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/dragon-boat/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/dragon-boat/dsh.webp", import.meta.url).href,
+    opencode: new URL(
+      "./seasonal/assets/welcome-toppers/dragon-boat/opencode.webp",
+      import.meta.url,
+    ).href,
+    pi: new URL("./seasonal/assets/welcome-toppers/dragon-boat/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/dragon-boat/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  qixi: {
+    antigravity: new URL("./seasonal/assets/welcome-toppers/qixi/antigravity.webp", import.meta.url)
+      .href,
+    codex: new URL("./seasonal/assets/welcome-toppers/qixi/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/qixi/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/qixi/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/qixi/opencode.webp", import.meta.url).href,
+    pi: new URL("./seasonal/assets/welcome-toppers/qixi/pi.webp", import.meta.url).href,
+    universal: new URL("./seasonal/assets/welcome-toppers/qixi/universal.webp", import.meta.url)
+      .href,
+  },
+  "mid-autumn": {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/mid-autumn/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/mid-autumn/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/mid-autumn/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/mid-autumn/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/mid-autumn/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/mid-autumn/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/mid-autumn/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  "double-ninth": {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/double-ninth/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/double-ninth/codex.webp", import.meta.url)
+      .href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/double-ninth/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/double-ninth/dsh.webp", import.meta.url).href,
+    opencode: new URL(
+      "./seasonal/assets/welcome-toppers/double-ninth/opencode.webp",
+      import.meta.url,
+    ).href,
+    pi: new URL("./seasonal/assets/welcome-toppers/double-ninth/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/double-ninth/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  "new-year": {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/new-year/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/new-year/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/new-year/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/new-year/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/new-year/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/new-year/pi.webp", import.meta.url).href,
+    universal: new URL("./seasonal/assets/welcome-toppers/new-year/universal.webp", import.meta.url)
+      .href,
+  },
+  valentines: {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/valentines/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/valentines/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/valentines/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/valentines/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/valentines/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/valentines/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/valentines/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  easter: {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/easter/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/easter/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/easter/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/easter/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/easter/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/easter/pi.webp", import.meta.url).href,
+    universal: new URL("./seasonal/assets/welcome-toppers/easter/universal.webp", import.meta.url)
+      .href,
+  },
+  halloween: {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/halloween/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/halloween/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/halloween/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/halloween/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/halloween/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/halloween/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/halloween/universal.webp",
+      import.meta.url,
+    ).href,
+  },
+  christmas: {
+    antigravity: new URL(
+      "./seasonal/assets/welcome-toppers/christmas/antigravity.webp",
+      import.meta.url,
+    ).href,
+    codex: new URL("./seasonal/assets/welcome-toppers/christmas/codex.webp", import.meta.url).href,
+    "claude-code": new URL(
+      "./seasonal/assets/welcome-toppers/christmas/claude-code.webp",
+      import.meta.url,
+    ).href,
+    dsh: new URL("./seasonal/assets/welcome-toppers/christmas/dsh.webp", import.meta.url).href,
+    opencode: new URL("./seasonal/assets/welcome-toppers/christmas/opencode.webp", import.meta.url)
+      .href,
+    pi: new URL("./seasonal/assets/welcome-toppers/christmas/pi.webp", import.meta.url).href,
+    universal: new URL(
+      "./seasonal/assets/welcome-toppers/christmas/universal.webp",
+      import.meta.url,
+    ).href,
+  },
 };
 
 /**
@@ -670,8 +959,11 @@ export const WELCOME_FESTIVAL_THEMES: Readonly<Record<FestivalId, WelcomeFestiva
   },
 };
 
-export function getWelcomeFestivalEmblemUrl(festivalId: FestivalId): string {
-  return WELCOME_FESTIVAL_EMBLEM_URLS[festivalId];
+export function getWelcomeFestivalTopperUrl(
+  festivalId: FestivalId,
+  brandKey: WelcomeTopperBrandKey = "universal",
+): string {
+  return WELCOME_FESTIVAL_TOPPER_URLS[festivalId][brandKey];
 }
 
 export function getWelcomeFestivalTheme(festivalId: FestivalId): WelcomeFestivalTheme {
@@ -718,21 +1010,21 @@ const WELCOME_HERO_ANIMATION_CSS = `
   }
 }
 
-@keyframes pmx-welcome-wreath-breathe {
+@keyframes pmx-welcome-topper-breathe {
   0%, 100% {
-    transform: scale(1);
+    transform: translateY(0) scale(1);
   }
   50% {
-    transform: scale(1.018);
+    transform: translateY(-1px) scale(1.016);
   }
 }
 
-@keyframes pmx-welcome-wreath-playful {
+@keyframes pmx-welcome-topper-playful {
   0%, 100% {
-    transform: scale(1) rotate(-1.4deg);
+    transform: rotate(-1.6deg) scale(1);
   }
   50% {
-    transform: scale(1.02) rotate(1.4deg);
+    transform: rotate(1.6deg) scale(1.02);
   }
 }
 
@@ -756,12 +1048,14 @@ const WELCOME_HERO_ANIMATION_CSS = `
   animation: pmx-welcome-aura-breathe 4.2s ease-in-out infinite;
 }
 
-[data-pmx-welcome-wreath-motion='luminous'] {
-  animation: pmx-welcome-wreath-breathe 6s ease-in-out infinite;
+[data-pmx-welcome-topper-motion='luminous'] {
+  transform-origin: bottom center;
+  animation: pmx-welcome-topper-breathe 5.8s ease-in-out infinite;
 }
 
-[data-pmx-welcome-wreath-motion='playful'] {
-  animation: pmx-welcome-wreath-playful 4.6s ease-in-out infinite;
+[data-pmx-welcome-topper-motion='playful'] {
+  transform-origin: bottom center;
+  animation: pmx-welcome-topper-playful 4.4s ease-in-out infinite;
 }
 
 [data-pmx-welcome-eyebrow-text='1'] {
@@ -799,7 +1093,7 @@ const WELCOME_HERO_ANIMATION_CSS = `
 }
 
 [data-pmx-gpu='0'] [data-pmx-welcome-aura-motion],
-[data-pmx-gpu='0'] [data-pmx-welcome-wreath-motion] {
+[data-pmx-gpu='0'] [data-pmx-welcome-topper-motion] {
   animation: none !important;
 }
 
@@ -807,7 +1101,7 @@ const WELCOME_HERO_ANIMATION_CSS = `
   .pmx-welcome-watermark-enter,
   .pmx-welcome-easter-enter,
   [data-pmx-welcome-aura-motion],
-  [data-pmx-welcome-wreath-motion] {
+  [data-pmx-welcome-topper-motion] {
     animation: none !important;
     transition: none !important;
   }
@@ -829,11 +1123,10 @@ function ensureWelcomeHeroStyles(): void {
   document.head.appendChild(style);
 }
 
-/**
- * 贴图尚未加载完成或测试/离线环境降级时的极细回退光环，确保主图标始终有精致外环且无破图空白；
- * 当 256×256 中空花环贴图渐入完成后自动淡出，避免与实景花环重叠抢镜。
- */
-function FestivalLogoFallbackRing({
+const TOPPER_DRAPE_OVERLAP_PX = 14;
+
+/** Lightweight subtle crest arc shown only before a topper WebP finishes decoding. */
+function FestivalTopperFallbackCrest({
   theme,
   tone,
   visible,
@@ -843,69 +1136,66 @@ function FestivalLogoFallbackRing({
   readonly visible: boolean;
 }) {
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const gradId = `pmx-fest-ring-${rawId}`;
+  const gradId = `pmx-fest-crest-${rawId}`;
   const isSolemn = tone === "solemn";
 
   return (
     <svg
-      width={106}
-      height={106}
-      viewBox="0 0 106 106"
+      width={68}
+      height={20}
+      viewBox="0 0 68 20"
       fill="none"
       aria-hidden="true"
       className={cn(
-        "pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300",
+        "pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 transition-opacity duration-300",
         visible ? "opacity-100" : "opacity-0",
       )}
     >
       <defs>
-        <linearGradient id={gradId} x1="12" y1="94" x2="94" y2="12" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.34 : 0.56} />
-          <stop offset="50%" stopColor={theme.secondaryHex} stopOpacity={isSolemn ? 0.24 : 0.44} />
-          <stop offset="100%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.3 : 0.52} />
+        <linearGradient id={gradId} x1="6" y1="16" x2="62" y2="16" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={theme.accentHex} stopOpacity="0" />
+          <stop offset="50%" stopColor={theme.secondaryHex} stopOpacity={isSolemn ? 0.36 : 0.62} />
+          <stop offset="100%" stopColor={theme.accentHex} stopOpacity="0" />
         </linearGradient>
       </defs>
-      <circle
-        cx="53"
-        cy="53"
-        r="45.5"
+      <path
+        d="M 8 16 Q 34 4 60 16"
         stroke={`url(#${gradId})`}
-        strokeWidth={isSolemn ? 0.95 : 1.1}
-        strokeDasharray={theme.motif === "arcane" ? "3.5 3" : undefined}
+        strokeWidth={isSolemn ? 1 : 1.25}
+        strokeLinecap="round"
       />
-      <circle
-        cx="53"
-        cy="53"
-        r="40.5"
-        stroke={`url(#${gradId})`}
-        strokeWidth="0.65"
-        opacity={isSolemn ? 0.32 : 0.45}
-      />
+      {!isSolemn ? (
+        <path
+          d="M 34 5 L 35.3 8.3 L 38.6 9.6 L 35.3 10.9 L 34 14.2 L 32.7 10.9 L 29.4 9.6 L 32.7 8.3 Z"
+          fill={theme.secondaryHex}
+          opacity="0.72"
+        />
+      ) : null}
     </svg>
   );
 }
 
 /**
- * 正居中环绕 68px 主图标的 256×256 中空高精度透明节日花环/纹章（渲染尺寸 124×124，2x+ 超采样）：
- * - 正中心留白精准契合 68px 主 Logo，与主图标融为一体；
- * - 优雅淡入，加载失败时零破图并平滑保留极细回退光环；
- * - 清明（solemn）严格静止素雅，不做轻浮跳动或旋转。
+ * Custom top-of-logo festival accessory draped directly onto the 68x68 vendor logo silhouette.
+ * Uses per-vendor anchor offsets and keeps Qingming (`solemn`) strictly static.
  */
-function FestivalEmblemWreath({
+function FestivalLogoTopper({
   festivalId,
-  emblemUrl,
+  topperUrl,
+  anchor,
   theme,
   tone,
 }: {
   readonly festivalId: FestivalId;
-  readonly emblemUrl: string;
+  readonly topperUrl: string;
+  readonly anchor: WelcomeTopperAnchor;
   readonly theme: WelcomeFestivalTheme;
   readonly tone: FestivalAtmosphereTone;
 }) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [loadState, setLoadState] = useState<"loading" | "loaded" | "error">("loading");
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- 同步浏览器内存缓存已解码完成的 <img> DOM 节点状态（组件按 emblemUrl 设 key 挂载）
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- syncs cached browser HTMLImageElement decode status on mount (keyed by topperUrl)
   useEffect(() => {
     const img = imgRef.current;
     if (!img) return;
@@ -914,7 +1204,7 @@ function FestivalEmblemWreath({
     }
   }, []);
 
-  const wreathMotion =
+  const topperMotion =
     tone === "solemn"
       ? undefined
       : theme.motion === "playful"
@@ -926,37 +1216,50 @@ function FestivalEmblemWreath({
   return (
     <span
       aria-hidden="true"
-      data-pmx-welcome-festival-wreath={festivalId}
-      data-pmx-welcome-wreath-motion={wreathMotion}
-      className="pointer-events-none absolute inset-0 z-1 inline-flex size-31 items-center justify-center"
+      data-pmx-welcome-festival-topper={festivalId}
+      data-pmx-welcome-topper-brand={anchor.brandKey}
+      data-pmx-welcome-topper-offset-x={String(anchor.offsetX)}
+      data-pmx-welcome-topper-offset-y={String(anchor.offsetY)}
+      className="pointer-events-none absolute left-1/2 z-3 inline-flex items-end justify-center overflow-visible"
+      style={{
+        bottom: `calc(100% - ${TOPPER_DRAPE_OVERLAP_PX}px)`,
+        width: anchor.widthPx,
+        height: anchor.heightPx,
+        transform: `translate(calc(-50% + ${anchor.offsetX}px), ${anchor.offsetY}px)`,
+      }}
     >
-      <FestivalLogoFallbackRing theme={theme} tone={tone} visible={loadState !== "loaded"} />
+      <span
+        data-pmx-welcome-topper-motion={topperMotion}
+        className="relative inline-flex size-full items-end justify-center"
+      >
+        <FestivalTopperFallbackCrest theme={theme} tone={tone} visible={loadState !== "loaded"} />
 
-      {loadState !== "error" ? (
-        <img
-          ref={imgRef}
-          src={emblemUrl}
-          alt=""
-          width={124}
-          height={124}
-          decoding="async"
-          draggable={false}
-          data-pmx-welcome-festival-emblem-img={festivalId}
-          data-emblem-loaded={loadState === "loaded" ? "1" : "0"}
-          onLoad={() => setLoadState("loaded")}
-          onError={() => setLoadState("error")}
-          className={cn(
-            "relative size-31 object-contain select-none transition-[opacity,transform] duration-300 ease-out",
-            loadState === "loaded" ? "scale-100 opacity-100" : "scale-95 opacity-0",
-          )}
-          style={{
-            filter:
-              tone === "solemn"
-                ? "drop-shadow(0 3px 10px rgba(15, 23, 42, 0.18))"
-                : `drop-shadow(0 4px 12px rgba(15, 23, 42, 0.24)) drop-shadow(0 0 10px ${theme.glowRgba})`,
-          }}
-        />
-      ) : null}
+        {loadState !== "error" ? (
+          <img
+            ref={imgRef}
+            src={topperUrl}
+            alt=""
+            width={anchor.widthPx}
+            height={anchor.heightPx}
+            decoding="async"
+            draggable={false}
+            data-pmx-welcome-festival-topper-img={`${festivalId}/${anchor.brandKey}`}
+            data-topper-loaded={loadState === "loaded" ? "1" : "0"}
+            onLoad={() => setLoadState("loaded")}
+            onError={() => setLoadState("error")}
+            className={cn(
+              "relative size-full object-contain object-bottom select-none transition-[opacity,transform] duration-300 ease-out",
+              loadState === "loaded" ? "scale-100 opacity-100" : "scale-95 opacity-0",
+            )}
+            style={{
+              filter:
+                tone === "solemn"
+                  ? "drop-shadow(0 2px 6px rgba(15, 23, 42, 0.16))"
+                  : `drop-shadow(0 3px 8px rgba(15, 23, 42, 0.24)) drop-shadow(0 0 8px ${theme.glowRgba})`,
+            }}
+          />
+        ) : null}
+      </span>
     </span>
   );
 }
@@ -1336,9 +1639,11 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
 
   const showFestivalDecor = activeFestival !== null && !resolvedGreeting.isEasterEgg;
   const festivalTheme = showFestivalDecor ? getWelcomeFestivalTheme(activeFestival.id) : null;
-  const festivalEmblemUrl = showFestivalDecor
-    ? getWelcomeFestivalEmblemUrl(activeFestival.id)
-    : null;
+  const topperAnchor = showFestivalDecor ? resolveWelcomeTopperAnchor(watermarkBrand) : null;
+  const festivalTopperUrl =
+    showFestivalDecor && topperAnchor
+      ? getWelcomeFestivalTopperUrl(activeFestival.id, topperAnchor.brandKey)
+      : null;
 
   const festivalCssVars: CSSProperties | undefined = festivalTheme
     ? ({
@@ -1371,7 +1676,7 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         className,
       )}
     >
-      {/* 主品牌图标（保留 5 连点杂鱼彩蛋触发器；节日态以 124×124 中空花环正居中环绕 68px 主图标） */}
+      {/* 主品牌图标（保留 5 连点杂鱼彩蛋触发器；节日态佩戴按厂商轮廓定制的顶饰配件） */}
       <button
         type="button"
         data-pmx-welcome-watermark="1"
@@ -1381,8 +1686,8 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         aria-label={watermarkLabel}
         onClick={handleWatermarkClick}
         className={cn(
-          "pointer-events-auto relative inline-flex cursor-default appearance-none items-center justify-center overflow-visible rounded-full border-0 bg-transparent p-0 text-foreground opacity-100 transition-[transform,filter] duration-200",
-          showFestivalDecor ? "mb-3 size-31" : "mb-4 size-18",
+          "pointer-events-auto relative inline-flex size-18 cursor-default appearance-none items-center justify-center overflow-visible rounded-full border-0 bg-transparent p-0 text-foreground opacity-100 transition-[transform,filter] duration-200",
+          showFestivalDecor ? "mt-8 mb-3.5" : "mb-4",
           "hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
           "drop-shadow-[0_4px_14px_rgba(15,23,42,0.16)] dark:drop-shadow-[0_6px_20px_rgba(0,0,0,0.52)]",
           "[[data-pmx-glass='1']_&]:drop-shadow-[0_4px_18px_rgba(0,0,0,0.34)] [[data-pmx-wallpaper='1']_&]:drop-shadow-[0_4px_18px_rgba(0,0,0,0.36)]",
@@ -1394,7 +1699,7 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
           <span
             aria-hidden="true"
             data-pmx-welcome-aura-motion={festivalAuraMotion}
-            className="pointer-events-none absolute -inset-2 rounded-full blur-lg"
+            className="pointer-events-none absolute -inset-3 rounded-full blur-lg"
             style={{
               background:
                 activeFestival.tone === "solemn"
@@ -1404,19 +1709,9 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
           />
         ) : null}
 
-        {showFestivalDecor && festivalTheme && festivalEmblemUrl ? (
-          <FestivalEmblemWreath
-            key={festivalEmblemUrl}
-            festivalId={activeFestival.id}
-            emblemUrl={festivalEmblemUrl}
-            theme={festivalTheme}
-            tone={activeFestival.tone}
-          />
-        ) : null}
-
         <span
           key={watermarkBrand}
-          className="pmx-welcome-watermark-enter relative z-2 inline-flex items-center justify-center"
+          className="pmx-welcome-watermark-enter relative z-2 inline-flex size-[68px] items-center justify-center"
           style={
             showFestivalDecor && festivalTheme && activeFestival.tone !== "solemn"
               ? {
@@ -1436,6 +1731,17 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
               className="opacity-100"
             />
           )}
+
+          {showFestivalDecor && festivalTheme && topperAnchor && festivalTopperUrl ? (
+            <FestivalLogoTopper
+              key={festivalTopperUrl}
+              festivalId={activeFestival.id}
+              topperUrl={festivalTopperUrl}
+              anchor={topperAnchor}
+              theme={festivalTheme}
+              tone={activeFestival.tone}
+            />
+          ) : null}
         </span>
       </button>
 

@@ -3105,6 +3105,59 @@ export const layerWithOptions = (
                         cause: "Provider event stream ended unexpectedly.",
                       }),
                     );
+              const hasActiveWork = yield* Effect.gen(function* () {
+                if (current.busyTurns.size > 0) return true;
+                if ((yield* Ref.get(current.eventSubscribers)).size > 0) return true;
+                if (
+                  current.runtime.hasPendingBackgroundWork !== undefined &&
+                  (yield* current.runtime.hasPendingBackgroundWork.pipe(
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  ))
+                ) {
+                  return true;
+                }
+                for (const attachedThreadId of current.attachedThreadIds) {
+                  const records = yield* projectionStore
+                    .getThreadRecords(attachedThreadId, ["runtimeRequests", "providerThreads"], {
+                      runtimeRequestStatuses: ["pending"],
+                    })
+                    .pipe(Effect.orElseSucceed(() => null));
+                  if (records === null) return true;
+                  if (
+                    records.runtimeRequests.some(
+                      (request) =>
+                        request.status === "pending" &&
+                        request.responseCapability.type === "live" &&
+                        request.responseCapability.providerSessionId ===
+                          current.runtime.providerSessionId,
+                    )
+                  ) {
+                    return true;
+                  }
+                  if (
+                    records.providerThreads.some(
+                      (providerThread) =>
+                        providerThread.providerSessionId === current.runtime.providerSessionId &&
+                        (providerThread.pendingBackgroundTasks ?? []).length > 0,
+                    )
+                  ) {
+                    return true;
+                  }
+                }
+                return false;
+              });
+              if (!hasActiveWork) {
+                yield* Effect.logWarning("orchestration-v2.provider-session-idle-stream-closed", {
+                  providerSessionId: entry.runtime.providerSessionId,
+                  cause,
+                });
+                yield* releaseEntry({
+                  providerSessionId: entry.runtime.providerSessionId,
+                  reason: "idle_timeout",
+                  gracefulSubscribers: true,
+                }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
+                return;
+              }
               // lastError is the thread banner, so it gets the same bounded
               // message as a failed turn; the raw cause survives only in the log.
               yield* Effect.logWarning("orchestration-v2.provider-session-runtime-failed", {

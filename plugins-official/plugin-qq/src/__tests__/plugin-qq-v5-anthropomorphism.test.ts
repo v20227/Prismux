@@ -1925,6 +1925,7 @@ describe("@prismux/plugin-qq v5 anthropomorphism, multi-backend capability & sec
     assert.equal(llmCallCount, 1);
 
     // 2. Mode `at_and_keywords` + custom playful refusal template + extra whitelisted friend `333002`:
+    // Disable wall-clock quiet hours so non-owner keyword replies stay deterministic between 01:00–07:30 local/UTC.
     runtime.updateGovernance({
       pacing: {
         triggerMode: "at_and_keywords",
@@ -1932,6 +1933,9 @@ describe("@prismux/plugin-qq v5 anthropomorphism, multi-backend capability & sec
         keywords: ["棱镜"],
         allowedResponderQqIds: ["333002"],
         nonAllowedReplyTemplates: ["哼，不想理你哦～"],
+      },
+      atmosphere: {
+        quietHoursEnabled: false,
       },
     });
     const kwStranger = await runtime.handleInboundMessage({

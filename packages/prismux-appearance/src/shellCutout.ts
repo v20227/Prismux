@@ -369,7 +369,7 @@ function nodeContainsSelector(node: unknown, selector: string): boolean {
 }
 
 const CHAT_STREAM_IGNORE_SELECTOR =
-  '[data-pmx-inner-stage="1"], [data-chat-column], [data-message-id], [data-pmx-chat-stream="1"]';
+  '[data-pmx-inner-stage="1"], [data-chat-column], [data-message-id], [data-pmx-chat-stream="1"], #pmx-boot-splash';
 
 const TRACKED_BODY_MUTATION_ATTRS = new Set([
   "data-preview-panel-maximized",
@@ -377,10 +377,25 @@ const TRACKED_BODY_MUTATION_ATTRS = new Set([
   "data-split-active",
 ]);
 
+function isIgnoredSplashNode(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const el = node as Partial<ShellCutoutElementLike> & { id?: unknown };
+  if (el.id === "pmx-boot-splash") return true;
+  if (typeof el.matches === "function") {
+    try {
+      if (el.matches("#pmx-boot-splash")) return true;
+    } catch {
+      // Ignore mock selector errors.
+    }
+  }
+  return false;
+}
+
 function isStructuralElementNode(node: unknown, selector: string): boolean {
   if (!node || typeof node !== "object") return false;
   const el = node as Partial<ShellCutoutElementLike>;
   if (typeof el.nodeType === "number" && el.nodeType !== 1) return false;
+  if (isIgnoredSplashNode(node)) return false;
   const hasMatcher = typeof el.matches === "function" || typeof el.querySelector === "function";
   if (!hasMatcher) {
     // Minimal mock element without DOM selector methods: conservatively treat as structural.
@@ -390,13 +405,8 @@ function isStructuralElementNode(node: unknown, selector: string): boolean {
 }
 
 /**
- * Installs Prismux's single-layer continuous viewport-wide shell backdrop (`[data-pmx-shell-backdrop="1"]`)
- * with an inline SVG `<mask>` cutout synced to `[data-pmx-stage-frame="1"]` via `ResizeObserver`,
- * `MutationObserver`, CSS transition frame tracking, and `requestAnimationFrame`.
- *
- * Eliminates 100% of Chromium `backdrop-filter` blur-kernel corner color mismatches and subpixel
- * seams between the left sidebar, top tab bar, bottom status bar, right edge / inline right sidebar,
- * and all 4 concave rounded inner corners across 100%–200% DPI scaling.
+ * Installs Prismux's single-layer continuous viewport shell backdrop with an inline SVG cutout
+ * synced to `[data-pmx-stage-frame="1"]` via ResizeObserver, MutationObserver, and rAF.
  */
 export function installPrismuxShellCutout(
   doc?: Document | ShellCutoutDocumentLike | null,

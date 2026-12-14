@@ -2492,11 +2492,96 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
 export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
+export const OrchestrationV2ArchiveCategory = Schema.Literals([
+  "conversation",
+  "swarm_subagent",
+  "scheduled",
+  "side_chat",
+]);
+export type OrchestrationV2ArchiveCategory = typeof OrchestrationV2ArchiveCategory.Type;
+
+export const OrchestrationV2ArchiveCategoryCounts = Schema.Struct({
+  all: NonNegativeInt,
+  conversation: NonNegativeInt,
+  swarm_subagent: NonNegativeInt,
+  scheduled: NonNegativeInt,
+  side_chat: NonNegativeInt,
+});
+export type OrchestrationV2ArchiveCategoryCounts = typeof OrchestrationV2ArchiveCategoryCounts.Type;
+
+export type ThreadArchiveCategoryInput = {
+  readonly archiveCategory?: OrchestrationV2ArchiveCategory | undefined;
+  readonly lineage: Pick<OrchestrationV2AppThreadLineage, "relationshipToParent" | "sideChat"> & {
+    readonly parentThreadId?: ThreadId | null | undefined;
+    readonly rootThreadId?: ThreadId | undefined;
+  };
+  readonly delegatedFrom?: unknown;
+  readonly creationSource?: OrchestrationV2CreationSource | undefined;
+  readonly scheduledTaskId?: string | null | undefined;
+};
+
+/** Derives the canonical archive category from thread lineage and source SSOT fields. */
+export function deriveThreadArchiveCategory(
+  input: Omit<ThreadArchiveCategoryInput, "archiveCategory">,
+): OrchestrationV2ArchiveCategory {
+  if (input.lineage.relationshipToParent === "subagent" || input.delegatedFrom != null) {
+    return "swarm_subagent";
+  }
+  if (input.lineage.sideChat === true) {
+    return "side_chat";
+  }
+  if (input.creationSource === "server" || input.scheduledTaskId != null) {
+    return "scheduled";
+  }
+  return "conversation";
+}
+
+/** Resolves a thread's archive category, preferring server-computed value when present. */
+export function resolveThreadArchiveCategory(
+  input: ThreadArchiveCategoryInput,
+): OrchestrationV2ArchiveCategory {
+  return input.archiveCategory ?? deriveThreadArchiveCategory(input);
+}
+
+/** Counts threads across all canonical archive categories. */
+export function countThreadsByArchiveCategory(
+  threads: ReadonlyArray<ThreadArchiveCategoryInput>,
+): OrchestrationV2ArchiveCategoryCounts {
+  let conversation = 0;
+  let swarm_subagent = 0;
+  let scheduled = 0;
+  let side_chat = 0;
+  for (const thread of threads) {
+    switch (resolveThreadArchiveCategory(thread)) {
+      case "conversation":
+        conversation += 1;
+        break;
+      case "swarm_subagent":
+        swarm_subagent += 1;
+        break;
+      case "scheduled":
+        scheduled += 1;
+        break;
+      case "side_chat":
+        side_chat += 1;
+        break;
+    }
+  }
+  return {
+    all: threads.length,
+    conversation,
+    swarm_subagent,
+    scheduled,
+    side_chat,
+  };
+}
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
   workspaceId: Schema.optional(Schema.NullOr(WorkspaceId)),
+  archiveCategory: Schema.optional(OrchestrationV2ArchiveCategory),
   title: Schema.String,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
@@ -4277,6 +4362,7 @@ export const OrchestrationV2ArchivedShellSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   projects: Schema.Array(OrchestrationProjectShell),
   threads: Schema.Array(OrchestrationV2ThreadShell),
+  countsByCategory: Schema.optionalKey(OrchestrationV2ArchiveCategoryCounts),
 });
 export type OrchestrationV2ArchivedShellSnapshot = typeof OrchestrationV2ArchivedShellSnapshot.Type;
 
@@ -4897,7 +4983,9 @@ export const OrchestrationV2RpcSchemas = {
     output: OrchestrationGetFullThreadDiffResult,
   },
   getArchivedShellSnapshot: {
-    input: Schema.Struct({}),
+    input: Schema.Struct({
+      category: Schema.optionalKey(OrchestrationV2ArchiveCategory),
+    }),
     output: OrchestrationV2ArchivedShellSnapshot,
   },
   getThreadFamily: {

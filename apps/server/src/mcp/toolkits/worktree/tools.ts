@@ -85,8 +85,47 @@ const WorktreeListTool = Tool.make("prismux_worktree_list", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutGitRepo);
+const WorktreeReclaimResult = Schema.Struct({
+  outcome: Schema.Literals([
+    "pooled",
+    "removed",
+    "skipped_dirty",
+    "skipped_missing",
+    "skipped_unsafe",
+  ]),
+  worktreePath: Schema.String,
+  poolSize: Schema.Int,
+  reason: Schema.optional(Schema.String),
+});
+
+const WorktreeReclaimTool = Tool.make("prismux_worktree_reclaim", {
+  description:
+    "Reclaim a clean git worktree into Prismux's warm pool (or remove it when over quota). Refuses dirty worktrees with uncommitted changes and never touches the primary repo root. Omit `threadId` for this thread.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    forceRemove: Schema.optional(Schema.Boolean),
+  }),
+  success: WorktreeReclaimResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
+    WorktreeMcpService.WorktreeMcpService,
+  ],
+})
+  .annotate(Tool.Title, "Reclaim clean git worktree")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutGitRepo);
+
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
+  WorktreeReclaimTool,
 );

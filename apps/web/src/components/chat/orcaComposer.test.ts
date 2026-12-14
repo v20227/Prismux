@@ -14,7 +14,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { ComposerUnifiedOptionsFooter, describeComposerEffort } from "./ComposerModelEffort";
+import {
+  ComposerUnifiedOptionsFooter,
+  describeComposerEffort,
+  formatChoiceForSlider,
+  formatEffortTickLabel,
+} from "./ComposerModelEffort";
 import { ComposerPermissionsSection } from "./ComposerFooterControls";
 import { DockedPickerContext } from "./ProviderModelPicker";
 import {
@@ -333,7 +338,7 @@ describe("Orca composer redesign, 4-tier permissions, reasoning slider & fast mo
       );
 
     // 1. Claude: ONLY Fast Mode & Ultracode (English Title-Case, zero Chinese 快速, hides noisy toggles)
-    //    AND 7-level effort slider uses Mini / Low / Med / High / XHigh / Max / Ultra ticks with full names in aria-description
+    //    AND simplified effort slider hides bottom .pmx-re-stops while preserving all 7 stops and top active badge
     const claudeHtml = renderFooter("claudeAgent", claudeModelWithExtra, [
       { id: "effort", value: "ultra" },
       { id: "fastMode", value: true },
@@ -343,13 +348,22 @@ describe("Orca composer redesign, 4-tier permissions, reasoning slider & fast mo
     expect(claudeHtml).toContain(">Ultracode<");
     expect(claudeHtml).not.toContain(">快速<");
     expect(claudeHtml).not.toContain("Noisy Beta");
-    for (const shortTick of ["Mini", "Low", "Med", "High", "XHigh", "Max", "Ultra"]) {
-      expect(claudeHtml).toContain(`>${shortTick}<`);
-    }
-    expect(claudeHtml).toContain('aria-description="Minimal"');
-    expect(claudeHtml).toContain('aria-description="Medium"');
-    expect(claudeHtml).toContain('aria-description="Extra High"');
-    expect(claudeHtml).toContain('aria-description="Ultra"');
+    expect(claudeHtml).not.toContain("pmx-re-stops");
+    expect(claudeHtml).not.toContain("data-pmx-re-stop=");
+    expect(claudeHtml).toContain('data-pmx-re-stop-count="7"');
+    expect(claudeHtml).toContain('data-testid="pmx-re-current-label">Ultra<');
+    expect(claudeHtml).toContain('aria-valuetext="Ultra"');
+    expect(
+      ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].map(
+        (id) => formatEffortTickLabel(id).tickLabel,
+      ),
+    ).toEqual(["Mini", "Low", "Med", "High", "XHigh", "Max", "Ultra"]);
+    expect(formatChoiceForSlider({ id: "minimal", label: "Minimal" }).description).toBe("Minimal");
+    expect(formatChoiceForSlider({ id: "medium", label: "Medium" }).description).toBe("Medium");
+    expect(formatChoiceForSlider({ id: "xhigh", label: "Extra High" }).description).toBe(
+      "Extra High",
+    );
+    expect(formatChoiceForSlider({ id: "ultra", label: "Ultra" }).description).toBe("Ultra");
 
     // 2. Codex: ONLY Fast & Ultra Fast (mutually exclusive, hides Flex / Priority)
     const codexHtml = renderFooter("codex", codexModelWithUltraFast, [

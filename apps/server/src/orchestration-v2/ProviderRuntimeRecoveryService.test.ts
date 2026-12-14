@@ -65,6 +65,7 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
           runRecoveryOnce: Effect.succeed(false),
         }),
         Layer.mock(EffectOutbox.EffectOutboxV2)({
+          cancelUnsettled: () => Effect.succeed([]),
           reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
@@ -1031,6 +1032,7 @@ it.effect("cancels workflow members and child roots without run ids after restar
           runRecoveryOnce: Effect.succeed(false),
         }),
         Layer.mock(EffectOutbox.EffectOutboxV2)({
+          cancelUnsettled: () => Effect.succeed([]),
           reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
@@ -1683,3 +1685,95 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "heals stale idle event-stream error sessions on completed threads while keeping real failed-run errors",
+  () => {
+    const completedThreadId = ThreadId.make("thread_recovery_stale_stream_completed");
+    const failedThreadId = ThreadId.make("thread_recovery_real_stream_failed");
+    const now = DateTime.makeUnsafe("2026-09-01T00:00:00.000Z");
+    const staleMessage =
+      "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.";
+    const committedByThread = new Map<
+      string,
+      Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]
+    >();
+    const makeSession = (id: string) => ({
+      id: ProviderSessionId.make(id),
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "error" as const,
+      cwd: "/repo",
+      model: null,
+      capabilities: {} as never,
+      createdAt: now,
+      updatedAt: now,
+      lastError: staleMessage,
+    });
+    const makeProjection = (threadId: ThreadId, runStatus: "completed" | "failed") =>
+      ({
+        thread: { id: threadId, projectId: "project-1" },
+        runtimeRequests: [],
+        providerSessions: [makeSession(`session_${threadId}`)],
+        providerThreads: [],
+        runs: [
+          {
+            id: RunId.make(`run_${threadId}`),
+            threadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            status: runStatus,
+            startedAt: now,
+            completedAt: now,
+          },
+        ],
+        nodes: [],
+        messages: [],
+        turnItems: [],
+      }) as unknown as OrchestrationV2ThreadProjection;
+
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([completedThreadId, failedThreadId]),
+            getRuntimeRecoveryProjection: (threadId) =>
+              Effect.succeed(
+                threadId === completedThreadId
+                  ? makeProjection(completedThreadId, "completed")
+                  : makeProjection(failedThreadId, "failed"),
+              ),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedByThread.set(String(input.threadId), input);
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            cancelUnsettled: () => Effect.succeed([]),
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      const healedEvents = committedByThread.get(String(completedThreadId))?.events ?? [];
+      const healedSession = healedEvents.find((event) => event.type === "provider-session.updated");
+      assert.isDefined(healedSession);
+      if (healedSession?.type === "provider-session.updated") {
+        assert.equal(healedSession.payload.status, "stopped");
+        assert.isNull(healedSession.payload.lastError);
+      }
+      const failedEvents = committedByThread.get(String(failedThreadId))?.events ?? [];
+      assert.isUndefined(failedEvents.find((event) => event.type === "provider-session.updated"));
+    }).pipe(Effect.provide(layer));
+  },
+);

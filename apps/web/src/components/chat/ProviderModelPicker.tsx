@@ -16,7 +16,6 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -25,6 +24,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import {
   retainedModelWhileProviderLocked,
@@ -303,7 +303,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const waiver = useSubscriptionWaiverState();
   const allowThirdPartyAgyModels = isAntigravityControlledAutomationAllowed(waiver);
-  const effectiveModelOptionsByInstance = useMemo(() => {
+  const effectiveModelOptionsByInstance = (() => {
     if (allowThirdPartyAgyModels) {
       return props.modelOptionsByInstance;
     }
@@ -322,7 +322,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       }
     }
     return changed ? filtered : props.modelOptionsByInstance;
-  }, [allowThirdPartyAgyModels, props.instanceEntries, props.modelOptionsByInstance, waiver]);
+  })();
 
   const activeEntry =
     props.instanceEntries.find((entry) => entry.instanceId === props.activeInstanceId) ?? null;
@@ -365,6 +365,38 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       setUncontrolledIsMenuOpen(open);
     }
   };
+
+  const handlePopupRef = useStableCallback((popup: HTMLDivElement | null) => {
+    popupRef.current = popup;
+    const unlock = lockBackgroundScroll(popup);
+    return () => {
+      popupRef.current = null;
+      unlock?.();
+    };
+  });
+
+  const computePopupAlignOffset = useStableCallback(
+    ({
+      side,
+      align,
+    }: {
+      side: "top" | "bottom" | "left" | "right" | "inline-start" | "inline-end";
+      align: "start" | "center" | "end";
+    }) => {
+      const trigger = triggerRef.current;
+      const card = findComposerPickerAnchorCard(trigger);
+      if (!trigger || !card) return 0;
+      const isRtl =
+        typeof window !== "undefined" && window.getComputedStyle(card).direction === "rtl";
+      return computeComposerPickerAlignOffset({
+        triggerRect: trigger.getBoundingClientRect(),
+        cardRect: card.getBoundingClientRect(),
+        align,
+        side,
+        isRtl,
+      });
+    },
+  );
 
   /**
    * Focuses the selected reasoning level, else the first level. With `rows: "any"` it falls back
@@ -675,35 +707,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       </PopoverTrigger>
       <PopoverPopup
         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
-        ref={(popup) => {
-          popupRef.current = popup;
-          const unlock = lockBackgroundScroll(popup);
-          return () => {
-            popupRef.current = null;
-            unlock?.();
-          };
-        }}
+        ref={handlePopupRef}
         initialFocus={isCoarsePointer ? popupRef : searchInputRef}
         align={effectivePopupAlign}
-        alignOffset={
-          alignPopupToComposerCard
-            ? ({ side, align }) => {
-                const trigger = triggerRef.current;
-                const card = findComposerPickerAnchorCard(trigger);
-                if (!trigger || !card) return 0;
-                const isRtl =
-                  typeof window !== "undefined" &&
-                  window.getComputedStyle(card).direction === "rtl";
-                return computeComposerPickerAlignOffset({
-                  triggerRect: trigger.getBoundingClientRect(),
-                  cardRect: card.getBoundingClientRect(),
-                  align,
-                  side,
-                  isRtl,
-                });
-              }
-            : 0
-        }
+        alignOffset={alignPopupToComposerCard ? computePopupAlignOffset : 0}
         // Docked, the popup opens above the composer and slides over it when that space is short,
         // so a short window gets its full height (Floating UI sizes to the viewport) instead of a sliver.
         {...(docked

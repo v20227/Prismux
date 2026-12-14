@@ -1,6 +1,6 @@
 {
   "name": "@prismux/sync-vault",
-  "version": "0.6.0-rc.2",
+  "version": "0.6.0-rc.3",
   "private": true,
   "description": "Passphrase-sealed AEAD multi-device encrypted sync engine (WebDAV / S3 / GitHub / Portable) for Prismux.",
   "type": "module",

@@ -1,11 +1,9 @@
 /**
  * Static asset manifest for Prismux native seasonal & festival HiDPI WebP textures.
- *
- * Every URL uses a static literal `new URL("./assets/...", import.meta.url).href`
- * so Vite/Rolldown statically bundles and hashes each WebP asset into `dist/assets/`.
+ * Every URL uses a static literal `new URL("./assets/...", import.meta.url).href`.
  */
 
-import type { SeasonalPropKind } from "@prismux/appearance";
+import type { FestivalId, SeasonalPropKind } from "@prismux/appearance";
 
 export type SeasonalFrameAssetId =
   | "winter-frost-tr"
@@ -20,7 +18,28 @@ export type SeasonalFrameAssetId =
   | "spring-qingming-willow-tr"
   | "summer-dew-corner-tr"
   | "festival-cny-corner-tr"
-  | "festival-halloween-corner-tr";
+  | "festival-cny-corner-bl"
+  | "festival-lantern-corner-tr"
+  | "festival-lantern-corner-bl"
+  | "festival-qingming-corner-bl"
+  | "festival-dragonboat-corner-tr"
+  | "festival-dragonboat-corner-bl"
+  | "festival-qixi-corner-tr"
+  | "festival-qixi-corner-bl"
+  | "festival-midautumn-corner-tr"
+  | "festival-midautumn-corner-bl"
+  | "festival-doubleninth-corner-tr"
+  | "festival-doubleninth-corner-bl"
+  | "festival-newyear-corner-tr"
+  | "festival-newyear-corner-bl"
+  | "festival-valentines-corner-tr"
+  | "festival-valentines-corner-bl"
+  | "festival-easter-corner-tr"
+  | "festival-easter-corner-bl"
+  | "festival-halloween-corner-tr"
+  | "festival-halloween-corner-bl"
+  | "festival-christmas-corner-tr"
+  | "festival-christmas-corner-bl";
 
 export const SEASONAL_FRAME_ASSETS: Readonly<Record<SeasonalFrameAssetId, string>> = {
   "winter-frost-tr": new URL("./assets/frames/winter-frost-tr.webp", import.meta.url).href,
@@ -45,8 +64,90 @@ export const SEASONAL_FRAME_ASSETS: Readonly<Record<SeasonalFrameAssetId, string
     .href,
   "festival-cny-corner-tr": new URL("./assets/frames/festival-cny-corner-tr.webp", import.meta.url)
     .href,
+  "festival-cny-corner-bl": new URL("./assets/frames/festival-cny-corner-bl.webp", import.meta.url)
+    .href,
+  "festival-lantern-corner-tr": new URL(
+    "./assets/frames/festival-lantern-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-lantern-corner-bl": new URL(
+    "./assets/frames/festival-lantern-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-qingming-corner-bl": new URL(
+    "./assets/frames/festival-qingming-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-dragonboat-corner-tr": new URL(
+    "./assets/frames/festival-dragonboat-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-dragonboat-corner-bl": new URL(
+    "./assets/frames/festival-dragonboat-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-qixi-corner-tr": new URL(
+    "./assets/frames/festival-qixi-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-qixi-corner-bl": new URL(
+    "./assets/frames/festival-qixi-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-midautumn-corner-tr": new URL(
+    "./assets/frames/festival-midautumn-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-midautumn-corner-bl": new URL(
+    "./assets/frames/festival-midautumn-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-doubleninth-corner-tr": new URL(
+    "./assets/frames/festival-doubleninth-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-doubleninth-corner-bl": new URL(
+    "./assets/frames/festival-doubleninth-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-newyear-corner-tr": new URL(
+    "./assets/frames/festival-newyear-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-newyear-corner-bl": new URL(
+    "./assets/frames/festival-newyear-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-valentines-corner-tr": new URL(
+    "./assets/frames/festival-valentines-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-valentines-corner-bl": new URL(
+    "./assets/frames/festival-valentines-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-easter-corner-tr": new URL(
+    "./assets/frames/festival-easter-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-easter-corner-bl": new URL(
+    "./assets/frames/festival-easter-corner-bl.webp",
+    import.meta.url,
+  ).href,
   "festival-halloween-corner-tr": new URL(
     "./assets/frames/festival-halloween-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-halloween-corner-bl": new URL(
+    "./assets/frames/festival-halloween-corner-bl.webp",
+    import.meta.url,
+  ).href,
+  "festival-christmas-corner-tr": new URL(
+    "./assets/frames/festival-christmas-corner-tr.webp",
+    import.meta.url,
+  ).href,
+  "festival-christmas-corner-bl": new URL(
+    "./assets/frames/festival-christmas-corner-bl.webp",
     import.meta.url,
   ).href,
 };
@@ -64,8 +165,88 @@ export const ALL_SEASONAL_FRAME_ASSET_IDS: readonly SeasonalFrameAssetId[] = [
   "spring-qingming-willow-tr",
   "summer-dew-corner-tr",
   "festival-cny-corner-tr",
+  "festival-cny-corner-bl",
+  "festival-lantern-corner-tr",
+  "festival-lantern-corner-bl",
+  "festival-qingming-corner-bl",
+  "festival-dragonboat-corner-tr",
+  "festival-dragonboat-corner-bl",
+  "festival-qixi-corner-tr",
+  "festival-qixi-corner-bl",
+  "festival-midautumn-corner-tr",
+  "festival-midautumn-corner-bl",
+  "festival-doubleninth-corner-tr",
+  "festival-doubleninth-corner-bl",
+  "festival-newyear-corner-tr",
+  "festival-newyear-corner-bl",
+  "festival-valentines-corner-tr",
+  "festival-valentines-corner-bl",
+  "festival-easter-corner-tr",
+  "festival-easter-corner-bl",
   "festival-halloween-corner-tr",
+  "festival-halloween-corner-bl",
+  "festival-christmas-corner-tr",
+  "festival-christmas-corner-bl",
 ];
+
+export const FESTIVAL_FRAME_CORNER_ASSETS: Readonly<
+  Record<
+    FestivalId,
+    {
+      readonly tr: SeasonalFrameAssetId;
+      readonly bl: SeasonalFrameAssetId;
+    }
+  >
+> = {
+  "spring-festival": {
+    tr: "festival-cny-corner-tr",
+    bl: "festival-cny-corner-bl",
+  },
+  "lantern-festival": {
+    tr: "festival-lantern-corner-tr",
+    bl: "festival-lantern-corner-bl",
+  },
+  qingming: {
+    tr: "spring-qingming-willow-tr",
+    bl: "festival-qingming-corner-bl",
+  },
+  "dragon-boat": {
+    tr: "festival-dragonboat-corner-tr",
+    bl: "festival-dragonboat-corner-bl",
+  },
+  qixi: {
+    tr: "festival-qixi-corner-tr",
+    bl: "festival-qixi-corner-bl",
+  },
+  "mid-autumn": {
+    tr: "festival-midautumn-corner-tr",
+    bl: "festival-midautumn-corner-bl",
+  },
+  "double-ninth": {
+    tr: "festival-doubleninth-corner-tr",
+    bl: "festival-doubleninth-corner-bl",
+  },
+  "new-year": {
+    tr: "festival-newyear-corner-tr",
+    bl: "festival-newyear-corner-bl",
+  },
+  valentines: {
+    tr: "festival-valentines-corner-tr",
+    bl: "festival-valentines-corner-bl",
+  },
+  easter: {
+    tr: "festival-easter-corner-tr",
+    bl: "festival-easter-corner-bl",
+  },
+  halloween: {
+    tr: "festival-halloween-corner-tr",
+    bl: "festival-halloween-corner-bl",
+  },
+  christmas: {
+    tr: "festival-christmas-corner-tr",
+    bl: "festival-christmas-corner-bl",
+  },
+};
 
 export const SEASONAL_PROP_ASSETS: Readonly<Record<SeasonalPropKind, string>> = {
   "spring-chime": new URL("./assets/props/spring-chime.webp", import.meta.url).href,
@@ -124,8 +305,7 @@ const imageCache = new Map<string, CachedImageEntry>();
 
 /**
  * Loads and caches a decoded `HTMLImageElement` for Canvas2D compositing.
- * Returns the ready image immediately when cached, or `null` while loading / in SSR,
- * invoking `onReady` once the asset finishes decoding.
+ * Invokes `onReady` once decoded when not already cached.
  */
 export function loadSeasonalCanvasImage(
   url: string,

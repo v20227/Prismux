@@ -67,16 +67,80 @@ export function shouldShowThreadErrorBanner(
   return getThreadErrorBannerKey(threadKey, error) !== null && !isDismissed;
 }
 
-const sessionDismissedThreadErrorBannerKeys = new Set<string>();
+export const DISMISSED_THREAD_ERROR_BANNERS_STORAGE_KEY = "prismux.dismissedThreadErrorBanners.v1";
+const MAX_PERSISTED_DISMISSED_THREAD_ERROR_BANNERS = 200;
 
-export function dismissThreadErrorBannerForSession(bannerKey: string | null): void {
-  if (bannerKey !== null) {
-    sessionDismissedThreadErrorBannerKeys.add(bannerKey);
+function readDismissalStorage(): Storage | null {
+  try {
+    if (typeof globalThis === "undefined" || !("localStorage" in globalThis)) return null;
+    const storage = globalThis.localStorage;
+    return storage && typeof storage.getItem === "function" && typeof storage.setItem === "function"
+      ? storage
+      : null;
+  } catch {
+    return null;
   }
 }
 
+function readPersistedDismissedKeys(): string[] {
+  const storage = readDismissalStorage();
+  if (storage === null) return [];
+  try {
+    const raw = storage.getItem(DISMISSED_THREAD_ERROR_BANNERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of parsed) {
+      if (typeof entry !== "string" || seen.has(entry)) continue;
+      seen.add(entry);
+      unique.push(entry);
+    }
+    return unique.slice(-MAX_PERSISTED_DISMISSED_THREAD_ERROR_BANNERS);
+  } catch {
+    return [];
+  }
+}
+
+function writePersistedDismissedKeys(keys: ReadonlyArray<string>): void {
+  const storage = readDismissalStorage();
+  if (storage === null) return;
+  try {
+    storage.setItem(
+      DISMISSED_THREAD_ERROR_BANNERS_STORAGE_KEY,
+      JSON.stringify(keys.slice(-MAX_PERSISTED_DISMISSED_THREAD_ERROR_BANNERS)),
+    );
+  } catch {
+    // Ignore storage quota or restricted-environment errors; in-memory dismissal still applies.
+  }
+}
+
+const sessionDismissedThreadErrorBannerKeys = new Set<string>(readPersistedDismissedKeys());
+
+export function dismissThreadErrorBannerForSession(bannerKey: string | null): void {
+  if (bannerKey === null) return;
+  sessionDismissedThreadErrorBannerKeys.delete(bannerKey);
+  sessionDismissedThreadErrorBannerKeys.add(bannerKey);
+  while (
+    sessionDismissedThreadErrorBannerKeys.size > MAX_PERSISTED_DISMISSED_THREAD_ERROR_BANNERS
+  ) {
+    const oldest = sessionDismissedThreadErrorBannerKeys.values().next().value;
+    if (oldest === undefined) break;
+    sessionDismissedThreadErrorBannerKeys.delete(oldest);
+  }
+  const merged = readPersistedDismissedKeys().filter((entry) => entry !== bannerKey);
+  merged.push(bannerKey);
+  writePersistedDismissedKeys(merged);
+}
+
 export function isThreadErrorBannerDismissedForSession(bannerKey: string | null): boolean {
-  return bannerKey !== null && sessionDismissedThreadErrorBannerKeys.has(bannerKey);
+  if (bannerKey === null) return false;
+  if (sessionDismissedThreadErrorBannerKeys.has(bannerKey)) return true;
+  const persisted = readPersistedDismissedKeys();
+  if (!persisted.includes(bannerKey)) return false;
+  sessionDismissedThreadErrorBannerKeys.add(bannerKey);
+  return true;
 }
 
 export const ThreadErrorBanner = memo(function ThreadErrorBanner({

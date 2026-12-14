@@ -1,7 +1,7 @@
 import type { OrchestrationV2RunStatus, ServerProvider } from "@prismux/core-contracts";
 import { useGT, useLocale } from "gt-react";
 import { CheckIcon, MoonStarIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { getActiveLocale } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
@@ -10,12 +10,14 @@ import { useOptionalPrismuxRuntime } from "../../prismux/PrismuxRuntimeProvider"
 import {
   PRISMUX_SEASONAL_BRIDGE_API,
   getSeasonalBridgeState,
+  registerActiveComposerMascot,
   subscribeSeasonalBridge,
   type SeasonalPropRegistration,
 } from "../../prismux/seasonal/seasonalSceneBridge";
 import { PRISMUX_PLUGINS_CHANGED_EVENT } from "../../prismux/settings/plugins/SettingsPluginSidebarFooter";
 import {
   clampMascotPositionRatio,
+  computeMascotPropVisitRatio,
   deriveMascotFsmState,
   getMascotRenderSpec,
   MASCOT_ATLAS_FRAME_PX,
@@ -54,7 +56,15 @@ export const COMPOSER_MASCOTS_PLUGIN_ID = "composer-mascots";
 export const COMPOSER_MASCOT_CONFIG_CHANGED_EVENT = "prismux:composer-mascot-config-changed";
 
 const LOCAL_OVERRIDE_STORAGE_KEY = "prismux:composer-mascot:override-harness";
+const MASCOT_PET_BUBBLE_DURATION_MS = 4_200;
 const VALID_MASCOT_SIZES = [48, 64, 80] as const;
+
+const BASE_SEASON_ACTION_LABELS_ZH: Readonly<Record<string, string>> = {
+  "spring-chime": "摇响樱风铃",
+  "summer-watermelon": "啃冰镇西瓜",
+  "autumn-leaves-pile": "踢红枫落叶",
+  "winter-snowman": "堆迷你雪人",
+};
 type MascotPixelSize = (typeof VALID_MASCOT_SIZES)[number];
 type MascotFacingDirection = "right" | "left";
 type SeasonalActivityPhase =
@@ -346,6 +356,149 @@ export function drawMascotCanvasFrame(
     MASCOT_ATLAS_FRAME_PX,
   );
   ctx.restore();
+}
+
+/**
+ * Mounts an imperative 2D Canvas discrete sprite-frame interval loop.
+ * Extracted to module scope so primitive track changes never trigger React ref mutations.
+ */
+function mountMascotCanvasLoop(input: {
+  readonly canvas: HTMLCanvasElement;
+  readonly baseImage: HTMLImageElement;
+  readonly seasonalImage: HTMLImageElement | null;
+  readonly atlasPack: MascotAtlasPack;
+  readonly row: number;
+  readonly frameCount: number;
+  readonly fps: number;
+  readonly fsmState: MascotFsmState;
+  readonly facingDirection: MascotFacingDirection;
+  readonly animationSuspended: boolean;
+}): () => void {
+  const ctx = input.canvas.getContext("2d");
+  if (!ctx) return () => {};
+
+  const drawPlan = resolveMascotCanvasDrawPlan({
+    baseImage: input.baseImage,
+    seasonalImage: input.seasonalImage,
+    renderSpec: {
+      state: input.fsmState,
+      atlasPack: input.atlasPack,
+      row: input.row,
+      frameCount: input.frameCount,
+      fps: input.fps,
+      posture: "stand",
+      showTypingDots: false,
+      showSleepZzz: false,
+    },
+    fsmState: input.fsmState,
+    facingDirection: input.facingDirection,
+  });
+
+  let frameIndex = 0;
+  drawMascotCanvasFrame(ctx, drawPlan, 0);
+
+  if (input.animationSuspended || input.fps <= 0) {
+    return () => {};
+  }
+
+  const intervalMs = Math.max(80, Math.round(1000 / input.fps));
+  const timer = window.setInterval(() => {
+    frameIndex = (frameIndex + 1) % drawPlan.frameCount;
+    drawMascotCanvasFrame(ctx, drawPlan, frameIndex);
+  }, intervalMs);
+
+  return () => {
+    window.clearInterval(timer);
+  };
+}
+
+export interface ComposerMascotSpeechBubbleProps {
+  readonly message: string;
+  readonly actionLabel?: string | null;
+  readonly accentColor?: string | undefined;
+  readonly positionRatio: number;
+  readonly solemn?: boolean;
+}
+
+/**
+ * Cute pet-owned horizontal speech bubble rendered directly above the mascot's head.
+ * Uses `w-max max-w-[230px] whitespace-normal` with downward pointer and accent glow.
+ */
+export function ComposerMascotSpeechBubble({
+  message,
+  actionLabel,
+  accentColor,
+  positionRatio,
+  solemn = false,
+}: ComposerMascotSpeechBubbleProps) {
+  const alignClass =
+    positionRatio < 0.22
+      ? "left-0"
+      : positionRatio > 0.65
+        ? "right-[-8px]"
+        : "left-1/2 -translate-x-1/2";
+  const pointerAlignClass =
+    positionRatio < 0.22
+      ? "left-6"
+      : positionRatio > 0.65
+        ? "right-7"
+        : "left-1/2 -translate-x-1/2";
+  const accent = accentColor ?? "var(--color-primary)";
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-pmx-pet-speech-bubble="1"
+      data-pmx-pet-bubble-solemn={solemn ? "1" : "0"}
+      className={cn(
+        "pmx-pet-bubble pointer-events-none absolute bottom-full z-30 mb-2 w-max max-w-[230px] whitespace-normal rounded-2xl border px-3 py-1.5 text-2xs leading-snug font-medium text-popover-foreground backdrop-blur-xl",
+        solemn ? "pmx-pet-bubble-solemn" : "pmx-pet-bubble-pop",
+        alignClass,
+      )}
+      style={{
+        borderColor: `color-mix(in srgb, ${accent} 42%, var(--border))`,
+        boxShadow: solemn
+          ? "0 6px 18px -4px rgba(15, 23, 42, 0.22)"
+          : `0 8px 22px -6px rgba(15, 23, 42, 0.28), 0 0 14px -2px color-mix(in srgb, ${accent} 28%, transparent)`,
+      }}
+    >
+      <div className="flex items-start gap-1.5">
+        <span
+          aria-hidden="true"
+          className="mt-[5px] inline-block size-1.5 shrink-0 rounded-full"
+          style={{
+            backgroundColor: accent,
+            boxShadow: solemn ? undefined : `0 0 6px ${accent}`,
+          }}
+        />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          {actionLabel ? (
+            <div
+              data-pmx-pet-bubble-action="1"
+              className="flex items-center gap-1 text-3xs leading-tight font-semibold tracking-tight opacity-85"
+              style={{ color: accent }}
+            >
+              <span aria-hidden="true">{solemn ? "·" : "✦"}</span>
+              <span>{actionLabel}</span>
+            </div>
+          ) : null}
+          <div className="break-words text-popover-foreground">{message}</div>
+        </div>
+      </div>
+      <span
+        aria-hidden="true"
+        data-pmx-pet-bubble-pointer="1"
+        className={cn(
+          "pmx-pet-bubble-pointer pointer-events-none absolute -bottom-[5px] size-2 rotate-45 border-r border-b",
+          pointerAlignClass,
+        )}
+        style={{
+          borderColor: `color-mix(in srgb, ${accent} 42%, var(--border))`,
+        }}
+      />
+    </div>
+  );
 }
 
 function subscribeReducedMotion(onStoreChange: () => void): () => void {
@@ -887,22 +1040,29 @@ export function ComposerMascotRoofStage({
   const [seasonalVisitRatio, setSeasonalVisitRatio] = useState<number | null>(null);
   const [seasonalPhase, setSeasonalPhase] = useState<SeasonalActivityPhase>("none");
   const [facingDirection, setFacingDirection] = useState<MascotFacingDirection>("right");
+  const [petBubble, setPetBubble] = useState<{
+    readonly seq: number;
+    readonly messageZh: string;
+    readonly actionLabelZh: string | null;
+  } | null>(null);
 
   const seasonalBridge = useSyncExternalStore(
     subscribeSeasonalBridge,
     getSeasonalBridgeState,
     getSeasonalBridgeState,
   );
+  const mascotInstanceKey = useId();
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const frameIndexRef = useRef(0);
   const previousPromptLengthRef = useRef(promptLength);
   const previousWorkingRef = useRef(isWorking);
   const previousHarnessIdRef = useRef<string | null>(null);
   const previousSeasonalRowRef = useRef<number | null | undefined>(undefined);
   const lastHandledRunRef = useRef<string | null>(null);
+  const lastHandledInteractionSeqRef = useRef<number>(seasonalBridge.lastInteraction?.seq ?? 0);
   const petTimerRef = useRef<number | null>(null);
+  const petBubbleTimerRef = useRef<number | null>(null);
   const easterTimerRef = useRef<number | null>(null);
   const seasonalTimersRef = useRef<number[]>([]);
   const homePositionRatioRef = useRef(config.positionXRatio);
@@ -1256,6 +1416,13 @@ export function ComposerMascotRoofStage({
     hasSeasonalAtlas: hasLoadedSeasonalAtlas,
     seasonalRow,
   });
+  const {
+    atlasPack: renderAtlasPack,
+    row: renderRow,
+    frameCount: renderFrameCount,
+    fps: renderFps,
+  } = renderSpec;
+  const loadedAtlasImage = loadedAtlas?.image ?? null;
   const animationSuspended =
     hostGpuDisabled ||
     Boolean(runtime?.occluded) ||
@@ -1264,8 +1431,33 @@ export function ComposerMascotRoofStage({
       windowFocused,
       reducedMotion,
       hasTopDrawerOverlap,
-      fps: renderSpec.fps,
+      fps: renderFps,
     });
+
+  // Register active mascot ownership so ComposerSeasonalPropStage hands speech bubbles to the pet.
+  const canOwnSeasonalBubble =
+    stageEnabled &&
+    loadedAtlasImage !== null &&
+    config.seasonalInteractionEnabled &&
+    !hasTopDrawerOverlap;
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- syncs active mascot mount status to external seasonal bridge registry
+  useEffect(() => {
+    registerActiveComposerMascot(canOwnSeasonalBubble, mascotInstanceKey);
+    return () => {
+      registerActiveComposerMascot(false, mascotInstanceKey);
+    };
+  }, [canOwnSeasonalBubble, mascotInstanceKey]);
+
+  const showPetBubbleMessage = (seq: number, messageZh: string, actionLabelZh: string | null) => {
+    setPetBubble({ seq, messageZh, actionLabelZh });
+    if (petBubbleTimerRef.current !== null) {
+      window.clearTimeout(petBubbleTimerRef.current);
+    }
+    petBubbleTimerRef.current = window.setTimeout(() => {
+      petBubbleTimerRef.current = null;
+      setPetBubble((prev) => (prev?.seq === seq ? null : prev));
+    }, MASCOT_PET_BUBBLE_DURATION_MS);
+  };
 
   // Reset active seasonal choreography if seasonal interaction is disabled or work/error interrupts.
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- cancels active seasonal walk/play timers when seasonal mode turns off or high-priority work starts
@@ -1297,17 +1489,22 @@ export function ComposerMascotRoofStage({
     seasonalPhase,
   ]);
 
-  // Native pixel walk -> play -> walk-home choreography with horizontal facing flip.
+  // Native pixel walk -> play -> walk-home choreography with exact zero-overlap prop left-edge alignment.
   const triggerSeasonalPlayWithProp = useCallback(
-    (action: "manual-play" | "drag-play" | "autonomous-play") => {
+    (action: "manual-play" | "drag-play" | "autonomous-play" | "user-summon") => {
       const prop = seasonalBridge.registeredProp;
       if (!config.seasonalInteractionEnabled || !seasonalBridge.snapshot.active || !prop) {
         return;
       }
       const startX = seasonalVisitRatioRef.current ?? homePositionRatioRef.current;
-      const visitX = clampMascotPositionRatio(
-        prop.anchorXRatio >= 0.5 ? prop.anchorXRatio - 0.09 : prop.anchorXRatio + 0.09,
-      );
+      const stageWidthPx = stageRef.current?.clientWidth || prop.stageWidthPx || 640;
+      const visitX = computeMascotPropVisitRatio({
+        propAnchorXRatio: prop.anchorXRatio,
+        propWidthPx: prop.propWidthPx,
+        stageWidthPx,
+        mascotSizePx: config.sizePx,
+      });
+      const petCenterAtVisit = visitX + config.sizePx / (2 * Math.max(240, stageWidthPx));
       clearSeasonalTimers();
       setIsSleeping(false);
 
@@ -1329,7 +1526,7 @@ export function ComposerMascotRoofStage({
       };
 
       const startPlayAtProp = () => {
-        setFacingDirection(resolveWalkFacingDirection(visitX, prop.anchorXRatio));
+        setFacingDirection(resolveWalkFacingDirection(petCenterAtVisit, prop.anchorXRatio));
         setSeasonalPhase("play_at_prop");
         PRISMUX_SEASONAL_BRIDGE_API.interactWithProp({
           propId: prop.propId,
@@ -1342,7 +1539,7 @@ export function ComposerMascotRoofStage({
 
       if (action === "drag-play" || reducedMotion || Math.abs(visitX - startX) < 0.02) {
         setSeasonalVisitRatio(visitX);
-        setFacingDirection(resolveWalkFacingDirection(visitX, prop.anchorXRatio));
+        setFacingDirection(resolveWalkFacingDirection(petCenterAtVisit, prop.anchorXRatio));
         setSeasonalPhase("play_at_prop");
         scheduleSeasonalTimer(() => {
           PRISMUX_SEASONAL_BRIDGE_API.interactWithProp({
@@ -1365,12 +1562,67 @@ export function ComposerMascotRoofStage({
       activeHarnessId,
       clearSeasonalTimers,
       config.seasonalInteractionEnabled,
+      config.sizePx,
       reducedMotion,
       scheduleSeasonalTimer,
       seasonalBridge.registeredProp,
       seasonalBridge.snapshot.active,
     ],
   );
+
+  // Bidirectional prop-pet summoning + pet-owned speech bubble sync on seasonal bridge events.
+  const latestInteraction = seasonalBridge.lastInteraction;
+  const activeActionLabelZh =
+    seasonalBridge.snapshot.festival?.petActionLabelZh ??
+    BASE_SEASON_ACTION_LABELS_ZH[seasonalBridge.snapshot.propKind] ??
+    null;
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- reacts to external prop click / pet interaction bridge events to summon pet and display pet-owned speech bubble
+  useEffect(() => {
+    if (!canOwnSeasonalBubble || !latestInteraction) return;
+    if (latestInteraction.seq <= lastHandledInteractionSeqRef.current) return;
+    lastHandledInteractionSeqRef.current = latestInteraction.seq;
+
+    if (latestInteraction.actor === "pet") {
+      const id = window.setTimeout(() => {
+        showPetBubbleMessage(
+          latestInteraction.seq,
+          latestInteraction.messageZh,
+          activeActionLabelZh,
+        );
+      }, 0);
+      return () => window.clearTimeout(id);
+    }
+
+    if (latestInteraction.actor === "user") {
+      const canSummon =
+        !isWorking &&
+        !isWaiting &&
+        !errorActive &&
+        dragStateRef.current === null &&
+        seasonalBridge.registeredProp !== null &&
+        (seasonalPhase === "none" || seasonalPhase === "idle_showcase");
+      const id = window.setTimeout(() => {
+        if (canSummon) {
+          triggerSeasonalPlayWithProp("user-summon");
+        } else {
+          showPetBubbleMessage(latestInteraction.seq, latestInteraction.messageZh, null);
+        }
+      }, 0);
+      return () => window.clearTimeout(id);
+    }
+    return undefined;
+  }, [
+    activeActionLabelZh,
+    canOwnSeasonalBubble,
+    errorActive,
+    isWaiting,
+    isWorking,
+    latestInteraction,
+    seasonalBridge.registeredProp,
+    seasonalPhase,
+    showPetBubbleMessage,
+    triggerSeasonalPlayWithProp,
+  ]);
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- occasional autonomous walk-and-play visit to active seasonal/festival roof prop while idle
   useEffect(() => {
@@ -1464,45 +1716,33 @@ export function ComposerMascotRoofStage({
     stageEnabled,
   ]);
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives imperative 2D Canvas blitting and discrete sprite-frame interval on the DOM canvas
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives imperative 2D Canvas blitting via primitive track fields so typing/bridge updates never reset frame index
   useEffect(() => {
-    if (!stageEnabled || !loadedAtlas) return;
+    if (!stageEnabled || !loadedAtlasImage) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const drawPlan = resolveMascotCanvasDrawPlan({
-      baseImage: loadedAtlas.image,
+    return mountMascotCanvasLoop({
+      canvas,
+      baseImage: loadedAtlasImage,
       seasonalImage: activeSeasonalImage,
-      renderSpec,
+      atlasPack: renderAtlasPack,
+      row: renderRow,
+      frameCount: renderFrameCount,
+      fps: renderFps,
       fsmState,
       facingDirection,
+      animationSuspended,
     });
-
-    frameIndexRef.current = 0;
-    drawMascotCanvasFrame(ctx, drawPlan, 0);
-
-    if (animationSuspended) {
-      return undefined;
-    }
-
-    const intervalMs = Math.max(80, Math.round(1000 / renderSpec.fps));
-    const timer = window.setInterval(() => {
-      frameIndexRef.current = (frameIndexRef.current + 1) % drawPlan.frameCount;
-      drawMascotCanvasFrame(ctx, drawPlan, frameIndexRef.current);
-    }, intervalMs);
-
-    return () => {
-      window.clearInterval(timer);
-    };
   }, [
     activeSeasonalImage,
     animationSuspended,
     facingDirection,
     fsmState,
-    loadedAtlas,
-    renderSpec,
+    loadedAtlasImage,
+    renderAtlasPack,
+    renderFps,
+    renderFrameCount,
+    renderRow,
     stageEnabled,
   ]);
 
@@ -1530,12 +1770,16 @@ export function ComposerMascotRoofStage({
     }
   };
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- clears pending pet, seasonal, and easter-egg timers on unmount
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- clears pending pet, bubble, seasonal, and easter-egg timers on unmount
   useEffect(() => {
     return () => {
       if (petTimerRef.current !== null) {
         window.clearTimeout(petTimerRef.current);
         petTimerRef.current = null;
+      }
+      if (petBubbleTimerRef.current !== null) {
+        window.clearTimeout(petBubbleTimerRef.current);
+        petBubbleTimerRef.current = null;
       }
       if (easterTimerRef.current !== null) {
         window.clearTimeout(easterTimerRef.current);
@@ -1639,11 +1883,13 @@ export function ComposerMascotRoofStage({
       setDragRatio(null);
       void persistConfigPatch({ positionXRatio: committed });
       const activeProp = seasonalBridge.registeredProp;
+      const stageW = stageRef.current?.clientWidth || activeProp?.stageWidthPx || 640;
+      const petCenterRatio = committed + displaySizePx / (2 * Math.max(240, stageW));
       if (
         config.seasonalInteractionEnabled &&
         seasonalBridge.snapshot.active &&
         activeProp &&
-        Math.abs(committed - activeProp.anchorXRatio) <= 0.14
+        Math.abs(petCenterRatio - activeProp.anchorXRatio) <= 0.16
       ) {
         triggerSeasonalPlayWithProp("drag-play");
       }
@@ -1653,6 +1899,15 @@ export function ComposerMascotRoofStage({
   };
 
   const menuAlignClass = activePositionRatio > 0.55 ? "right-0" : "left-0";
+  const isSolemnQingming = seasonalBridge.snapshot.festival?.tone === "solemn";
+  const showActivePetSpeechBubble =
+    petBubble !== null && !hasTopDrawerOverlap && !menuOpen && !easterEggActive;
+  const playModeAttr =
+    seasonalPhase === "play_at_prop"
+      ? "play_at_prop"
+      : seasonalPhase === "idle_showcase"
+        ? "idle_showcase"
+        : "none";
 
   return (
     <div
@@ -1665,6 +1920,7 @@ export function ComposerMascotRoofStage({
       data-composer-mascot-posture={renderSpec.posture}
       data-composer-mascot-atlas-pack={renderSpec.atlasPack}
       data-composer-mascot-facing={facingDirection}
+      data-composer-mascot-play-mode={playModeAttr}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-full z-20 select-none transition-opacity duration-200 motion-reduce:transition-none",
         hasTopDrawerOverlap ? "opacity-0" : "opacity-100",
@@ -1684,7 +1940,20 @@ export function ComposerMascotRoofStage({
           height: `${displaySizePx}px`,
         }}
       >
-        {(showHarnessBadge || petActive || easterEggActive) && !hasTopDrawerOverlap ? (
+        {showActivePetSpeechBubble && petBubble ? (
+          <ComposerMascotSpeechBubble
+            key={petBubble.seq}
+            message={petBubble.messageZh}
+            actionLabel={seasonalPhase === "play_at_prop" ? petBubble.actionLabelZh : null}
+            accentColor={targetAtlasEntry?.accentColor}
+            positionRatio={activePositionRatio}
+            solemn={isSolemnQingming}
+          />
+        ) : null}
+
+        {(showHarnessBadge || petActive || easterEggActive) &&
+        !showActivePetSpeechBubble &&
+        !hasTopDrawerOverlap ? (
           <div
             role="status"
             aria-live="polite"

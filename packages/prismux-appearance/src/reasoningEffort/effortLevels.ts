@@ -237,12 +237,8 @@ export function isPhantomReasoningEffortOption(
 }
 
 /**
- * Normalize caller-supplied effort options (strings or rich option objects) into
- * de-duplicated discrete stops, stripping phantom `"Provider default"` sentinels
- * whenever concrete levels exist.
- *
- * Returns an empty array when the upstream model provides no reasoning options so UI
- * never fabricates fake stops; explicit preview cards can opt into `fallbackToFamilyPreset`.
+ * Normalizes effort options into de-duplicated discrete stops, stripping phantom `"Provider default"`
+ * sentinels whenever concrete levels exist. Returns `[]` when `options` is explicitly empty.
  */
 export function normalizeReasoningEffortOptions(
   options: readonly (string | ReasoningEffortOption)[] | undefined,
@@ -366,6 +362,51 @@ export function computeReasoningEffortFillWidth(
     return safeInset;
   }
   return safeInset + (width - 2 * safeInset) * clampedProgress;
+}
+
+/**
+ * Computes the normalized `[0, 1]` `scaleX` ratio for GPU-composited track fill.
+ * Falls back smoothly to clamped `progress` before layout width is measured.
+ */
+export function computeReasoningEffortFillScale(
+  progress: number,
+  width: number,
+  thumbInsetPx = 0,
+  isMax = false,
+): number {
+  const clampedProgress = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+  if (isMax || clampedProgress >= 1 - 1e-6) {
+    return 1;
+  }
+  if (!Number.isFinite(width) || width <= 0) {
+    return Math.max(0.06, clampedProgress);
+  }
+  const fillWidth = computeReasoningEffortFillWidth(clampedProgress, width, thumbInsetPx, false);
+  return Math.max(0, Math.min(1, fillWidth / width));
+}
+
+/**
+ * Exponentially eases canvas visual progress toward `target` to match the CSS 190ms
+ * glide on click/release while snapping immediately when dragging or in reduced motion.
+ */
+export function stepReasoningVisualProgress(
+  current: number,
+  target: number,
+  elapsedMs: number,
+  immediate: boolean,
+): number {
+  const clampedTarget = Number.isFinite(target) ? Math.max(0, Math.min(1, target)) : 0;
+  if (immediate || !Number.isFinite(current) || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+    return clampedTarget;
+  }
+  const delta = clampedTarget - current;
+  if (Math.abs(delta) <= 0.001) {
+    return clampedTarget;
+  }
+  const clampedElapsed = Math.min(elapsedMs, 50);
+  const alpha = 1 - Math.exp(-clampedElapsed / 52);
+  const next = current + delta * alpha;
+  return Math.abs(clampedTarget - next) <= 0.001 ? clampedTarget : next;
 }
 
 /**

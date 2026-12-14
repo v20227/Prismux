@@ -482,7 +482,10 @@ describe("autoSettlementSettingsKey", () => {
   });
 });
 
-type AutoSettleCommand = Extract<OrchestrationV2Command, { readonly type: "thread.auto-settle" }>;
+type SettlementDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "thread.auto-settle" | "thread.archive" }
+>;
 
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
@@ -585,7 +588,7 @@ interface HarnessOptions {
   readonly pullRequestSummary?: PullRequestService.PullRequestService["Service"]["summary"];
   readonly existingWorktreePaths?: ReadonlyArray<string>;
   readonly unreadablePaths?: ReadonlyArray<string>;
-  readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
+  readonly onDispatch?: (command: SettlementDispatchCommand) => Effect.Effect<void>;
   readonly onScriptRun?: (
     input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
   ) => Effect.Effect<void>;
@@ -606,7 +609,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
   const settingsChanges = yield* PubSub.unbounded<ContractServerSettings>();
   const mergedPullRequests = yield* PubSub.unbounded<PullRequestService.PullRequestMergeEvent>();
   const pullRequestRefreshes = yield* PubSub.unbounded<number>();
-  const commands = yield* Ref.make<ReadonlyArray<AutoSettleCommand>>([]);
+  const commands = yield* Ref.make<ReadonlyArray<SettlementDispatchCommand>>([]);
   const branchCalls = yield* Ref.make<
     ReadonlyArray<{ readonly cwd: string; readonly branch: string }>
   >([]);
@@ -662,7 +665,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     });
 
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) => {
-    if (command.type !== "thread.auto-settle") {
+    if (command.type !== "thread.auto-settle" && command.type !== "thread.archive") {
       return Effect.die(new Error(`Unexpected command: ${command.type}`));
     }
     return Ref.update(commands, (recorded) => [...recorded, command]).pipe(
@@ -706,6 +709,19 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               )
               .map((thread) => ({ ...thread, pullRequests: thread.pullRequests ?? [] })),
           ),
+        ),
+      getShellSnapshot: (readOptions) =>
+        Ref.get(snapshots).pipe(
+          Effect.map((snapshot) => ({
+            schemaVersion: snapshot.schemaVersion,
+            snapshotSequence: snapshot.snapshotSequence,
+            threads: snapshot.threads.filter(
+              (thread) =>
+                (readOptions?.location !== "active" || thread.archivedAt === null) &&
+                (readOptions?.threadIds === undefined || readOptions.threadIds.includes(thread.id)),
+            ) as unknown as ReadonlyArray<OrchestrationV2ThreadShell>,
+            archivedThreads: snapshot.archivedThreads,
+          })),
         ),
       ...options.projections,
       getSettlementCandidates: (threadId) =>
@@ -1116,8 +1132,10 @@ describe("ThreadSettlementServiceV2 worker", () => {
             recent.id,
           ]);
           for (const command of commands) {
-            expect(command.snapshotAt).toEqual(DateTime.makeUnsafe(NOW));
-            expect(command.settledAt).toBeUndefined();
+            if (command.type === "thread.auto-settle") {
+              expect(command.snapshotAt).toEqual(DateTime.makeUnsafe(NOW));
+              expect(command.settledAt).toBeUndefined();
+            }
           }
           const finished: OrchestrationV2DomainEvent = {
             type: "run.updated",
@@ -2474,4 +2492,90 @@ describe("isSnoozed", () => {
       }),
     ).toBeNull();
   });
+
+  it("evaluates resolveDelegatedChildAutoArchive policy cleanly for settled subagents", () => {
+    const settledSubagent = shell({
+      id: ThreadId.make("subagent-auto-archive"),
+      lineage: {
+        rootThreadId: ThreadId.make("parent-root"),
+        parentThreadId: ThreadId.make("parent-root"),
+        relationshipToParent: "subagent",
+      },
+      settledOverride: "settled",
+      settledAt: at(-2 * 60 * 60 * 1_000),
+      updatedAt: at(-2 * 60 * 60 * 1_000),
+      status: "completed",
+    });
+    expect(
+      ThreadSettlementService.resolveDelegatedChildAutoArchive({
+        thread: settledSubagent,
+        nowMs: NOW_MS,
+        autoArchiveAfterHours: null,
+      }),
+    ).toBe(false);
+    expect(
+      ThreadSettlementService.resolveDelegatedChildAutoArchive({
+        thread: settledSubagent,
+        nowMs: NOW_MS,
+        autoArchiveAfterHours: 0,
+      }),
+    ).toBe(true);
+    expect(
+      ThreadSettlementService.resolveDelegatedChildAutoArchive({
+        thread: settledSubagent,
+        nowMs: NOW_MS,
+        autoArchiveAfterHours: 1,
+      }),
+    ).toBe(true);
+    expect(
+      ThreadSettlementService.resolveDelegatedChildAutoArchive({
+        thread: settledSubagent,
+        nowMs: NOW_MS,
+        autoArchiveAfterHours: 4,
+      }),
+    ).toBe(false);
+    // Top-level conversation threads are never auto-archived by subagent policy.
+    expect(
+      ThreadSettlementService.resolveDelegatedChildAutoArchive({
+        thread: shell({ settledOverride: "settled", settledAt: at(-48 * 60 * 60 * 1_000) }),
+        nowMs: NOW_MS,
+        autoArchiveAfterHours: 0,
+      }),
+    ).toBe(false);
+  });
+
+  it.effect("dispatches thread.archive for eligible settled delegated subagents during sweep", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const subagentThread = makeThread("subagent-sweep-archive", {
+        lineage: {
+          rootThreadId: ThreadId.make("parent-sweep"),
+          parentThreadId: ThreadId.make("parent-sweep"),
+          relationshipToParent: "subagent",
+        },
+        settledOverride: "settled",
+        settledAt: DateTime.makeUnsafe("2026-08-28T09:00:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-08-28T09:00:00.000Z"),
+        status: "completed",
+      });
+      const harness = yield* makeHarness({
+        snapshot: makeSnapshot([subagentThread]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          autoArchiveDelegatedSubagentsAfterHours: 1,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(reactor, harness.activation, harness.snapshotReads);
+      }).pipe(Effect.provide(harness.layer));
+      const dispatched = yield* Ref.get(harness.commands);
+      expect(dispatched).toEqual([
+        expect.objectContaining({
+          type: "thread.archive",
+          threadId: subagentThread.id,
+        }),
+      ]);
+    }),
+  );
 });

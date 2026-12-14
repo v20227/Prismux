@@ -2120,8 +2120,8 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
     let idleLibraryTimer: ReturnType<typeof setTimeout> | null = null;
     let splashRevealCleanup: (() => void) | null = null;
 
-    // Defer heavy background daemon/wallpaper hydration until the opaque boot splash reveals
-    // the workbench (hard-capped at 2.2s) so page reload / cold start never starves splash RAF frames.
+    // Defer heavy background daemon/wallpaper hydration until #pmx-boot-splash finishes and
+    // removes itself (safe fallback timeout) so cold launch never mounts WallpaperStage mid-converge.
     const isSplashBlocking =
       typeof document !== "undefined" &&
       document.documentElement?.dataset?.pmxBootSplashActive === "1";
@@ -2134,11 +2134,11 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
         splashRevealCleanup = null;
         void hydrate();
       };
-      const fallbackTimer = setTimeout(kick, 2_200);
-      window.addEventListener("prismux:boot-splash-revealed", kick, { once: true });
+      const fallbackTimer = setTimeout(kick, 4_500);
+      window.addEventListener("prismux:boot-splash-complete", kick, { once: true });
       splashRevealCleanup = () => {
         clearTimeout(fallbackTimer);
-        window.removeEventListener("prismux:boot-splash-revealed", kick);
+        window.removeEventListener("prismux:boot-splash-complete", kick);
       };
     } else {
       void hydrate();

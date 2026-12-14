@@ -51,4 +51,11 @@ describe("DEFAULT_KEYBINDINGS", () => {
       seen.add(signature);
     }
   });
+
+  it("does not register modelPicker.jump.* shortcuts in DEFAULT_KEYBINDINGS", () => {
+    const modelJumpRules = DEFAULT_KEYBINDINGS.filter((rule) =>
+      String(rule.command).startsWith("modelPicker.jump."),
+    );
+    expect(modelJumpRules).toEqual([]);
+  });
 });

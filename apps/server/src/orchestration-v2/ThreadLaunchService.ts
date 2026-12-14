@@ -71,6 +71,7 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as WorkspaceStore from "./WorkspaceStore.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorkspaceService from "../workspace/WorkspaceService.ts";
+import * as WorktreePoolService from "../workspace/WorktreePoolService.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -137,6 +138,7 @@ type PreparationInput = Pick<
   "commandId" | "projectId" | "modelSelection" | "workspaceStrategy" | "initialMessage"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
+  readonly isEphemeralWorktree?: boolean;
 };
 
 export interface ThreadLaunchPreparationInput {
@@ -300,6 +302,7 @@ const make = Effect.gen(function* () {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const workspaceStoreOpt = yield* Effect.serviceOption(WorkspaceStore.WorkspaceStoreV2);
   const workspaceServiceOpt = yield* Effect.serviceOption(WorkspaceService.WorkspaceService);
+  const worktreePool = yield* WorktreePoolService.getOrDefault;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -802,8 +805,30 @@ const make = Effect.gen(function* () {
               ok ? undefined : (detail ?? "submodule checkout failed"),
             ),
         };
-        const worktree =
-          taskPlan === null
+        const isEphemeralWorktree =
+          input.isEphemeralWorktree ??
+          (yield* threads.getThreadShell(threadId).pipe(
+            Effect.map(
+              (shell) =>
+                shell !== null &&
+                (shell.lineage.relationshipToParent === "subagent" ||
+                  shell.delegatedFrom !== undefined),
+            ),
+            Effect.orElseSucceed(() => false),
+          ));
+        const pooledWorktree =
+          isEphemeralWorktree && taskPlan === null && projectIsRepository
+            ? yield* worktreePool.acquire({
+                projectId: project.id,
+                baseRepoRoot: project.workspaceRoot,
+                startRef,
+                newBranch: branch!,
+                baseRefName,
+              })
+            : Option.none<WorktreePoolService.AcquiredWarmWorktree>();
+        const worktree = Option.isSome(pooledWorktree)
+          ? pooledWorktree.value
+          : taskPlan === null
             ? (yield* git
                 .createWorktree(
                   {
@@ -874,9 +899,26 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "checkout", "done");
       }
 
+      // Ephemeral delegated/swarm worktrees are pool-managed and must not register
+      // persistent user rows in projection_workspaces (which block cleanup and pollute Sidebar).
+      const skipPersistentWorkspaceRegistration =
+        input.isEphemeralWorktree ??
+        (yield* threads.getThreadShell(threadId).pipe(
+          Effect.map(
+            (shell) =>
+              shell !== null &&
+              (shell.lineage.relationshipToParent === "subagent" ||
+                shell.delegatedFrom !== undefined),
+          ),
+          Effect.orElseSucceed(() => false),
+        ));
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       let boundWorkspaceId: WorkspaceId | null | undefined = undefined;
-      if (worktreePath !== null && Option.isSome(workspaceServiceOpt)) {
+      if (
+        !skipPersistentWorkspaceRegistration &&
+        worktreePath !== null &&
+        Option.isSome(workspaceServiceOpt)
+      ) {
         const ensured = yield* workspaceServiceOpt.value
           .ensureForWorktree({
             projectId: input.projectId,
@@ -944,7 +986,7 @@ const make = Effect.gen(function* () {
           ),
           Effect.flatMap((renamed) =>
             Effect.gen(function* () {
-              if (Option.isSome(workspaceServiceOpt)) {
+              if (boundWorkspaceId !== undefined && Option.isSome(workspaceServiceOpt)) {
                 yield* workspaceServiceOpt.value
                   .syncBranchByWorktreePath({
                     worktreePath: worktreeCwd,
@@ -1664,7 +1706,11 @@ const make = Effect.gen(function* () {
                     }
                   : workspaceStrategy;
             yield* schedulePreparation(
-              { ...input, workspaceStrategy: preparationStrategy },
+              {
+                ...input,
+                workspaceStrategy: preparationStrategy,
+                ...(input.delegatedFrom !== undefined ? { isEphemeralWorktree: true } : {}),
+              },
               threadId,
               runId,
             );
@@ -1761,6 +1807,9 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
+        ...(thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom !== undefined
+          ? { isEphemeralWorktree: true }
+          : {}),
         ...(message === undefined
           ? {}
           : {
