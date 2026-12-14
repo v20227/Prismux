@@ -90,17 +90,17 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 
 ## 4. 验证证据（macOS arm64 本机实测）
 
-| 项                             | 结果                                                                                                                                                                                                                               |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| server 子集（CI 同款，1 排除） | **9213 过 / 30 跳过 / 1 负载偶发**（subset-parallel5 无并发复跑 331.7 秒；偶发为 `serverSettings` symlink 监听用例 120s 超时，单跑两次 82/82）。对照：parallel1 287.4s、parallel3 293.4s 均 9214/0；`fileParallelism: true` 已启用 |
-| 入禁文件数                     | 521（总 522，仅排除 1 个，见第 5 节）                                                                                                                                                                                              |
-| 类型检查                       | server、provider-acp 均 0 error / 0 warning                                                                                                                                                                                        |
-| 测试并行与拆分                 | 7 个巨型测试文件拆为 38 个文件（Claude wake/ProviderSwitch/GitVcsDriverCore/GitManager/ClaudeReplay/RemoteDelegation/storageCleanup），逐文件计数与拆分前一致（提交 `7cd17d93a` 起）                                               |
-| CI 分片                        | `macos-server-tests` 三分片矩阵（`WeightedShardSequencer` + 实测权重 363 条）；本地分片验证精确不重不漏                                                                                                                            |
-| 0.6.0 整机基线                 | 冷启动到 3773 就绪：首次安装 6.14s（冷缓存）、热启动 3.22s；空闲 RSS ~473MB（稳态，启动瞬时峰值 ~1.17GB）、空闲 CPU 单核口径 ~4.4%；DMG SHA 见 §1                                                                                  |
-| 守卫 `pnpm test:scripts`       | 82/82                                                                                                                                                                                                                              |
-| provider-acp 全包              | 116/116                                                                                                                                                                                                                            |
-| DMG 实机                       | 已安装启动：Electron + server（3773 返回 200）+ daemon + resource-monitor，daemon argv 无令牌；SHA 见第 1 节                                                                                                                       |
+| 项                             | 结果                                                                                                                                                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| server 子集（CI 同款，1 排除） | 受控双跑（无并发，2026-12-15）：**9214 过 / 30 跳过 / 0 败** 两次一致，318.4s / 382.5s，中位 350.4s。对照：parallel1 287.4s、parallel3 293.4s（521 文件）；拆分后 563 文件，每文件固定开销增加 + 机器方差导致墙钟上升约 17–22% |
+| 入禁文件数                     | 521（总 522，仅排除 1 个，见第 5 节）                                                                                                                                                                                          |
+| 类型检查                       | server、provider-acp 均 0 error / 0 warning                                                                                                                                                                                    |
+| 测试并行与拆分                 | 7 个巨型测试文件拆为 38 个文件（Claude wake/ProviderSwitch/GitVcsDriverCore/GitManager/ClaudeReplay/RemoteDelegation/storageCleanup），逐文件计数与拆分前一致（提交 `7cd17d93a` 起）                                           |
+| CI 分片                        | `macos-server-tests` 三分片矩阵（`WeightedShardSequencer` + 实测权重 363 条）；本地分片验证精确不重不漏                                                                                                                        |
+| 0.6.0 整机基线                 | 冷启动到 3773 就绪：首次安装 6.14s（冷缓存）、热启动 3.22s；空闲 RSS ~473MB（稳态，启动瞬时峰值 ~1.17GB）、空闲 CPU 单核口径 ~4.4%；DMG SHA 见 §1                                                                              |
+| 守卫 `pnpm test:scripts`       | 82/82                                                                                                                                                                                                                          |
+| provider-acp 全包              | 116/116                                                                                                                                                                                                                        |
+| DMG 实机                       | 已安装启动：Electron + server（3773 返回 200）+ daemon + resource-monitor，daemon argv 无令牌；SHA 见第 1 节                                                                                                                   |
 
 常用验证命令（在 `~/Prismux-dev` 下）：
 
