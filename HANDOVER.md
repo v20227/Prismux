@@ -6,17 +6,17 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 
 | 项             | 位置/状态                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线冻结在 `ccd31bf` = v0.5.5-rc.1，无新提交                                         |
+| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `ecfbccffa` = v0.6.0-rc.1（仅 Windows 发布，macOS 通道预留未发布）            |
 | Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                     |
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                          |
-| 当前分支       | `local/dev-accumulated`，领先上游 **46**、落后 **0**，工作区干净                                                                     |
+| 当前分支       | `local/dev-accumulated`，领先上游 **62**、落后 **1**（上游纯文档提交 `ecfbccffa` 未合），工作区干净                                  |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                            |
 | DMG 备份       | `~/Downloads/Prismux-0.5.5-rc.1-mac-arm64.dmg`（218 MB，SHA-256 `8223422909ace04f927acf72fd058082748cf2ef4a4d4104ace5ee861b6681c1`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                                    |
 
 ## 2. 硬约束（接手前必读）
 
-1. **只在本地开发**：可以本地 `git commit`，**禁止 push、禁止向上游提 PR**（用户明确指令，Fork 远端不得新增）。
+1. **本地开发为主**：可以本地 `git commit`；**push 仅限自有 fork（`v20227/Prismux`）且须用户明确指令**；未经用户授权禁止向上游提 PR。
 2. **只做 Mac**：Linux/Windows 后端仅保留接口，不测试、不开发（R1，按范围决定）。
 3. 提交规范：精确路径暂存，**严禁 `git add .`**；禁入库物（凭据、构建产物、`docs/specs/*`）见 `AGENTS.md`。
 4. 所有 `pnpm`/`vp` 命令前固定 `export PATH="$PWD/node_modules/.bin:$PATH" VP_GIT_HOOKS=0`（防 hooks 写脏 `core.hookspath`）。
