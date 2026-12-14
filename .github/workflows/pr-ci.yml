@@ -310,7 +310,6 @@ jobs:
             'src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts'
             'src/provider/Drivers/AntigravityDriver.test.ts'
             'src/provider/Drivers/ClaudeSkills.test.ts'
-            'src/pullRequest/PullRequestService.test.ts'
             'src/reasoningTranslation/ReasoningTranslation.test.ts'
             'src/scheduledTasks/webhookTemplate.test.ts'
             'src/speech/http.test.ts'

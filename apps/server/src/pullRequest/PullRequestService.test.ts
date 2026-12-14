@@ -631,7 +631,7 @@ it.effect("says where each repository carries on, and from nothing it has run ou
     const result = yield* service.list({ state: "open" });
 
     assert.deepStrictEqual(result.nextCursors, {
-      "github.com Fish-under-sea/Prismux": "2026-07-02T00:00:00Z|1|1",
+      "github.com fish-under-sea/prismux": "2026-07-02T00:00:00Z|1|1",
     });
   }),
 );
@@ -759,7 +759,7 @@ it.effect("keeps a row already sent at the boundary instant from arriving twice"
 
     const result = yield* service.list({
       state: "open",
-      cursors: { "github.com Fish-under-sea/Prismux": "2026-07-02T00:00:00Z|1|7" },
+      cursors: { "github.com fish-under-sea/prismux": "2026-07-02T00:00:00Z|1|7" },
     });
 
     assert.deepStrictEqual(
@@ -767,7 +767,7 @@ it.effect("keeps a row already sent at the boundary instant from arriving twice"
       [8, 9],
     );
     assert.deepStrictEqual(result.nextCursors, {
-      "github.com Fish-under-sea/Prismux": "2026-07-01T00:00:00Z|3|9",
+      "github.com fish-under-sea/prismux": "2026-07-01T00:00:00Z|3|9",
     });
   }),
 );
@@ -800,7 +800,7 @@ it.effect("keeps the earlier exclusions when a slice ends on the instant it bega
 
     const result = yield* service.list({
       state: "open",
-      cursors: { "github.com Fish-under-sea/Prismux": "2026-07-02T00:00:00Z|1|6" },
+      cursors: { "github.com fish-under-sea/prismux": "2026-07-02T00:00:00Z|1|6" },
     });
 
     assert.deepStrictEqual(
@@ -808,7 +808,7 @@ it.effect("keeps the earlier exclusions when a slice ends on the instant it bega
       [7, 8],
     );
     assert.deepStrictEqual(result.nextCursors, {
-      "github.com Fish-under-sea/Prismux": "2026-07-02T00:00:00Z|3|6,7,8",
+      "github.com fish-under-sea/prismux": "2026-07-02T00:00:00Z|3|6,7,8",
     });
   }),
 );
@@ -3249,7 +3249,7 @@ it.effect("carries every repository of a slice on from the oldest row in it", ()
 
     assert.isTrue(result.truncated);
     assert.deepStrictEqual(result.nextCursors, {
-      "github.com Fish-under-sea/Prismux": "2026-07-02T00:00:00Z|1|2",
+      "github.com fish-under-sea/prismux": "2026-07-02T00:00:00Z|1|2",
       "github.com acme/web": "2026-07-02T00:00:00Z|2|3",
     });
   }),

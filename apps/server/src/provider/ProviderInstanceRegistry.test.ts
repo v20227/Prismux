@@ -1077,8 +1077,8 @@ describe("ProviderInstanceRegistry secret environment", () => {
     });
   });
 
+  // Antigravity settings no longer carry an apiKey field (local-cli auth only).
   it.effect.each([
-    { name: "Antigravity apiKey", schema: AntigravitySettings, field: "apiKey" },
     { name: "OpenCode serverPassword", schema: OpenCodeSettings, field: "serverPassword" },
   ])("hands the driver the secret its $name names", ({ schema, field }) => {
     const reference: SecretReference = { ...secret, reference: "op://Private/Provider/key" };
