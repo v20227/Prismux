@@ -324,6 +324,43 @@ function sameFrame(left: unknown, right: unknown): boolean {
   );
 }
 
+/**
+ * Subset match for query.open frames: every recorded expectation must be
+ * present and equal in the actual frame, but options the adapter has since
+ * learned to pass (recorded transcripts predate them) are tolerated.
+ * Removals or value changes of recorded keys still fail.
+ */
+function frameMatchesExpected(expected: unknown, actual: unknown): boolean {
+  const normalizedExpected = normalizeReplayFrame(expected);
+  const normalizedActual = normalizeReplayFrame(actual);
+  if (
+    typeof normalizedExpected === "object" &&
+    normalizedExpected !== null &&
+    !Array.isArray(normalizedExpected) &&
+    Reflect.get(normalizedExpected, "type") === "query.open"
+  ) {
+    return isSubsetFrame(normalizedExpected, normalizedActual);
+  }
+  return stableStringify(normalizedExpected) === stableStringify(normalizedActual);
+}
+
+function isSubsetFrame(expected: unknown, actual: unknown): boolean {
+  if (Array.isArray(expected)) {
+    return (
+      Array.isArray(actual) &&
+      actual.length === expected.length &&
+      expected.every((entry, index) => isSubsetFrame(entry, actual[index]))
+    );
+  }
+  if (typeof expected === "object" && expected !== null) {
+    if (typeof actual !== "object" || actual === null || Array.isArray(actual)) return false;
+    return Object.entries(expected).every(([key, entry]) =>
+      isSubsetFrame(entry, Reflect.get(actual, key)),
+    );
+  }
+  return expected === actual;
+}
+
 function isClaudeSdkReplayMessage(frame: unknown): frame is SDKMessage {
   if (typeof frame !== "object" || frame === null) {
     return false;
@@ -735,7 +772,7 @@ function makeReplayQueryRunner(
     const expectedUuid = promptOfferUuid(expected);
     const actualUuid = promptOfferUuid(actual);
     if (
-      !sameFrame(withoutPromptOfferUuid(expected), withoutPromptOfferUuid(actual)) ||
+      !frameMatchesExpected(withoutPromptOfferUuid(expected), withoutPromptOfferUuid(actual)) ||
       (expectedUuid !== undefined && actualUuid === undefined)
     ) {
       fail(

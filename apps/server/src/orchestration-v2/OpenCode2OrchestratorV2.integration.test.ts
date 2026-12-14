@@ -63,7 +63,7 @@ const labelled = (entry: ProviderReplayEntry, label: string): ProviderReplayEntr
 /** MCP rules are last-match-wins; allow this thread after denying all T3 servers. */
 const mcpRules = (name: string) => [
   { action: "prismux-*", resource: "*", effect: "deny" },
-  { action: `t3-code-thread_${name}_*`, resource: "*", effect: "allow" },
+  { action: `prismux-thread_${name}_*`, resource: "*", effect: "allow" },
 ];
 const FULL_ACCESS = [{ action: "*", resource: "*", effect: "allow" }];
 
@@ -318,7 +318,7 @@ describe("OpenCode 2 through the orchestrator", () => {
             }),
             reply("session.switchModel", null),
 
-            ...instructionsWritten,
+            // Instructions stay frozen after turn 1; a model switch does not re-put them.
             ...answeredPrompt("SECOND"),
           ],
           commands: [

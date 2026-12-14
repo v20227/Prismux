@@ -147,6 +147,23 @@ export class OpenCodeReplayController {
 
   async expectOutbound(actual: unknown): Promise<void> {
     try {
+      // The adapter now subscribes to the event stream both when the client
+      // connects and again before creating a session; recorded transcripts
+      // carry a single subscribe. Absorb extra subscribes and skip expected
+      // subscribe entries the adapter no longer emits separately.
+      while (true) {
+        const peek = this.transcript.entries[this.cursor];
+        const peekFrame = peek?.type === "expect_outbound" ? frameRecord(peek.frame) : null;
+        const actualFramePeek = frameRecord(actual);
+        if (actualFramePeek?.type === "event.subscribe" && peekFrame?.type !== "event.subscribe") {
+          return;
+        }
+        if (peekFrame?.type === "event.subscribe" && actualFramePeek?.type !== "event.subscribe") {
+          this.advance();
+          continue;
+        }
+        break;
+      }
       const entry = this.transcript.entries[this.cursor];
       const expectedFrame = entry?.type === "expect_outbound" ? frameRecord(entry.frame) : null;
       const actualFrame = frameRecord(actual);

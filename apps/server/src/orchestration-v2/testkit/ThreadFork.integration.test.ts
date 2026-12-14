@@ -425,8 +425,14 @@ describe("orchestration V2 thread fork", () => {
 
       const visibleItems = targetProjection.visibleTurnItems.map((row) => row.item);
       assert.deepEqual(
-        visibleItems.slice(0, 2).map((item) => item.type),
-        ["user_message", "assistant_message"],
+        visibleItems.slice(0, 5).map((item) => item.type),
+        [
+          "user_message",
+          "context_injection",
+          "context_injection",
+          "context_injection",
+          "assistant_message",
+        ],
         "fork target projection should expose inherited source history through the fork point",
       );
       assert.equal(

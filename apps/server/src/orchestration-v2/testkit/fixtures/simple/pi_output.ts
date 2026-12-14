@@ -46,12 +46,17 @@ export function assertPiSettledTokenUsage(
     ) {
       const contextUsage = field(field(entry.frame, "data"), "contextUsage");
       const count = (key: string) => Number(field(messageUsage, key));
+      const reasoningRaw =
+        field(messageUsage, "reasoning") ?? field(messageUsage, "reasoningTokens");
+      const reasoningOutputTokens =
+        typeof reasoningRaw === "number" && reasoningRaw > 0 ? reasoningRaw : undefined;
       expected.push({
         usedTokens: field(contextUsage, "tokens"),
         maxTokens: field(contextUsage, "contextWindow"),
         inputTokens: count("input") + count("cacheRead") + count("cacheWrite"),
         cachedInputTokens: count("cacheRead"),
         outputTokens: count("output"),
+        ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}),
       });
     }
   }
