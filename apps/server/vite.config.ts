@@ -167,8 +167,11 @@ export default mergeConfig(
       },
     },
     test: {
-      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
-      fileParallelism: false,
+      // File-level parallelism is enabled: the former load-sensitive flake sources
+      // (sqlite/git/worktree/orchestration) were isolated by splitting long-pole files,
+      // and full-subset parallel runs reproduce the serial counts exactly
+      // (9214 passed / 30 pending / 0 failed in ~287s vs ~35min serial).
+      fileParallelism: true,
       sequence: { sequencer: WeightedShardSequencer },
       setupFiles: [
         "./src/testUtils/gitConfig.setup.ts",
