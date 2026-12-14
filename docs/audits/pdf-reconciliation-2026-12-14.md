@@ -102,7 +102,12 @@
 - shared：1964 过 / 0 败（10 跳，含上述门禁）；client-runtime：2394/2394
 - desktop：1073 过 / 0 败（40 跳）；server 类型检查 0 error（519 suggestion
   与 desktop 同口径不阻断）
-- `pnpm test:scripts` 82/82；本轮 DMG 由含全部本地提交的链构建并实测安装运行
+- `pnpm test:scripts` 82/82；server 子集（1 排除）519 文件通过 + 2 跳过、
+  9214 用例全过（subset24，干净环境复跑）；本轮 DMG 由含全部本地提交的链构建
+  并实测安装运行：`Prismux-0.5.5-rc.1-mac-arm64.dmg`（218 MB，SHA-256
+  `99837184074b85744404cd417cb89751af22b9c488424ae8156b7eb157b1c489`），
+  安装后 Electron + server（3773 返回 200）+ daemon + resource-monitor 进程齐全，
+  daemon argv 无令牌
 
 已知既有失败（基线同现，不计入本轮回归）：`build-desktop-artifact.test.ts`
 3 例 manifest 子进程用例、qq 插件 `plugin-qq-v5-anthropomorphism.test.ts`
