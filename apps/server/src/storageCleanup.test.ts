@@ -765,7 +765,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
       .execute({
         operation: "cleanup-test.list-checkpoints",
         cwd: repo,
-        args: ["for-each-ref", "--format=%(refname)", "refs/t3/"],
+        args: ["for-each-ref", "--format=%(refname)", "refs/t3/", "refs/prismux/"],
         maxOutputBytes: 16 * 1024 * 1024,
       })
       .pipe(Effect.map(({ stdout }) => stdout.trim().split("\n").filter(Boolean).sort()));
@@ -2377,7 +2377,7 @@ describe("orphan worktree reports", () => {
           const config = yield* ServerConfig.ServerConfig;
           const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-dev-checkout-" });
           yield* fs.writeFileString(`${checkout}/.git`, "gitdir: /repo/.git/worktrees/dev\n");
-          const baseDir = worktreeHome ? `${checkout}/.t3` : config.baseDir;
+          const baseDir = worktreeHome ? `${checkout}/.prismux` : config.baseDir;
           const fixture = yield* cleanupFixture().pipe(
             Effect.provideService(ServerConfig.ServerConfig, {
               ...config,
@@ -3145,7 +3145,7 @@ describe("storage cleanup reports and local file policies", () => {
   );
   it.effect.each([
     { days: 8, reason: "Inactive for 1 of 8 days" },
-    { days: null, reason: "No rules apply" },
+    { days: null, reason: "Not settled" },
   ])("keeps an ineligible age/delete-only worktree without Git ($days)", ({ days, reason }) =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -3218,12 +3218,17 @@ describe("storage cleanup reports and local file policies", () => {
     runCleanupTest(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        let inspectedWorktree = "";
         const { service, worktree } = yield* cleanupFixture().pipe(
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
-            readDirectory: (directory) => fs.readDirectory(`${directory}/missing-directory`),
+            readDirectory: (directory) =>
+              inspectedWorktree.length > 0 && directory.startsWith(inspectedWorktree)
+                ? fs.readDirectory(`${directory}/missing-directory`)
+                : fs.readDirectory(directory),
           }),
         );
+        inspectedWorktree = worktree;
         const report = yield* service.runNow;
         expect(report.entries[0]).toMatchObject({
           outcome: "kept",

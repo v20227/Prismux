@@ -172,9 +172,19 @@ const resolveInstallLauncher = Effect.gen(function* () {
   if (shim && (yield* fs.exists(shim).pipe(Effect.orElseSucceed(() => false)))) {
     return Option.some(shim);
   }
-  return (yield* HostProcess.IsExecutable)
-    ? Option.some(yield* HostProcess.ExecutablePath)
-    : Option.none<string>();
+  if (!(yield* HostProcess.IsExecutable)) return Option.none<string>();
+  const executablePath = yield* HostProcess.ExecutablePath;
+  // Legacy standalone binaries keep the old name on disk; the installed
+  // launcher in the same directory carries the current name.
+  const separator = Math.max(executablePath.lastIndexOf("/"), executablePath.lastIndexOf("\\"));
+  const baseName = separator >= 0 ? executablePath.slice(separator + 1) : executablePath;
+  const parentPath = separator >= 0 ? executablePath.slice(0, separator) : "";
+  const parentName = parentPath.split(/[\\/]/).at(-1);
+  if ((baseName === "t3" || baseName === "t3.exe") && parentName === "t3") {
+    const renamed = baseName === "t3.exe" ? "prismux.exe" : "prismux";
+    return Option.some(`${executablePath.slice(0, separator + 1)}${renamed}`);
+  }
+  return Option.some(executablePath);
 });
 
 /**

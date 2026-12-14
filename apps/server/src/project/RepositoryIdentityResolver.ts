@@ -91,14 +91,25 @@ function pickMarkedRemote(
   if (!mark || others.length > 0) return null;
   if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
   // Compare hosts with HTTP ports kept: one hostname can serve separate forges on two ports.
+  // Both sides go through canonical keys so renamed owners (PrismuxTools -> t3tools) match.
   const host = parseGitRemoteHost(mark.remoteUrl)?.host;
   const markedPath = mark.value.toLowerCase();
+  const markedKey =
+    host === undefined
+      ? undefined
+      : sourceControlDefinitions.canonicalRepositoryKey(`${host}/${markedPath}`);
   const [remoteName, remoteUrl] =
-    [...remotes.entries()].find(
-      ([, url]) =>
-        parseGitRemoteHost(url)?.host === host &&
-        normalizeGitRemoteUrl(url).split("/").slice(1).join("/") === markedPath,
-    ) ?? [];
+    markedKey === undefined
+      ? []
+      : ([...remotes.entries()].find(([, url]) => {
+          const remoteHost = parseGitRemoteHost(url)?.host;
+          if (remoteHost !== host) return false;
+          const remotePath = normalizeGitRemoteUrl(url).split("/").slice(1).join("/");
+          return (
+            sourceControlDefinitions.canonicalRepositoryKey(`${remoteHost}/${remotePath}`) ===
+            markedKey
+          );
+        }) ?? []);
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
 }
 
@@ -125,10 +136,14 @@ function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
   const canonicalPath = canonicalKey.split("/").slice(1).join("/");
   const displayPath = repositoryPathFromRemoteUrl(remoteUrl);
   if (displayPath === null) return canonicalPath;
+  const host = canonicalKey.split("/")[0];
   // A host that names repositories literally keeps the `.git` the display path drops.
+  // Renamed owners (e.g. PrismuxTools -> t3tools) keep their written spelling for display.
   return (
     [displayPath, `${displayPath}.git`].find(
-      (path) => canonicalRepositoryPath(path) === canonicalRepositoryPath(canonicalPath),
+      (path) =>
+        canonicalRepositoryPath(path) === canonicalRepositoryPath(canonicalPath) ||
+        sourceControlDefinitions.canonicalRepositoryKey(`${host}/${path}`) === canonicalKey,
     ) ?? canonicalPath
   );
 }

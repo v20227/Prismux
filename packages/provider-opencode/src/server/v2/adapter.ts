@@ -4543,7 +4543,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
         }
       }
-      const isSubagent = turnInput.appThread.lineage.relationshipToParent === "subagent";
+      const isSubagent = turnInput.appThread.lineage?.relationshipToParent === "subagent";
       const persistedInstructions =
         state.providerThread.nativeMetadata?.openCodeFrozenInstructions ??
         turnInput.providerThread.nativeMetadata?.openCodeFrozenInstructions;
@@ -4650,7 +4650,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           model: turnInput.modelSelection.model,
           runtimePolicy: turnInput.runtimePolicy,
           pullRequestLinking: false,
-          isSubagent: turnInput.appThread.lineage.relationshipToParent === "subagent",
+          isSubagent: turnInput.appThread.lineage?.relationshipToParent === "subagent",
         });
         const observedInjections = contextInjectionTracker.observeTurn({
           providerThreadId: String(turnInput.providerThread.id),

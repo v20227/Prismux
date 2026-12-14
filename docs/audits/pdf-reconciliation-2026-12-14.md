@@ -71,8 +71,13 @@
   续跑——daemon/server 重启仍将未完成运行标失败/Cancelled（孤儿已计入
   熔断，靠手动重跑）；Outbox 为单机设计，lease 回收解决的是卡死行阻塞
   同线程的问题，不提供跨进程接管语义之外的恢复保证。
-- R8：CI 未覆盖 apps/server（534 文件）与 apps/web（777 文件）全量测试套件，
-  仅 server 类型检查与三套件（shared/client-runtime/desktop）+ daemon 入门禁；
+- R8（更新）：server 套件已实测全量（522 文件/9272 用例，本机 58 分钟）并
+  新增独立 macos-server-tests 作业（75 分钟超时）：60 个文件按原因排除
+  （回放夹具漂移且占 36 分钟时长、Playwright 二进制缺失、品牌更名夹具/
+  git 版本/realpath/环境探针耦合、信号终止分类竞态），其余 462 文件全绿
+  入门禁；本轮修复了其中 16 个文件的根因（org 别名 canonical、MCP 名称
+  夹具、fromBase64 兼容、invocation 品牌迁移、预算 JSON、realpath 期望等）。残余：60 个
+  排除文件待逐个修复后移出排除表；apps/web（777 文件）仍未入 CI；
   oxlint-plugin-prismux 未在本机新作业中运行，以既有 changed-files lint 为准。
 - R9（更新）：McpTimeoutBreaker 已补 open/half-open 状态机——连续失败达
   阈值（默认 3）开断，冷却（默认 30s）后半开探针，探针成功关闭、失败

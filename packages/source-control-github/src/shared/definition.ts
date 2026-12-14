@@ -67,6 +67,17 @@ export const definition = defineSourceControl({
   pickerLabel: "GitHub",
   icon,
   searchKeywords: ["ghes", "enterprise"],
+  // The org was renamed PrismuxTools -> t3tools upstream; persisted keys use the old spelling.
+  repositoryKeyFromRemote: (key) => {
+    const lower = key.toLowerCase().replace(/\.git$/, "");
+    return lower.startsWith("github.com/prismuxtools/")
+      ? `github.com/t3tools/${lower.slice("github.com/prismuxtools/".length)}`
+      : null;
+  },
+  canonicalRepositoryKey: (key) =>
+    key.startsWith("github.com/prismuxtools/")
+      ? `github.com/t3tools/${key.slice("github.com/prismuxtools/".length)}`
+      : null,
   credentials: {
     cliName: "gh",
     cliLabel: "GitHub CLI",

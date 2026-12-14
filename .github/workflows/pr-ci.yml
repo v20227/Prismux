@@ -236,6 +236,113 @@ jobs:
         run: |
           PATH="$PWD/node_modules/.bin:$PATH" node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64
 
+  # Server suite on macOS (runs parallel to macos-build-and-guards).
+  # Exclusions are explicit and grouped by cause; remove an entry here only
+  # together with the fix that makes the file pass locally:
+  # - Replay-fixture integrations (testkit/*.integration, OpenCode2Orchestrator):
+  #   recorded transcripts drifted from current adapter behavior and dominate
+  #   suite wall time (~36 min of the ~58 min full run).
+  # - Playwright browser files (preview/ServerBrowser*): need a downloaded
+  #   Chromium binary that the runner does not provide.
+  # - Fixture/brand drift and platform coupling (t3->prismux renames, git
+  #   version tmp_objdir layout, /var symlink realpath expectations,
+  #   budget-guard payload growth, env-dependent CLI probes): tracked in
+  #   docs/audits/pdf-reconciliation-2026-12-14.md (R8).
+  macos-server-tests:
+    name: macOS Server Tests (subset)
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 12.3.4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build server dependencies
+        run: pnpm --filter @prismux/server... build
+
+      - name: Run server unit tests (darwin-native, documented exclusions)
+        run: |
+          EXCLUDES=(
+            'integration/transferBudgetV2.integration.test.ts'
+            'src/auth/replayMarkers.test.ts'
+            'src/cli/app.test.ts'
+            'src/cli/config.test.ts'
+            'src/cli/install.test.ts'
+            'src/cli/project.test.ts'
+            'src/cli/uninstall.test.ts'
+            'src/cliCompileCache.test.ts'
+            'src/cloud/serviceLauncherClient.test.ts'
+            'src/device/DeviceService.test.ts'
+            'src/device/sshDeviceScript.test.ts'
+            'src/environment/ServerEnvironment.test.ts'
+            'src/mcp/linkOrigin.test.ts'
+            'src/mcp/toolkits/project/handlers.test.ts'
+            'src/orchestration-v2/Adapters/AcpAdapterV2.test.ts'
+            'src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts'
+            'src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts'
+            'src/orchestration-v2/CheckpointCaptureService.test.ts'
+            'src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts'
+            'src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts'
+            'src/orchestration-v2/Orchestrator.control-reads.test.ts'
+            'src/orchestration-v2/ProjectionStore.test.ts'
+            'src/orchestration-v2/RunMetrics.test.ts'
+            'src/orchestration-v2/ThreadLaunchService.test.ts'
+            'src/orchestration-v2/runtimeLayer.test.ts'
+            'src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts'
+            'src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts'
+            'src/orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote.integration.test.ts'
+            'src/orchestration-v2/testkit/PiReplayFixtures.integration.test.ts'
+            'src/orchestration-v2/testkit/ThreadFork.integration.test.ts'
+            'src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts'
+            'src/peer/PeerForwarding.test.ts'
+            'src/persistence/Migrations/050_ProjectionThreadPullRequests.test.ts'
+            'src/persistence/Migrations/064_CanonicalizeThreadPullRequestLinks.test.ts'
+            'src/persistence/Migrations/066_RepairClientSettlementTimestamps.test.ts'
+            'src/persistence/reconcileV2PreviewMigration.test.ts'
+            'src/policy/ManagedPolicy.test.ts'
+            'src/preview/PortScanner.test.ts'
+            'src/preview/PreviewBrowserHost.test.ts'
+            'src/preview/ServerBrowser.test.ts'
+            'src/preview/ServerBrowserContexts.test.ts'
+            'src/preview/ServerBrowserPage.test.ts'
+            'src/project/AgentSessionScanner.test.ts'
+            'src/project/ManagedProjectFolders.test.ts'
+            'src/project/ProjectSetupScriptRunner.test.ts'
+            'src/provider/AntigravityInstallation.test.ts'
+            'src/provider/ProviderInstanceRegistry.test.ts'
+            'src/provider/ProviderOrchestrationAdapterInfrastructure.test.ts'
+            'src/provider/Drivers/AntigravityDriver.test.ts'
+            'src/provider/Drivers/ClaudeSkills.test.ts'
+            'src/pullRequest/PullRequestService.test.ts'
+            'src/reasoningTranslation/ReasoningTranslation.test.ts'
+            'src/scheduledTasks/webhookTemplate.test.ts'
+            'src/speech/http.test.ts'
+            'src/storageCleanup.test.ts'
+            'src/triage/triagePrompt.test.ts'
+            'src/usage/UsageService.test.ts'
+            'src/vcs/GitVcsDriver.test.ts'
+            'src/vcs/GitVcsDriverCore.test.ts'
+            'src/workspace/TaskFolders.test.ts'
+          )
+          ARGS=()
+          for f in "${EXCLUDES[@]}"; do ARGS+=(--exclude "**/$f"); done
+          pnpm --filter @prismux/server exec vp test run "${ARGS[@]}"
+
   changed-files-lint:
     name: Changed-Files Lint
     if: github.event_name == 'pull_request'

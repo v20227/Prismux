@@ -199,7 +199,6 @@ it.effect(
         reason: "npm_not_found",
       });
       expect(npmError.message).toContain("Prismux");
-      expect(npmError.message).not.toContain("Prismux");
-      expect(npmError.message).not.toContain("T3 server");
+      expect(npmError.message).not.toContain("T3");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

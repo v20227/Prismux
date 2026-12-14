@@ -740,13 +740,15 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
         ? resolved
         : yield* fs.realPath(scriptTarget).pipe(Effect.orElseSucceed(() => scriptTarget));
     // A runtime's own entry, on the macOS service PATH or recorded by an earlier prune, is no launcher.
-    // It is named as `versions/<version>/t3`, and neither it nor its directory is a link.
+    // It is named as `versions/<version>/prismux`, and neither it nor its directory is a link.
+    // Compare real paths: a symlinked home spells the same directory two ways.
     const entryDir = path.dirname(path.resolve(launcher));
     const parent = path.dirname(entryDir);
+    const realParent = yield* fs.realPath(parent).pipe(Effect.orElseSucceed(() => parent));
     if (
       platform !== "win32" &&
       scriptTarget === undefined &&
-      (parent === versionsDir || parent === realVersionsDir) &&
+      realParent === realVersionsDir &&
       target === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
     ) {
       continue;

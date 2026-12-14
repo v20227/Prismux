@@ -33,6 +33,17 @@ export const definition = defineSourceControl({
   label: "GitLab",
   pickerLabel: "GitLab",
   icon,
+  // The org was renamed PrismuxTools -> t3tools upstream; persisted keys use the old spelling.
+  repositoryKeyFromRemote: (key) => {
+    const lower = key.toLowerCase().replace(/\.git$/, "");
+    return lower.startsWith("gitlab.com/prismuxtools/")
+      ? `gitlab.com/t3tools/${lower.slice("gitlab.com/prismuxtools/".length)}`
+      : null;
+  },
+  canonicalRepositoryKey: (key) =>
+    key.startsWith("gitlab.com/prismuxtools/")
+      ? `gitlab.com/t3tools/${key.slice("gitlab.com/prismuxtools/".length)}`
+      : null,
   changeRequest: {
     shortLabel: "MR",
     shortLabelWithArticle: "an MR",

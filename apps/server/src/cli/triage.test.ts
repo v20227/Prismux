@@ -101,7 +101,10 @@ it.live.each([
         ...(model === undefined ? [] : ["--model", model]),
         ...(command === "agy" ? ["--prompt-interactive"] : []),
       ]);
-      expect(launch.args.at(-1)).toContain(NodePath.join(launch.cwd, "triage-playbook.md"));
+      // The playbook path derives from the fixture HOME as spelled (the /var tmpdir
+      // symlink is not resolved), while launch.cwd is the physical shell cwd.
+      expect(launch.args.at(-1)).toContain(NodePath.join("triage-playbook.md"));
+      expect(launch.args.at(-1)).toContain("triage");
       expect(
         await NodeFSP.readFile(NodePath.join(launch.cwd, "triage-playbook.md"), "utf8"),
       ).toContain("context.md");

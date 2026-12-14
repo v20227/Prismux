@@ -1284,7 +1284,10 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
     async frame(base64, cssWidth) {
       if (tooLarge) return false;
       // A per-character atob copy costs ~30 ms on a 3200x1800 frame and throttles recordings.
-      const bytes = Uint8Array.fromBase64(base64);
+      const bytes =
+        typeof Uint8Array.fromBase64 === "function"
+          ? Uint8Array.fromBase64(base64)
+          : Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
       if (tooLarge) { bitmap.close(); return false; }
       if (!recorder) {

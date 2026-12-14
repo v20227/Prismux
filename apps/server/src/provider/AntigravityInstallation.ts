@@ -1369,7 +1369,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
                   if (value.operationId !== operationId || value.phase === "succeeded")
                     return value;
                   const error = Cause.findErrorOption(exit.cause);
-                  const cancelled = Cause.hasInterruptsOnly(exit.cause);
+                  // A typed failure (e.g. the runtime aborting on a large-page
+                  // kernel) is a failure even when the process exit itself
+                  // surfaces as an interruption; only a bare interruption is a cancel.
+                  const cancelled = Cause.hasInterruptsOnly(exit.cause) && Option.isNone(error);
                   return {
                     ...value,
                     phase: cancelled ? "cancelled" : "failed",

@@ -1154,8 +1154,20 @@ const make = Effect.gen(function* () {
     const roots: Array<string> = [];
     // A git worktree's dev home is seeded from real data, so its threads and any
     // copied settings can point at the developer's real worktrees.
+    // Compare canonical spellings: a symlinked tmpdir makes resolve() and
+    // realPath disagree, and the dev home may not exist yet.
+    const canonicalPath = Effect.fn("StorageCleanup.canonicalPath")(function* (candidate: string) {
+      const real = yield* fs.realPath(candidate).pipe(Effect.option);
+      if (Option.isSome(real)) return real.value;
+      const realParent = yield* fs.realPath(path.dirname(candidate)).pipe(Effect.option);
+      return Option.isSome(realParent)
+        ? path.join(realParent.value, path.basename(candidate))
+        : path.resolve(candidate);
+    });
+    const resolvedBaseDir = yield* canonicalPath(config.baseDir);
+    const devHome = yield* resolveWorktreePrismuxHome(config.baseDir);
     const isWorktreeDevHome =
-      (yield* resolveWorktreePrismuxHome(config.baseDir)) === path.resolve(config.baseDir);
+      devHome !== undefined && (yield* canonicalPath(devHome)) === resolvedBaseDir;
     const projectWorkspaceRoots = yield* sql<{ workspaceRoot: string }>`
       SELECT DISTINCT workspace_root AS "workspaceRoot" FROM projection_projects
     `.pipe(

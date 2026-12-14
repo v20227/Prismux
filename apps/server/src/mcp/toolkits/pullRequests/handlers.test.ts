@@ -364,7 +364,7 @@ describe("pull request toolkit handlers", () => {
       });
       expect(result).toEqual({
         host: "github.com",
-        repository: "prismuxtools/prismux",
+        repository: "t3tools/prismux",
         number: 123,
         url: "https://github.com/PrismuxTools/Prismux/pull/123/files",
         alreadyLinked: false,
@@ -374,7 +374,7 @@ describe("pull request toolkit handlers", () => {
           type: "thread.pull-request.link",
           threadId: THREAD_ID,
           host: "github.com",
-          repository: "prismuxtools/prismux",
+          repository: "t3tools/prismux",
           number: 123,
           source: "agent",
         },

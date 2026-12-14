@@ -40,7 +40,7 @@ export const antigravityProfileRoot = (profileDirectory: string) =>
  * Candidate runtime subdirectories beneath `GEMINI_HOME` / `profileDirectory`.
  * Official `agy` / `agy acp` writes conversations and brain logs under `antigravity-cli/`,
  * while legacy / managed Prismux profiles use `antigravity-acp/`.
- * Strictly scoped to `conversations/` and `brain/` — never reads credentials, cookies, or `state.vscdb`.
+ * Strictly scoped to `conversations/` and `brain/` — never reads credentials, cookies, or IDE state databases.
  */
 export const ANTIGRAVITY_RUNTIME_DATA_SUBDIRS = ["antigravity-cli", "antigravity-acp"] as const;
 export type AntigravityRuntimeDataSubdir = (typeof ANTIGRAVITY_RUNTIME_DATA_SUBDIRS)[number];

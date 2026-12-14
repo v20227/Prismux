@@ -2663,6 +2663,7 @@ export const CLAUDE_PRISMUX_MCP_TOOL_WILDCARD = "mcp__prismux__*";
 
 // Keep in sync with OrchestratorToolkit Tool.Readonly annotations; ClaudeAdapterV2.test.ts checks this.
 export const CLAUDE_READ_ONLY_PRISMUX_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
+  "mcp__prismux__ask_user_question",
   "mcp__prismux__orchestrator_capabilities",
   "mcp__prismux__prismux_background_wait",
   "mcp__prismux__prismux_thread_list",
