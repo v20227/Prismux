@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as HostProcess from "@prismux/core-shared/HostProcess";
 
@@ -481,6 +482,8 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       const bucketName = "11111111-2222-4333-8444-555555555555_unbound";
       const synced = path.join(configDir, "plugins", "synced");
       const bucket = path.join(synced, bucketName);
+      // A case-insensitive filesystem folds PSTACK into pstack (same inode): one row is enough.
+      const createdInodes = new Set<bigint>();
       for (const [directory, prefix, skill] of [
         ["pstack", "pstack", "poteto-mode"],
         ["pstack-copy", "pstack", "copied"],
@@ -488,11 +491,16 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ["a_b", undefined, "renamed"],
         ["PSTACK", "PSTACK", "shouted"],
       ] as const) {
-        yield* writeSkill(path.join(bucket, directory, "skills"), skill, "# Synced");
+        const directoryPath = path.join(bucket, directory);
+        yield* fs.makeDirectory(directoryPath, { recursive: true });
+        const inode = Option.getOrUndefined((yield* fs.stat(directoryPath)).ino);
+        if (inode !== undefined && createdInodes.has(inode)) continue;
+        if (inode !== undefined) createdInodes.add(inode);
+        yield* writeSkill(path.join(directoryPath, "skills"), skill, "# Synced");
         if (prefix === undefined) continue;
-        yield* fs.makeDirectory(path.join(bucket, directory, ".claude-plugin"));
+        yield* fs.makeDirectory(path.join(directoryPath, ".claude-plugin"));
         yield* fs.writeFileString(
-          path.join(bucket, directory, ".claude-plugin", "plugin.json"),
+          path.join(directoryPath, ".claude-plugin", "plugin.json"),
           JSON.stringify({ name: prefix }),
         );
       }

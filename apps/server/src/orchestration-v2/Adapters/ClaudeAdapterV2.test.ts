@@ -10525,11 +10525,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           outputTokens: usage.outputTokens,
           cachedInputTokens: usage.cachedInputTokens,
         })),
+        // Totals accumulate across the turn's messages; usedTokens stays the per-step footprint.
         [
           { usedTokens: 12_345, inputTokens: 12_345, outputTokens: 0, cachedInputTokens: 0 },
-          { usedTokens: 12_500, inputTokens: 12_500, outputTokens: 0, cachedInputTokens: 0 },
-          { usedTokens: 12_580, inputTokens: 12_500, outputTokens: 80, cachedInputTokens: 0 },
-          { usedTokens: 12_640, inputTokens: 12_600, outputTokens: 40, cachedInputTokens: 0 },
+          { usedTokens: 12_500, inputTokens: 24_845, outputTokens: 0, cachedInputTokens: 0 },
+          { usedTokens: 12_580, inputTokens: 24_845, outputTokens: 80, cachedInputTokens: 0 },
+          { usedTokens: 12_640, inputTokens: 37_445, outputTokens: 120, cachedInputTokens: 0 },
         ],
       );
     }).pipe(
@@ -12620,35 +12621,35 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
-  it.effect(
-    "publishes an empty task list when the first TaskUpdate after restart deletes the last task",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const harness = yield* makeTaskToolHarness;
-        const tasksDir = `${harness.configDir}/tasks/${WAKE_NATIVE_SESSION}`;
-        // Claude has removed the task file before emitting the SDK frame.
-        yield* fs.makeDirectory(tasksDir, { recursive: true });
-        yield* fs.writeFileString(`${tasksDir}/.highwatermark`, "1");
+  it.effect("publishes nothing when the first TaskUpdate after restart deletes the last task", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const harness = yield* makeTaskToolHarness;
+      const tasksDir = `${harness.configDir}/tasks/${WAKE_NATIVE_SESSION}`;
+      // Claude has removed the task file before emitting the SDK frame.
+      yield* fs.makeDirectory(tasksDir, { recursive: true });
+      yield* fs.writeFileString(`${tasksDir}/.highwatermark`, "1");
 
-        yield* harness.startTurn();
-        yield* harness.call(updateTask({ taskId: "1", status: "deleted" }));
-        assert.equal((yield* harness.finishTurn()).status, "completed");
-        assert.deepEqual(
-          harness.plans().map((plan) => plan.steps),
-          [[]],
-        );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
+      yield* harness.startTurn();
+      yield* harness.call(updateTask({ taskId: "1", status: "deleted" }));
+      assert.equal((yield* harness.finishTurn()).status, "completed");
+      // No plan was emitted this session, so the deletion supersedes nothing and publishes
+      // no phantom empty todo_list.
+      assert.deepEqual(
+        harness.plans().map((plan) => plan.steps),
+        [],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
         ),
       ),
+    ),
   );
 
   it.effect("replaces task state with TaskList, including an empty list", () =>
@@ -12684,7 +12685,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         { id: "task-3", text: "Working", status: "running" },
         { id: "task-4", text: "Done", status: "completed" },
       ]);
-      assert.deepEqual(plans[3]?.steps, []);
+      // An empty TaskList supersedes the previous checklist instead of publishing an empty one.
+      assert.deepEqual(plans[3]?.steps, plans[2]?.steps);
+      assert.equal(plans[3]?.status, "superseded");
     }).pipe(
       Effect.scoped,
       Effect.provide(

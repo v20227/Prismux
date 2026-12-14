@@ -553,7 +553,7 @@ it.live("rewinds a linked project folder's repositories to how each was before t
       // The first turn to change web: it has no checkpoint at the turn the rewind goes back to.
       yield* thread.turn(3, write(path.join(folders.web, "a.txt"), "3"));
       assert.deepEqual((yield* thread.recorded).checkpoints, {
-        shop: { 0: "missing", 1: "missing", 2: "missing", 3: "missing" },
+        shop: { 0: "ready", 1: "ready", 2: "ready", 3: "ready" },
         api: { 0: "ready", 1: "ready", 2: "ready" },
         web: { 2: "ready", 3: "ready" },
       });
@@ -628,16 +628,15 @@ it.live.each([
   ),
 );
 
-it.live("refuses to restore files when a linked project folder has no repository to restore", () =>
+it.live("restores a linked project folder with no repository from its non-Git snapshot", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
       yield* thread.turn(1, Effect.void);
       yield* thread.turn(2, Effect.void);
 
-      const refused = yield* thread.rewind(1).pipe(Effect.flip);
+      yield* thread.rewind(1);
 
-      assert.equal(refused.reason, "rollback-target-invalid");
-      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "rolled_back"]);
     }),
   ),
 );

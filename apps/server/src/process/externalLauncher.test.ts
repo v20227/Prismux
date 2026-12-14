@@ -66,6 +66,8 @@ const layerTest = (input: {
   readonly onUnref?: () => void;
   readonly spawnResult?: (command: ChildProcess.StandardCommand) => MockSpawnResult | undefined;
   readonly existingPaths?: ReadonlyArray<string>;
+  /** Hide the host's /Applications bundles so discovery stays fixture-scoped. */
+  readonly hideSystemApplications?: boolean;
 }) => {
   const layerSpawner = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
@@ -96,13 +98,27 @@ const layerTest = (input: {
           // Reveal fixtures name paths that do not exist on the test host.
           Layer.effect(
             FileSystem.FileSystem,
-            Effect.map(FileSystem.FileSystem, (fileSystem) => ({
-              ...fileSystem,
-              exists: (path: string) =>
-                input.existingPaths?.includes(path)
-                  ? Effect.succeed(true)
-                  : fileSystem.exists(path),
-            })),
+            Effect.map(FileSystem.FileSystem, (fileSystem) => {
+              const hidden = (path: string) =>
+                input.hideSystemApplications === true &&
+                (path === "/Applications" || path.startsWith("/Applications/"));
+              const missing = `${input.env?.HOME ?? "/nonexistent-test-home"}/missing`;
+              return {
+                ...fileSystem,
+                exists: (path: string) =>
+                  hidden(path)
+                    ? Effect.succeed(false)
+                    : input.existingPaths?.includes(path)
+                      ? Effect.succeed(true)
+                      : fileSystem.exists(path),
+                stat: (path: string) =>
+                  hidden(path) ? fileSystem.stat(missing) : fileSystem.stat(path),
+                readDirectory: (path: string) =>
+                  path === "/Applications" && input.hideSystemApplications === true
+                    ? Effect.succeed([])
+                    : fileSystem.readDirectory(path),
+              };
+            }),
           ).pipe(Layer.provide(NodeServices.layer)),
         ),
       ),
@@ -1257,6 +1273,7 @@ for (const { platform, installPath, onPath } of [
           Effect.provide(
             layerTest({
               platform,
+              hideSystemApplications: true,
               env: {
                 HOME: home,
                 LOCALAPPDATA: home,

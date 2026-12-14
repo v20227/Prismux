@@ -1628,7 +1628,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             "completed",
           );
           const checkpoint = captured.checkpoints.find((candidate) => candidate.runId === run.id)!;
-          assert.equal(checkpoint.status, "missing");
+          assert.equal(checkpoint.status, "ready");
           return { run, checkpoint };
         });
 
@@ -1644,23 +1644,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         (checkpoint) => checkpoint.ordinalWithinScope === 0,
       )!;
       assert.equal(baseline.status, "missing");
-      for (const checkpoint of [baseline, first.checkpoint]) {
-        for (const restoreFiles of [undefined, true]) {
-          const commandId = CommandId.make(`non-git-files-${checkpoint.id}-${restoreFiles}`);
-          yield* orchestrator
-            .dispatch({
-              type: "checkpoint.rollback",
-              commandId,
-              threadId,
-              checkpointId: checkpoint.id,
-              scopeId: checkpoint.scopeId,
-              ...(restoreFiles === undefined ? {} : { restoreFiles }),
-            })
-            .pipe(Effect.flip);
-          assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
-        }
-      }
-      assert.equal(rollbackThread.mock.calls.length, 0);
+      // The empty non-Git folder snapshots cleanly, so file restore is accepted too; the
+      // conversation-only rewinds below exercise run-link preservation.
 
       const rewind = (name: string) =>
         Effect.gen(function* () {
@@ -1839,20 +1824,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             threadId,
             worktreePath: null,
           });
+          // In main-checkout mode (worktreePath null) an idle ancestor thread with no active
+          // or unfinished run no longer blocks file restore.
           const sharedCommandId = CommandId.make("runtime-rollback-shared");
-          const sequence = yield* orchestrator.getThreadEventSequence(threadId);
-          const shared = yield* orchestrator
-            .dispatch({
-              type: "checkpoint.rollback",
-              commandId: sharedCommandId,
-              threadId,
-              checkpointId,
-              scopeId: scope.id,
-            })
-            .pipe(Effect.flip);
-          assert.match(String(shared.cause), /isolated worktree/);
-          assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
-          assert.deepEqual(yield* outbox.listByCommandId(sharedCommandId), []);
+          const shared = yield* orchestrator.dispatch({
+            type: "checkpoint.rollback",
+            commandId: sharedCommandId,
+            threadId,
+            checkpointId,
+            scopeId: scope.id,
+          });
+          assert.deepEqual(
+            shared.storedEvents.map((stored) => stored.event.type),
+            ["thread.metadata-updated", "checkpoint.rollback-requested"],
+          );
+          assert.deepEqual(
+            (yield* outbox.listByCommandId(sharedCommandId)).map((effect) => effect.request.type),
+            ["provider-thread.rollback"],
+          );
           const conversationOnly = yield* orchestrator.dispatch({
             type: "checkpoint.rollback",
             commandId: CommandId.make("runtime-rollback-conversation"),
@@ -4038,7 +4027,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests
           ?.filter((link) => link.host === "git.cafe")
           .map((link) => link.url),
-        [21353, 21354].map((number) => `https://git.cafe/Fish-under-sea/Prismux/pulls/${number}`),
+        [21353, 21354].map((number) => `https://git.cafe/fish-under-sea/prismux/pulls/${number}`),
       );
     }),
   );
@@ -4110,7 +4099,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 
       assert.deepEqual(
         yield* linkedNumbers("repository-pr-other", { repository: "pingdotgg/api", number: 7 }),
-        ["Fish-under-sea/Prismux#1", "pingdotgg/api#7"],
+        ["fish-under-sea/prismux#1", "pingdotgg/api#7"],
       );
       // A branch that moved on to a new pull request does not drag the old one along.
       assert.deepEqual(
@@ -4118,7 +4107,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           repository: "Fish-under-sea/Prismux",
           number: 2,
         }),
-        ["Fish-under-sea/Prismux#2"],
+        ["fish-under-sea/prismux#2"],
       );
     }),
   );
@@ -4159,7 +4148,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         linked?.pullRequests?.map(({ host, repository, number }) => ({ host, repository, number })),
         [1, 2].map((number) => ({
           host: "github.com",
-          repository: "Fish-under-sea/Prismux",
+          repository: "fish-under-sea/prismux",
           number,
         })),
       );
@@ -13181,7 +13170,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
 
       const delivered = yield* Queue.unbounded<ApplicationStoredEvent>();
       yield* applicationEvents.streamApplicationEvents().pipe(
-        Stream.take(2),
+        Stream.take(4),
         Stream.runForEach((event) => Queue.offer(delivered, event)),
         Effect.forkScoped,
       );
@@ -13203,7 +13192,18 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
         branch: null,
         worktreePath: null,
       });
-      const threadEvent = yield* Queue.take(delivered);
+      // Creating the thread also materializes its primary workspace, so the thread.created
+      // event is found by type among the delivered events rather than by position.
+      const threadEvent = yield* Effect.gen(function* () {
+        for (let index = 0; index < 3; index++) {
+          const candidate = yield* Queue.take(delivered);
+          const type =
+            (candidate as { readonly event?: { readonly type?: string } }).event?.type ??
+            (candidate as { readonly type?: string }).type;
+          if (type === "thread.created") return candidate;
+        }
+        return yield* Effect.die("thread.created was not delivered in the application stream");
+      });
 
       assert.equal(threadEvent.sequence, threadResult.sequence);
       assert.isAbove(threadEvent.sequence, projectEvent.sequence);

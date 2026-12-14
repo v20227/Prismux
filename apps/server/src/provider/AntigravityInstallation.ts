@@ -817,7 +817,25 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
                 )
               : spawner,
         });
-        const initialized = yield* runtime.initialize();
+        const initializedExit = yield* Effect.exit(runtime.initialize());
+        if (Exit.isFailure(initializedExit)) {
+          // A child that aborts before answering often surfaces only as a transport
+          // error; its stderr tail names the real cause (e.g. large-page kernels).
+          const failure = Cause.findErrorOption(initializedExit.cause);
+          const failureValue = Option.getOrElse(failure, () => Cause.squash(initializedExit.cause));
+          const stderr =
+            (isAcpProcessExitedError(failureValue) ? (failureValue.stderr ?? "") : "") ||
+            (runtime.getStderrTail === undefined
+              ? ""
+              : yield* runtime.getStderrTail().pipe(Effect.orElseSucceed(() => "")));
+          const detail = /\b(?:AF_INET6|enforce_kernel_ipv6_support)\b/.test(stderr)
+            ? "Antigravity requires IPv6 socket support. Enable IPv6 in this environment. On WSL, remove ipv6.disable=1 from .wslconfig and run wsl --shutdown."
+            : /page-size\.cc|Compile-time page size does not match/.test(stderr)
+              ? LARGE_PAGE_KERNEL_MESSAGE
+              : "The downloaded Antigravity runtime could not start in this environment.";
+          return yield* installationError("verify", detail, failureValue);
+        }
+        const initialized = initializedExit.value;
         if (
           initialized.agentInfo?.name !== "Antigravity ACP Server" ||
           initialized.agentInfo?.version !== expectedVersion ||

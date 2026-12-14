@@ -568,10 +568,22 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     cwd === undefined
       ? undefined
       : yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
+  // Registry project paths stay lexical while cwd is canonical; compare with only the parent
+  // chain resolved, so a symlinked project folder itself (aliased workspace) still differs.
+  const canonicalParentPath = Effect.fnUntraced(function* (value: string) {
+    const resolved = path.resolve(value);
+    const parent = path.dirname(resolved);
+    const realParent = yield* fileSystem.realPath(parent).pipe(Effect.orElseSucceed(() => parent));
+    return path.join(realParent, path.basename(resolved));
+  });
+  const canonicalWorkspace =
+    workspace === undefined ? undefined : yield* canonicalParentPath(workspace);
   // Install records repeat project paths, often hundreds of times per discovery.
   const projectRepositoryRoots = new Map<string, string | undefined>();
   const repositoryRoot =
     workspace === undefined ? undefined : yield* findPluginRepositoryRoot(workspace);
+  const canonicalRepositoryRoot =
+    repositoryRoot === undefined ? undefined : yield* canonicalParentPath(repositoryRoot);
 
   for (const [key, entries] of Object.entries(installed?.plugins ?? {}).sort()) {
     if (enabledPlugins.get(key) !== true) continue;
@@ -583,11 +595,17 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
           if (record.projectPath === undefined || workspace === undefined) return false;
           const projectPath = path.resolve(record.projectPath);
           if (projectPath === workspace) return true;
+          if ((yield* canonicalParentPath(projectPath)) === canonicalWorkspace) return true;
           if (repositoryRoot === undefined) return false;
           if (!projectRepositoryRoots.has(projectPath)) {
             projectRepositoryRoots.set(projectPath, yield* findPluginRepositoryRoot(projectPath));
           }
-          return projectRepositoryRoots.get(projectPath) === repositoryRoot;
+          const recordRoot = projectRepositoryRoots.get(projectPath);
+          return (
+            recordRoot !== undefined &&
+            canonicalRepositoryRoot !== undefined &&
+            (yield* canonicalParentPath(recordRoot)) === canonicalRepositoryRoot
+          );
         }),
     );
     // The native loader keeps registry order, preferring the first install that exists.

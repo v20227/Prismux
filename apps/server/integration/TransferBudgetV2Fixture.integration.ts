@@ -903,6 +903,9 @@ export function shellFleetEvents(
       settled,
       threadCreated(provider, childId, {
         title: `Subagent of settled thread ${index}`,
+        // Provider-native idle subagents are the ones the opted-in snapshot omits;
+        // Prismux-delegated ones deliberately ride along with their parent.
+        creationSource: "provider",
         createdBy: "agent",
         lineage: {
           parentThreadId: threadId,

@@ -1026,6 +1026,8 @@ export class AcpSessionRuntime extends Context.Service<
       EffectAcpSchema.InitializeResponse,
       EffectAcpErrors.AcpError
     >;
+    /** Sanitized tail of the child's stderr, for diagnosing exits that surface as transport errors. */
+    readonly getStderrTail?: () => Effect.Effect<string>;
     readonly authenticate?: (methodId: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
     readonly start: () => Effect.Effect<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
     readonly getEvents: () => Stream.Stream<AcpSessionRuntimeEvent, never>;
@@ -1265,13 +1267,27 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       return;
     }
     const enriched = yield* enrichProcessExitWithStderr(error);
-    const firstTermination = yield* Ref.modify(terminationErrorRef, (current) =>
-      Option.isSome(current)
-        ? ([false, current] as const)
-        : ([true, Option.some(enriched)] as const),
+    // The client layer can record a transport death before the exit monitor's
+    // AcpProcessExitedError (which carries the stderr tail) lands within its grace
+    // sleep; let the richer exit error replace it in the ref without re-emitting.
+    const [recorded, emitTermination] = yield* Ref.modify(
+      terminationErrorRef,
+      (
+        current: Option.Option<EffectAcpErrors.AcpError>,
+      ): readonly [readonly [boolean, boolean], Option.Option<EffectAcpErrors.AcpError>] => {
+        if (Option.isNone(current)) return [[true, true], Option.some(enriched)];
+        return current.value._tag === "AcpTransportError" &&
+          enriched._tag === "AcpProcessExitedError" &&
+          (enriched.stderr?.trim().length ?? 0) > 0
+          ? [[true, false], Option.some(enriched)]
+          : [[false, false], current];
+      },
     );
-    if (!firstTermination) {
+    if (!recorded) {
       return yield* Deferred.await(terminationRecorded);
+    }
+    if (!emitTermination) {
+      return;
     }
     yield* Effect.gen(function* () {
       yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
@@ -2242,6 +2258,19 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         case "NotStarted":
           return [
             initializeOnce.pipe(
+              // A child that exits mid-handshake interrupts this fiber via scope close;
+              // surface the recorded termination (with its stderr) instead of a bare interrupt.
+              Effect.catchCauseIf(
+                (cause) => Cause.hasInterruptsOnly(cause),
+                (cause) =>
+                  Ref.get(terminationErrorRef).pipe(
+                    Effect.flatMap((termination) =>
+                      Option.isSome(termination)
+                        ? Effect.fail(termination.value)
+                        : Effect.failCause(cause),
+                    ),
+                  ),
+              ),
               Effect.tap((result) =>
                 Ref.set(initializeStateRef, { _tag: "Started", result }).pipe(
                   Effect.andThen(Deferred.succeed(deferred, result)),
@@ -2584,6 +2613,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     handleExtRequest: acp.handleExtRequest,
     handleExtNotification: acp.handleExtNotification,
     initialize: () => initialize,
+    getStderrTail: () =>
+      Deferred.await(stderrDrained).pipe(
+        Effect.timeout("250 millis"),
+        Effect.ignore,
+        Effect.andThen(Ref.get(stderrTailRef)),
+        Effect.map((tail) => sanitizeAcpStderrExcerpt(tail, homeDirectory)),
+      ),
     authenticate: (methodId) =>
       initialize.pipe(
         Effect.andThen(
