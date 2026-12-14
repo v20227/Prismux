@@ -1463,8 +1463,14 @@ const make = Effect.gen(function* () {
           settings.worktreeSettledAfterDays !== null &&
           settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
         // A worktree is unchanged before its first commit, so only finished threads qualify.
+        // A lone thread settled by itself qualifies directly; a shared owner's settlement
+        // must still meet the settled-days gate (recent subagent activity protects the
+        // group), and archived threads have no settlement clock.
         const unchangedApplies =
-          settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
+          settings.worktreeUnchanged &&
+          (thread.archivedAt !== null ||
+            settled ||
+            (settledThread?.id === thread.id && group.length === 1));
         let eligible = deleted || old || settled;
         let removalReason = deleted
           ? "thread was deleted"
