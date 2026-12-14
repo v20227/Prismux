@@ -2182,9 +2182,4 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     ),
   );
-
-  type TaskToolCall =
-    | { name: "TaskCreate"; input: TaskCreateInput; output: TaskCreateOutput }
-    | { name: "TaskUpdate"; input: TaskUpdateInput; output: TaskUpdateOutput }
-    | { name: "TaskList"; input: Record<string, never>; output: TaskListOutput };
 });

@@ -299,6 +299,7 @@ import {
   makeWakeHarness,
   providerThreadRosterEvents,
 } from "./ClaudeAdapterV2.wake-testkit.ts";
+import type { TaskToolCall } from "./ClaudeAdapterV2.wake-testkit.ts";
 
 describe("ClaudeAdapterV2 background wake turns", () => {
   function taskToolFrames(

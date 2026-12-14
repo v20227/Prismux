@@ -484,42 +484,42 @@ export const yieldTicks = (ticks: number): Effect.Effect<void> =>
     for (let tick = 0; tick < ticks; tick++) yield* Effect.yieldNow;
   });
 
-export const makeWakeHarnessWithOptions = (options?: {
-  readonly close?: (sdkMessages: Queue.Queue<SDKMessage>) => Effect.Effect<void>;
-  readonly interrupt?: Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
-  readonly setPermissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["setPermissionMode"];
-  readonly setModel?: (
-    model: string,
-    offerAndWait: (message: SDKMessage) => Effect.Effect<void>,
-  ) => Effect.Effect<void>;
-  readonly renameSession?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["renameSession"];
-  readonly applyFlagSettings?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["applyFlagSettings"];
-  readonly stopTask?: (
-    taskId: string,
-  ) => Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
-  readonly backgroundTasks?: (
-    toolUseId: string,
-  ) => Effect.Effect<boolean, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
-  readonly mcp?: Pick<
-    ClaudeAdapterV2.ClaudeAgentSdkQuerySession,
-    "mcpServerStatus" | "readMcpResource" | "callMcpTool"
-  > &
-    Partial<Pick<ClaudeAdapterV2.ClaudeAgentSdkQuerySession, "listPermissionRules">>;
-  readonly environment?: NodeJS.ProcessEnv;
-  readonly onSessionInit?: (cwd: string) => Effect.Effect<void>;
-  readonly subagentLaunchToolUseId?: string;
-  readonly subagentModel?: string;
-  readonly nativeSessionId?: string;
-  readonly settings?: ClaudeSettings;
-  readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
-  readonly freshQueueOnReopen?: boolean;
-  readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
-  readonly allocateSessionId?: Effect.Effect<string>;
-  readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
-  readonly promptSuggestions?: boolean;
-  readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
-}) =>
-  Effect.gen(function* () {
+export const makeWakeHarnessWithOptions = Effect.fn("makeWakeHarnessWithOptions")(
+  function* (options?: {
+    readonly close?: (sdkMessages: Queue.Queue<SDKMessage>) => Effect.Effect<void>;
+    readonly interrupt?: Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
+    readonly setPermissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["setPermissionMode"];
+    readonly setModel?: (
+      model: string,
+      offerAndWait: (message: SDKMessage) => Effect.Effect<void>,
+    ) => Effect.Effect<void>;
+    readonly renameSession?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["renameSession"];
+    readonly applyFlagSettings?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["applyFlagSettings"];
+    readonly stopTask?: (
+      taskId: string,
+    ) => Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
+    readonly backgroundTasks?: (
+      toolUseId: string,
+    ) => Effect.Effect<boolean, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
+    readonly mcp?: Pick<
+      ClaudeAdapterV2.ClaudeAgentSdkQuerySession,
+      "mcpServerStatus" | "readMcpResource" | "callMcpTool"
+    > &
+      Partial<Pick<ClaudeAdapterV2.ClaudeAgentSdkQuerySession, "listPermissionRules">>;
+    readonly environment?: NodeJS.ProcessEnv;
+    readonly onSessionInit?: (cwd: string) => Effect.Effect<void>;
+    readonly subagentLaunchToolUseId?: string;
+    readonly subagentModel?: string;
+    readonly nativeSessionId?: string;
+    readonly settings?: ClaudeSettings;
+    readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
+    readonly freshQueueOnReopen?: boolean;
+    readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
+    readonly allocateSessionId?: Effect.Effect<string>;
+    readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
+    readonly promptSuggestions?: boolean;
+    readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
+  }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -597,82 +597,38 @@ export const makeWakeHarnessWithOptions = (options?: {
         allocateSessionId:
           options?.allocateSessionId ??
           Effect.succeed(options?.nativeSessionId ?? WAKE_NATIVE_SESSION),
-        open: (input) =>
-          Effect.gen(function* () {
-            openedOptions = input.options;
-            const processMessages =
-              options?.freshQueueOnReopen === true && processQueues.length > 0
-                ? yield* Queue.unbounded<SDKMessage>()
-                : sdkMessages;
-            const messages = Stream.fromQueue(processMessages).pipe(
-              Stream.flatMap((message) =>
-                Stream.make(message).pipe(
-                  Stream.concat(
-                    Stream.fromEffect(
-                      Effect.suspend(() => {
-                        const processed = processedMessages.get(message);
-                        return processed === undefined
-                          ? Effect.void
-                          : Deferred.succeed(processed, undefined);
-                      }),
-                    ).pipe(Stream.drain),
-                  ),
+        open: Effect.fn("open")(function* (input) {
+          openedOptions = input.options;
+          const processMessages =
+            options?.freshQueueOnReopen === true && processQueues.length > 0
+              ? yield* Queue.unbounded<SDKMessage>()
+              : sdkMessages;
+          const messages = Stream.fromQueue(processMessages).pipe(
+            Stream.flatMap((message) =>
+              Stream.make(message).pipe(
+                Stream.concat(
+                  Stream.fromEffect(
+                    Effect.suspend(() => {
+                      const processed = processedMessages.get(message);
+                      return processed === undefined
+                        ? Effect.void
+                        : Deferred.succeed(processed, undefined);
+                    }),
+                  ).pipe(Stream.drain),
                 ),
               ),
-            );
-            if (options?.freshQueueOnReopen === true && processQueues.length > 0) {
-              processQueues.push(processMessages);
-              return {
-                messages,
-                offer: (message: SDKUserMessage) =>
-                  Effect.sync(() => {
-                    offeredMessages.push(message);
-                  }).pipe(Effect.andThen(changes.notify)),
-                setModel: () => Effect.void,
-                applyFlagSettings: () => Effect.void,
-                setPermissionMode: (mode) =>
-                  Effect.sync(() => {
-                    permissionModeChanges.push(mode);
-                  }).pipe(Effect.andThen(() => options?.setPermissionMode?.(mode) ?? Effect.void)),
-                renameSession: (title) =>
-                  Effect.sync(() => {
-                    renameCalls.push(title);
-                  }).pipe(Effect.andThen(() => options?.renameSession?.(title) ?? Effect.void)),
-                backgroundTasks: options?.backgroundTasks ?? (() => Effect.succeed(false)),
-                mcpServerStatus: Effect.succeed([]),
-                readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                listPermissionRules: Effect.die("unexpected permission rules read"),
-                stopTask: options?.stopTask ?? (() => Effect.void),
-                interrupt: Effect.void,
-                close: Queue.shutdown(processMessages),
-              };
-            }
-            processQueues.push(sdkMessages);
+            ),
+          );
+          if (options?.freshQueueOnReopen === true && processQueues.length > 0) {
+            processQueues.push(processMessages);
             return {
               messages,
-              offer: (message) =>
+              offer: (message: SDKUserMessage) =>
                 Effect.sync(() => {
                   offeredMessages.push(message);
-                }).pipe(
-                  Effect.andThen(changes.notify),
-                  Effect.andThen(options?.offer?.(message) ?? Effect.void),
-                ),
-              setModel: (model) =>
-                Effect.sync(() => {
-                  liveSelectionChanges.push({ model });
-                }).pipe(
-                  Effect.andThen(() => options?.setModel?.(model, offerAndWait) ?? Effect.void),
-                ),
-              applyFlagSettings: (settings) =>
-                Effect.sync(() => {
-                  liveSelectionChanges.push(settings);
-                }).pipe(
-                  Effect.andThen(() => options?.applyFlagSettings?.(settings) ?? Effect.void),
-                ),
+                }).pipe(Effect.andThen(changes.notify)),
+              setModel: () => Effect.void,
+              applyFlagSettings: () => Effect.void,
               setPermissionMode: (mode) =>
                 Effect.sync(() => {
                   permissionModeChanges.push(mode);
@@ -682,20 +638,61 @@ export const makeWakeHarnessWithOptions = (options?: {
                   renameCalls.push(title);
                 }).pipe(Effect.andThen(() => options?.renameSession?.(title) ?? Effect.void)),
               backgroundTasks: options?.backgroundTasks ?? (() => Effect.succeed(false)),
-              mcpServerStatus: options?.mcp?.mcpServerStatus ?? Effect.succeed([]),
-              readMcpResource:
-                options?.mcp?.readMcpResource ?? (() => Effect.die("unexpected MCP resource read")),
-              callMcpTool:
-                options?.mcp?.callMcpTool ?? (() => Effect.die("unexpected MCP tool call")),
+              mcpServerStatus: Effect.succeed([]),
+              readMcpResource: () => Effect.die("unexpected MCP resource read"),
+              callMcpTool: () => Effect.die("unexpected MCP tool call"),
               mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
               mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
               reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-              listPermissionRules: options?.mcp?.listPermissionRules ?? Effect.succeed([]),
+              listPermissionRules: Effect.die("unexpected permission rules read"),
               stopTask: options?.stopTask ?? (() => Effect.void),
-              interrupt: options?.interrupt ?? Effect.void,
-              close: options?.close?.(sdkMessages) ?? Effect.void,
+              interrupt: Effect.void,
+              close: Queue.shutdown(processMessages),
             };
-          }),
+          }
+          processQueues.push(sdkMessages);
+          return {
+            messages,
+            offer: (message) =>
+              Effect.sync(() => {
+                offeredMessages.push(message);
+              }).pipe(
+                Effect.andThen(changes.notify),
+                Effect.andThen(options?.offer?.(message) ?? Effect.void),
+              ),
+            setModel: (model) =>
+              Effect.sync(() => {
+                liveSelectionChanges.push({ model });
+              }).pipe(
+                Effect.andThen(() => options?.setModel?.(model, offerAndWait) ?? Effect.void),
+              ),
+            applyFlagSettings: (settings) =>
+              Effect.sync(() => {
+                liveSelectionChanges.push(settings);
+              }).pipe(Effect.andThen(() => options?.applyFlagSettings?.(settings) ?? Effect.void)),
+            setPermissionMode: (mode) =>
+              Effect.sync(() => {
+                permissionModeChanges.push(mode);
+              }).pipe(Effect.andThen(() => options?.setPermissionMode?.(mode) ?? Effect.void)),
+            renameSession: (title) =>
+              Effect.sync(() => {
+                renameCalls.push(title);
+              }).pipe(Effect.andThen(() => options?.renameSession?.(title) ?? Effect.void)),
+            backgroundTasks: options?.backgroundTasks ?? (() => Effect.succeed(false)),
+            mcpServerStatus: options?.mcp?.mcpServerStatus ?? Effect.succeed([]),
+            readMcpResource:
+              options?.mcp?.readMcpResource ?? (() => Effect.die("unexpected MCP resource read")),
+            callMcpTool:
+              options?.mcp?.callMcpTool ?? (() => Effect.die("unexpected MCP tool call")),
+            mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+            mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+            reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+            listPermissionRules: options?.mcp?.listPermissionRules ?? Effect.succeed([]),
+            stopTask: options?.stopTask ?? (() => Effect.void),
+            interrupt: options?.interrupt ?? Effect.void,
+            close: options?.close?.(sdkMessages) ?? Effect.void,
+          };
+        }),
         forkSession: options?.forkSession ?? (() => Effect.die("unused forkSession")),
         subagentLaunchToolUseId: () => Effect.succeed(options?.subagentLaunchToolUseId ?? null),
         subagentModel: () => Effect.succeed(options?.subagentModel ?? null),
@@ -789,7 +786,8 @@ export const makeWakeHarnessWithOptions = (options?: {
       awaitContinuation: (count: number) =>
         changes.until(() => continuationRequests.length >= count),
     };
-  });
+  },
+);
 export const makeWakeHarness = makeWakeHarnessWithOptions();
 
 export const lastProviderTurn = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) => {
@@ -1041,3 +1039,8 @@ export const providerThreadJson = Schema.fromJsonString(
 export const encodeProviderThreadJson = Schema.encodeEffect(providerThreadJson);
 
 export const decodeProviderThreadJson = Schema.decodeUnknownEffect(providerThreadJson);
+
+export type TaskToolCall =
+  | { name: "TaskCreate"; input: TaskCreateInput; output: TaskCreateOutput }
+  | { name: "TaskUpdate"; input: TaskUpdateInput; output: TaskUpdateOutput }
+  | { name: "TaskList"; input: Record<string, never>; output: TaskListOutput };
