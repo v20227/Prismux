@@ -88,6 +88,12 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
     `OvernightMailParsing.ts`（约 420 行，27 个声明：邮件预设表/ID 判定/ANSI 清洗/CLI 输出解析/邮箱抽取），
     原导出名以 `.js` 后缀 re-export 维持测试导入。
     验证：daemon 全量 290 项（281 过 / 0 败 / 9 跳），overnight-routes 17/17，tsgo 0 error。
+- **单测每文件固定开销评估（pool 选型）**：默认 `forks` 每文件独立子进程。
+  实测换 `threads`：Claude 适配器 13 文件 479 用例组 6.5–7.0s → 5.7–5.9s（约 −13%），
+  但在 sqlite/git/worktree 脏集合（63 文件 821 用例）上更慢（56.8s vs 49.5s）
+  且出现 1 个失败（`WorkspaceSearchIndex` 拒绝 home 目录索引用例），计数也不稳。
+  结论：**保持 `forks` 默认**，不切 `threads`；每文件开销主要来自各测试文件自身
+  重建 Effect 层，只能靠测试基建级共享引导来降（高风险，未做）。
 - **适配器共性**：`ProviderAdapterShared.ts` 合并两套适配器逐字节相同的
   `providerGoalsEqual` 与 `isProviderAdapterRuntimeRequestResponseError`；
   `isTerminalProviderTurn` 语义不同（Codex 要求 nativeTurnRef）保留各自版本。
