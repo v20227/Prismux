@@ -53,6 +53,26 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 - 逐批修复移出排除文件至只剩 1 个（`57ba52b` 起至 `c8f465d4`）：回放夹具、cli 簇、storageCleanup、迁移簇、Acp 双文件、ManagedPolicy、ClaudeAdapterV2、Checkpoint 双文件、ProjectionStore、runtimeLayer、TransferBudget、AntigravityInstallation、ClaudeSkills 等。
 - 关键生产修复：elicitation OMP 字段交换（`packages/provider-acp`）、ACP 初始化中断透传含 stderr 的终止错误 + `getStderrTail`、ManagedProjectFolders canonical 比较、ClaudeSkills 父目录 canonical 比较、PortScanner 按进程组成员读环境变量。
 
+### 3.1 架构拆分与去重进展（2026-12-15）
+
+- **测试去重**：拆分时逐文件复刻的 header 收敛为 testkit 单份实现，5 个家族
+  （RemoteDelegation / CheckpointRollback / GitManager / storageCleanup / GitVcsDriverCore）
+  合计 37,234 → 28,758 行（−8,476），逐家族用例计数与拆分前一致，tsgo 0 error。
+- **生产代码按域外移（第一批试点）**：`Orchestrator.ts` 17,698 行中两批纯函数外移
+  - `OrchestratorThreadState.ts`（13 个）：nextRunOrdinal、wakeWorkStartedAt、
+    threadPullRequestLinksEqual、threadHasUnfinishedWork、isLiveRun/hasLiveRun、
+    PR watch 变换组（withPullRequestWatch/syncedPullRequestWatch/withUntil/withoutChecksAnswer）、
+    delegatedCompletionWakeDetail、isTerminalDelegatedTaskStatus、delegatedTaskTerminalStatus；
+  - `OrchestratorCommands.ts`（10 个）：commandThreadId、hasTitleSetBeforeFirstMessage、
+    delegatedTasksStopEffect、withoutPreparationResult、cancelledAppOwnedTask、
+    askedForLinkedMachine、metadataUpdateContinuation、threadCreateInitialMessage、
+    mayStartSubagentFollowup、worktreeSetupPending。
+  - 验证：orchestration-v2 全目录 3304 过 / 3 跳过 / 0 败（与拆分前一致），tsgo 0 error，守卫 82/82。
+- **不做“生成代码不入仓”**：`packages/effect-acp` 与 `packages/effect-codex-app-server` 的
+  `_generated/*.gen.ts`（约 7.7 万行）由 `scripts/generate.ts` 生成，而生成器**联网拉取**
+  上游 schema（GitHub API / 上游 release，无完整性校验）。改为构建期生成会把离线构建
+  变成网络依赖并引入供应链风险，故保持入库；若后续要瘦身，应先给上游 schema 加 SHA 钉扎与本地缓存。
+
 ## 4. 验证证据（macOS arm64 本机实测）
 
 | 项                             | 结果                                                                                                                                                                                 |
