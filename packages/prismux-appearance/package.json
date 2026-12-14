@@ -1,6 +1,6 @@
 {
   "name": "@prismux/appearance",
-  "version": "0.5.5-rc.1",
+  "version": "0.6.0-rc.1",
   "private": true,
   "description": "Prismux celestial 3-state theme capsule, floating liquid-glass color popover, appearance cards, contrast-clamped glass engine, and Prismux Tailwind v4 token bridge.",
   "type": "module",
@@ -45,7 +45,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit --customConditions @prismux/source",
     "build": "tsc --rootDir src && node --input-type=module -e \"import fs from 'node:fs'; import path from 'node:path'; fs.mkdirSync('dist/styles', { recursive: true }); const files = ['celestial-capsule.css', 'color-popover.css', 'appearance-cards.css', 'prismux-glass-bridge.css', 'floating-scrollbar.css']; const chunks = files.map((file) => { const css = fs.readFileSync(path.join('src/styles', file), 'utf8'); fs.writeFileSync(path.join('dist/styles', file), css); return '/* === ' + file + ' === */\\n' + css; }); fs.writeFileSync('dist/styles.css', chunks.join('\\n\\n') + '\\n');\"",
-    "test": "node --test dist/__tests__/appearance.test.js dist/__tests__/thinkingGifOptimizer.test.js"
+    "test": "node --test dist/__tests__/appearance.test.js dist/__tests__/thinkingGifOptimizer.test.js dist/__tests__/seasonal.test.js"
   },
   "dependencies": {
     "@prismux/protocol": "workspace:*"

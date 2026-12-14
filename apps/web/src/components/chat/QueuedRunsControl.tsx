@@ -374,8 +374,9 @@ export const QueuedRunsControl = memo(function QueuedRunsControl({
       )}
       data-thread-queue="true"
       data-queue-dock="true"
-      // Anchors the sr-only live region; unanchored, it escapes the timeline scroller and makes the chat column scroll.
-      className="relative mx-auto flex w-full max-w-(--chat-content-max-width) flex-col pb-2.5"
+      data-queue-dock-pinned="true"
+      // Anchors the sr-only live region and aligns with the resizable chat column right above the composer.
+      className="relative mx-auto flex w-full max-w-(--pmx-chat-content-max-width,var(--chat-content-max-width)) flex-col"
     >
       <span className="sr-only" aria-live="polite">
         {gt("{count, plural, one {{count} queued} other {{count} queued}}", {
@@ -385,10 +386,10 @@ export const QueuedRunsControl = memo(function QueuedRunsControl({
       <div
         data-queue-dock-panel="true"
         className={cn(
-          "overflow-hidden rounded-2xl border transition-colors",
-          "border-border/80 bg-card/95 text-foreground shadow-xs",
+          "overflow-hidden rounded-2xl border backdrop-blur-md transition-colors",
+          "border-border/80 bg-card/95 text-foreground shadow-sm",
           "dark:border-border/70 dark:bg-card/92",
-          "[[data-pmx-glass='1']_&]:border-white/18 [[data-pmx-glass='1']_&]:bg-background/88 [[data-pmx-glass='1']_&]:shadow-sm",
+          "[[data-pmx-glass='1']_&]:border-white/18 [[data-pmx-glass='1']_&]:bg-background/88 [[data-pmx-glass='1']_&]:shadow-md",
           "dark:[[data-pmx-glass='1']_&]:border-white/14 dark:[[data-pmx-glass='1']_&]:bg-card/84",
         )}
       >

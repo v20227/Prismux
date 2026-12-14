@@ -6,24 +6,49 @@ import {
 import { createModelCapabilities } from "@prismux/core-shared/model";
 import * as Predicate from "effect/Predicate";
 
-// xhigh/max require per-model thinkingLevelMap opt-in; global advertising makes set_thinking_level fail.
-const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+// Core Pi protocol levels; models with reasoning: true support off..high unless explicitly
+// nulled in thinkingLevelMap, while extended levels (xhigh/max/ultra/persistent/custom) are
+// dynamically surfaced whenever declared non-null in thinkingLevelMap.
+const PI_BASE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"] as const;
+const PI_KNOWN_THINKING_LEVEL_ORDER = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const;
 
-export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
+const PI_KNOWN_THINKING_LEVEL_SET = new Set<string>(PI_KNOWN_THINKING_LEVEL_ORDER);
+
+export type PiThinkingLevel = string;
 
 export function isPiThinkingLevel(value: string): value is PiThinkingLevel {
-  return PI_THINKING_LEVELS.some((level) => level === value);
+  return PI_KNOWN_THINKING_LEVEL_SET.has(value);
 }
 
-const PI_THINKING_LEVEL_LABELS: Record<PiThinkingLevel, string> = {
+const PI_THINKING_LEVEL_LABELS: Readonly<Record<string, string>> = {
   off: "Off",
+  none: "None",
   minimal: "Minimal",
   low: "Low",
   medium: "Medium",
   high: "High",
   xhigh: "Extra High",
   max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
 };
+
+function formatPiThinkingLevelLabel(level: string): string {
+  const trimmed = level.trim();
+  const known = PI_THINKING_LEVEL_LABELS[trimmed.toLowerCase()];
+  if (known) return known;
+  return trimmed.length > 0 ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : level;
+}
 
 export const EMPTY_PI_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [],
@@ -58,7 +83,7 @@ function thinkingDescriptor(
     type: "select",
     options: levels.map((level): ProviderOptionChoice => ({
       id: level,
-      label: PI_THINKING_LEVEL_LABELS[level],
+      label: formatPiThinkingLevelLabel(level),
       ...(level === defaultLevel ? { isDefault: true } : {}),
     })),
   };
@@ -97,31 +122,52 @@ function clampPiThinkingLevel(
   input: unknown,
   availableLevels: ReadonlyArray<PiThinkingLevel>,
 ): PiThinkingLevel | undefined {
-  if (typeof input !== "string") return undefined;
-  const requestedIndex = PI_THINKING_LEVELS.findIndex((level) => level === input);
-  if (requestedIndex === -1) return undefined;
+  if (typeof input !== "string" || input.trim().length === 0) return undefined;
   const exact = availableLevels.find((level) => level === input);
   if (exact !== undefined) return exact;
-  for (let index = requestedIndex + 1; index < PI_THINKING_LEVELS.length; index += 1) {
-    const higher = availableLevels.find((level) => level === PI_THINKING_LEVELS[index]);
+  const order: ReadonlyArray<string> = PI_KNOWN_THINKING_LEVEL_ORDER;
+  const requestedIndex = order.indexOf(input);
+  if (requestedIndex === -1) return availableLevels[0];
+  for (let index = requestedIndex + 1; index < order.length; index += 1) {
+    const higher = availableLevels.find((level) => level === order[index]);
     if (higher !== undefined) return higher;
   }
   for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const lower = availableLevels.find((level) => level === PI_THINKING_LEVELS[index]);
+    const lower = availableLevels.find((level) => level === order[index]);
     if (lower !== undefined) return lower;
   }
   return availableLevels[0];
 }
 
-function supportedPiThinkingLevelsFromModel(model: unknown): ReadonlyArray<PiThinkingLevel> {
+export function supportedPiThinkingLevelsFromModel(model: unknown): ReadonlyArray<PiThinkingLevel> {
   if (recordField(model, "reasoning") !== true) return [];
   const thinkingLevelMap = thinkingLevelMapFromModel(model);
-  return PI_THINKING_LEVELS.filter((level) => {
-    const mapped = thinkingLevelMap?.[level];
-    if (mapped === null) return false;
-    if (level === "xhigh" || level === "max") return mapped !== undefined;
-    return true;
-  });
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (level: string) => {
+    const trimmed = level.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  for (const level of PI_BASE_THINKING_LEVELS) {
+    if (thinkingLevelMap?.[level] === null) continue;
+    add(level);
+  }
+  if (thinkingLevelMap) {
+    // Emit known extended levels in canonical ascending order first, then any novel upstream keys.
+    for (const level of PI_KNOWN_THINKING_LEVEL_ORDER) {
+      if (seen.has(level)) continue;
+      if (thinkingLevelMap[level] !== undefined && thinkingLevelMap[level] !== null) {
+        add(level);
+      }
+    }
+    for (const [key, mapped] of Object.entries(thinkingLevelMap)) {
+      if (mapped === undefined || mapped === null) continue;
+      add(key);
+    }
+  }
+  return out;
 }
 
 function thinkingLevelMapFromModel(model: unknown): Record<string, unknown> | undefined {

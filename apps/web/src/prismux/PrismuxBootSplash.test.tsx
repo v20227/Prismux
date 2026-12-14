@@ -1305,7 +1305,7 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
     expect(splash.getAttribute("aria-label")).toBe("Prismux 正在加载");
   });
 
-  it("keeps minimal signature-smoke splash GPU-light: capped smoke resolution, AABB cull, zero per-frame glyph CSS blur, and zero feTurbulence overlay", () => {
+  it("keeps minimal signature-smoke splash GPU-light: zero WebGL cold shader compile, capped 2D mist pyramid, frozen shell backdrop, zero per-frame glyph CSS blur, and zero feTurbulence overlay", () => {
     const introSrc = NodeFS.readFileSync(
       NodePath.join(WEB_ROOT, "src/prismux/prismuxSignatureIntro.ts"),
       "utf8",
@@ -1316,12 +1316,17 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
     );
     const htmlSrc = NodeFS.readFileSync(NodePath.join(WEB_ROOT, "index.html"), "utf8");
 
-    expect(introSrc).toContain("SMOKE_MAX_RENDER_WIDTH = 768");
-    expect(introSrc).toContain("SMOKE_TEX_WIDTH = 1024");
-    expect(introSrc).toContain("uniform vec4 uBounds;");
+    expect(introSrc).toContain("SMOKE_MAX_RENDER_WIDTH = 640");
+    expect(introSrc).toContain("SMOKE_TEX_WIDTH = 512");
+    expect(introSrc).toContain("buildPyramidFromBase");
     expect(introSrc).toContain("prewarmSmokeTexture");
+    expect(introSrc).toContain("__pmxSigGeoCache");
+    expect(introSrc).not.toContain('getContext("webgl"');
     expect(introSrc).not.toContain("g.el.style.filter");
+    expect(cssSrc).toContain('[data-pmx-shell-backdrop="1"]');
     expect(cssSrc).not.toContain("feTurbulence");
+    expect(htmlSrc).toContain('[data-pmx-shell-backdrop="1"]');
+    expect(htmlSrc).not.toContain("will-change: transform, opacity, filter");
     expect(htmlSrc).not.toContain("feTurbulence");
   });
 });

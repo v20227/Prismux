@@ -1635,7 +1635,7 @@ function acpMcpContext(
   }
   const defaultExposure: McpProviderSession.McpToolExposureMode =
     deferMcpTools === true
-      ? "deferred"
+      ? "gateway"
       : deferMcpTools === "deferred" || deferMcpTools === "gateway" || deferMcpTools === "full"
         ? deferMcpTools
         : "full";
@@ -9366,8 +9366,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const THOUGHT_OPTION_ALIAS_IDS = new Set([
             "reasoningEffort",
             "reasoning_effort",
+            "effort",
+            "reasoning",
+            "variant",
             "thought_level",
+            "thoughtLevel",
             "thinking_level",
+            "thinkingLevel",
+            "thinking",
           ]);
           const hasNativeConfigWithSyntheticModeId = availableConfigIds.has(
             ACP_SESSION_MODE_OPTION_ID,

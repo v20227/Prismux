@@ -229,7 +229,64 @@ export interface PersistedAppearanceConfig {
   skipBootSplash: boolean;
   thinkingIndicator: PersistedThinkingIndicatorConfig;
   reasoningSlider: PersistedReasoningSliderConfig;
+  seasonalAtmosphere: PersistedSeasonalAtmosphereConfig;
   wallpaper: PersistedWallpaperState;
+}
+
+export interface PersistedSeasonalAtmosphereConfig {
+  enabled: boolean;
+  intensity: "full" | "props-only" | "badge-only";
+  festivalScope: "all" | "chinese" | "western" | "solar-only";
+  hemisphere: "auto" | "north" | "south";
+  previewOverride: string | null;
+}
+
+function createDefaultSeasonalAtmosphereConfig(): PersistedSeasonalAtmosphereConfig {
+  return {
+    enabled: true,
+    intensity: "full",
+    festivalScope: "all",
+    hemisphere: "auto",
+    previewOverride: null,
+  };
+}
+
+function normalizeSeasonalAtmosphere(
+  raw: unknown,
+  fallback: PersistedSeasonalAtmosphereConfig,
+): PersistedSeasonalAtmosphereConfig {
+  if (!isPlainRecord(raw)) return { ...fallback };
+  const intensity =
+    raw["intensity"] === "full" ||
+    raw["intensity"] === "props-only" ||
+    raw["intensity"] === "badge-only"
+      ? raw["intensity"]
+      : fallback.intensity;
+  const festivalScope =
+    raw["festivalScope"] === "all" ||
+    raw["festivalScope"] === "chinese" ||
+    raw["festivalScope"] === "western" ||
+    raw["festivalScope"] === "solar-only"
+      ? raw["festivalScope"]
+      : fallback.festivalScope;
+  const hemisphere =
+    raw["hemisphere"] === "auto" || raw["hemisphere"] === "north" || raw["hemisphere"] === "south"
+      ? raw["hemisphere"]
+      : fallback.hemisphere;
+  const rawPreview = raw["previewOverride"];
+  const previewOverride =
+    rawPreview === null
+      ? null
+      : typeof rawPreview === "string" && /^(?:season|festival):[a-z-]+$/.test(rawPreview)
+        ? rawPreview
+        : fallback.previewOverride;
+  return {
+    enabled: readBoolean(raw["enabled"], fallback.enabled),
+    intensity,
+    festivalScope,
+    hemisphere,
+    previewOverride,
+  };
 }
 
 export interface AppearanceLoadResult {
@@ -699,6 +756,7 @@ export function createDefaultAppearanceConfig(): PersistedAppearanceConfig {
     skipBootSplash: true,
     thinkingIndicator: createDefaultThinkingIndicatorConfig(),
     reasoningSlider: createDefaultReasoningSliderConfig(),
+    seasonalAtmosphere: createDefaultSeasonalAtmosphereConfig(),
     wallpaper: {
       selectedId: null,
       playing: true,
@@ -1101,6 +1159,10 @@ export function mergeAppearanceConfig(
       "reasoningSlider" in rawPatch
         ? normalizeReasoningSlider(rawPatch["reasoningSlider"], base.reasoningSlider)
         : base.reasoningSlider,
+    seasonalAtmosphere:
+      "seasonalAtmosphere" in rawPatch
+        ? normalizeSeasonalAtmosphere(rawPatch["seasonalAtmosphere"], base.seasonalAtmosphere)
+        : base.seasonalAtmosphere,
     wallpaper: {
       selectedId: nextSelectedId,
       ...(nextSelectedWallpaperType !== undefined

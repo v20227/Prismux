@@ -11,8 +11,16 @@ import {
   type ReactNode,
 } from "react";
 
+import {
+  resolveSeasonalSnapshot,
+  type FestivalAtmosphereTone,
+  type FestivalDescriptor,
+  type FestivalId,
+  type SeasonalSceneSnapshot,
+} from "@prismux/appearance";
 import { getI18nSnapshot, subscribeI18n } from "../i18n/runtime";
 import { cn } from "../lib/utils";
+import { getSeasonalBridgeState, subscribeSeasonalBridge } from "./seasonal/seasonalSceneBridge";
 import {
   AgentBrandLogo,
   formatAgentBrandName,
@@ -294,6 +302,9 @@ export interface ResolvedWelcomeGreeting {
   readonly timeBand: WelcomeTimeBand;
   readonly language: WelcomeLanguage;
   readonly resolvedUserName: string;
+  readonly festivalId?: FestivalId | null;
+  readonly festivalTone?: FestivalAtmosphereTone | null;
+  readonly festivalBadge?: string | null;
 }
 
 export function createWelcomeGreetingRolls(
@@ -321,14 +332,44 @@ export function formatWelcomeHeadlineLine(input: {
   return `${input.greeting}, ${resolvedUser}. ${input.prompt}`;
 }
 
+export function formatFestivalWelcomeSlogan(
+  template: string,
+  userName: string | null | undefined,
+): string {
+  const resolvedUser = userName?.trim() || DEFAULT_WELCOME_USER_FALLBACK;
+  return template.replace(/\{name\}/g, resolvedUser);
+}
+
 export function resolveWelcomeGreetingFromRolls(input: {
   readonly rolls: WelcomeGreetingRolls;
   readonly language: WelcomeLanguage;
   readonly userName?: string | null | undefined;
   readonly forceEasterEgg?: boolean | undefined;
+  readonly festival?: FestivalDescriptor | null | undefined;
 }): ResolvedWelcomeGreeting {
   const timeBand = resolveWelcomeTimeBand(input.rolls.hour);
   const resolvedUserName = input.userName?.trim() || DEFAULT_WELCOME_USER_FALLBACK;
+  const festival = input.festival ?? null;
+
+  // On an active festival day (00:00..23:59 local timezone, or previewed festival),
+  // show one of the festival's 5 culturally tuned slogans all day long and suppress
+  // random cheeky easter-egg overrides (especially on solemn festivals like Qingming).
+  if (festival && !input.forceEasterEgg) {
+    const sloganPool =
+      input.language === "zh" ? festival.welcomeSlogansZh : festival.welcomeSlogansEn;
+    const rawSlogan = pickFromPool(sloganPool, input.rolls.greetingRoll);
+    return {
+      text: formatFestivalWelcomeSlogan(rawSlogan, resolvedUserName),
+      isEasterEgg: false,
+      timeBand,
+      language: input.language,
+      resolvedUserName,
+      festivalId: festival.id,
+      festivalTone: festival.tone,
+      festivalBadge: input.language === "zh" ? festival.badgeZh : festival.badgeEn,
+    };
+  }
+
   const chance = resolveWelcomeEasterEggChance(input.rolls.hour);
   const isEasterEgg = Boolean(input.forceEasterEgg) || input.rolls.easterRoll < chance;
 
@@ -339,6 +380,13 @@ export function resolveWelcomeGreetingFromRolls(input: {
       timeBand,
       language: input.language,
       resolvedUserName,
+      festivalId: festival?.id ?? null,
+      festivalTone: festival?.tone ?? null,
+      festivalBadge: festival
+        ? input.language === "zh"
+          ? festival.badgeZh
+          : festival.badgeEn
+        : null,
     };
   }
 
@@ -358,6 +406,9 @@ export function resolveWelcomeGreetingFromRolls(input: {
     timeBand,
     language: input.language,
     resolvedUserName,
+    festivalId: null,
+    festivalTone: null,
+    festivalBadge: null,
   };
 }
 
@@ -595,6 +646,8 @@ export interface AgyWelcomeGreetingProps {
   readonly initialDate?: Date | undefined;
   readonly rng?: (() => number) | undefined;
   readonly forceEasterEgg?: boolean | undefined;
+  /** Optional explicit seasonal snapshot override (primarily for deterministic tests/previews). */
+  readonly seasonalSnapshot?: SeasonalSceneSnapshot | null | undefined;
   readonly subtitle?: ReactNode;
   readonly className?: string;
 }
@@ -619,10 +672,16 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
   initialDate,
   rng,
   forceEasterEgg: forceEasterEggProp = false,
+  seasonalSnapshot: seasonalSnapshotProp,
   subtitle,
   className,
 }: AgyWelcomeGreetingProps) {
   const language = useWelcomeLanguage(localeOverride);
+  const seasonalBridge = useSyncExternalStore(
+    subscribeSeasonalBridge,
+    getSeasonalBridgeState,
+    getSeasonalBridgeState,
+  );
 
   // Lock rolls once on mount so typing never jitters or re-rolls the greeting.
   const [rolls] = useState<WelcomeGreetingRolls>(() =>
@@ -641,6 +700,26 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
     [provider, providerInstanceId, providerDisplayName],
   );
 
+  const effectiveSeasonalSnapshot = useMemo<SeasonalSceneSnapshot>(() => {
+    if (seasonalSnapshotProp !== undefined && seasonalSnapshotProp !== null) {
+      return seasonalSnapshotProp;
+    }
+    // When callers pass an explicit `initialDate` (e.g. deterministic tests) without a manual
+    // preview override active, resolve the festival against that exact calendar date.
+    if (initialDate && !seasonalBridge.snapshot.isPreview) {
+      return resolveSeasonalSnapshot({
+        now: initialDate,
+        config: seasonalBridge.config,
+      });
+    }
+    return seasonalBridge.snapshot;
+  }, [initialDate, seasonalBridge.config, seasonalBridge.snapshot, seasonalSnapshotProp]);
+
+  const activeFestival =
+    effectiveSeasonalSnapshot.active && effectiveSeasonalSnapshot.festival
+      ? effectiveSeasonalSnapshot.festival
+      : null;
+
   const resolvedGreeting = useMemo(
     () =>
       resolveWelcomeGreetingFromRolls({
@@ -648,8 +727,9 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         language,
         userName,
         forceEasterEgg: forceEasterEggProp || manualEasterEgg,
+        festival: activeFestival,
       }),
-    [forceEasterEggProp, language, manualEasterEgg, rolls, userName],
+    [activeFestival, forceEasterEggProp, language, manualEasterEgg, rolls, userName],
   );
 
   const handleWatermarkClick = useCallback(() => {
@@ -672,6 +752,8 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
       data-pmx-welcome-lang={resolvedGreeting.language}
       data-pmx-welcome-band={resolvedGreeting.timeBand}
       data-pmx-welcome-easter-egg={resolvedGreeting.isEasterEgg ? "1" : "0"}
+      data-pmx-welcome-festival={resolvedGreeting.festivalId ?? ""}
+      data-pmx-welcome-festival-tone={resolvedGreeting.festivalTone ?? ""}
       className={cn(
         "pointer-events-none mx-auto flex w-full max-w-4xl flex-col items-center justify-center px-5 text-center select-none",
         className,
@@ -711,8 +793,46 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         </span>
       </button>
 
+      {activeFestival && !resolvedGreeting.isEasterEgg ? (
+        <div
+          data-pmx-welcome-festival-pill="1"
+          className="mb-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tracking-wide"
+          style={
+            activeFestival.tone === "solemn"
+              ? {
+                  borderColor: "color-mix(in srgb, var(--foreground) 16%, transparent)",
+                  backgroundColor: "color-mix(in srgb, var(--background) 55%, transparent)",
+                  color: "var(--muted-foreground)",
+                }
+              : {
+                  borderColor: `${activeFestival.accentHex}55`,
+                  backgroundColor: `${activeFestival.accentHex}18`,
+                  color: activeFestival.accentHex,
+                }
+          }
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 rounded-full"
+            style={{
+              backgroundColor:
+                activeFestival.tone === "solemn" ? "#6ee7b7" : activeFestival.accentHex,
+            }}
+          />
+          <span>
+            {language === "zh"
+              ? `${activeFestival.nameZh} · ${activeFestival.badgeZh}`
+              : `${activeFestival.nameEn} · ${activeFestival.badgeEn}`}
+          </span>
+        </div>
+      ) : null}
+
       <h1
-        key={resolvedGreeting.isEasterEgg ? `easter-${easterPulseSeq}` : "normal"}
+        key={
+          resolvedGreeting.isEasterEgg
+            ? `easter-${easterPulseSeq}`
+            : (resolvedGreeting.festivalId ?? "normal")
+        }
         data-pmx-welcome-headline="1"
         className={cn(
           "font-medium text-[clamp(1.05rem,1.55vw,1.375rem)] leading-snug tracking-[-0.015em] text-foreground",

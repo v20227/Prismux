@@ -9,6 +9,7 @@ import {
   resolveCompliantQqGroupProvider,
 } from "../chief/ChiefHeadlessRunner.js";
 import { ChiefSecretaryResponder } from "../chief/ChiefSecretaryResponder.js";
+import { ChiefSessionManager } from "../chief/ChiefSessionManager.js";
 import { ChiefThreadManager } from "../chief/ChiefThreadManager.js";
 import { GroupChatWorkerPool } from "../chief/GroupChatWorkerPool.js";
 import { ArtifactResultBackdoor } from "../dispatch/ArtifactResultBackdoor.js";
@@ -448,5 +449,126 @@ test("QQ group single-owner personal subscription exemption (Option A) and pure-
     assert.ok(capturedPrompts[0]?.includes("仅 @ 了你"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("GroupChatWorkerPool isolates owner and guest ACP resumeSessionId scopes within the same QQ group", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "prismux-group-acp-iso-"));
+  const memoryStore = new SqliteMemoryStore({
+    dbPath: join(dir, "memory.db"),
+    machineId: "test-host",
+    embeddingDimensions: 16,
+    enableWal: true,
+    maintenanceIntervalMs: 0,
+  });
+  await memoryStore.initialize();
+  try {
+    const chiefManager = new ChiefThreadManager({
+      dataDir: dir,
+      defaultProvider: "dsh",
+      defaultSecretaryName: "区区",
+    });
+    chiefManager.init();
+    const sessionManager = new ChiefSessionManager({
+      dataDir: dir,
+      memoryStore,
+      machineId: "test-host",
+    });
+
+    const acpCalls: Array<{
+      resumeSessionId?: string;
+      resumePrompt?: string;
+    }> = [];
+    let sessionSeq = 0;
+    const pool = new GroupChatWorkerPool({
+      chiefManager,
+      sessionManager,
+      debounceMs: 0,
+      resolveInvocation: async ({ prompt }) => ({
+        mode: "acp-single-turn",
+        executablePath: "mock",
+        label: "mock",
+        args: [],
+        prompt,
+        provider: "dsh",
+      }),
+      runAcp: async (spec) => {
+        acpCalls.push({
+          ...(spec.resumeSessionId ? { resumeSessionId: spec.resumeSessionId } : {}),
+          ...(spec.resumePrompt ? { resumePrompt: spec.resumePrompt } : {}),
+        });
+        const sid = spec.resumeSessionId ?? `acp-sess-${++sessionSeq}`;
+        return {
+          ok: true,
+          output: `回复-${acpCalls.length}`,
+          timedOut: false,
+          providerSessionId: sid,
+          resumed: Boolean(spec.resumeSessionId),
+        };
+      },
+    });
+
+    // 1. Owner turn 1 establishes owner ACP session (acp-sess-1)
+    await pool.enqueue({
+      callerScope: "qq_group:945310176",
+      channel: "qq_group",
+      groupId: "945310176",
+      senderId: "1661715118",
+      senderName: "主人",
+      ownerVerified: true,
+      message: "主人第一句",
+      groupContext: { ownerQqId: "1661715118", ownerVerified: true },
+    });
+
+    // 2. Guest turn 1 in SAME group must NOT reuse owner's acp-sess-1
+    await pool.enqueue({
+      callerScope: "qq_group:945310176",
+      channel: "qq_group",
+      groupId: "945310176",
+      senderId: "22222222",
+      senderName: "路人甲",
+      ownerVerified: false,
+      message: "群友第一句",
+      groupContext: { ownerQqId: "1661715118", ownerVerified: false },
+    });
+
+    // 3. Owner turn 2 resumes owner's acp-sess-1 with incremental delta prompt
+    await pool.enqueue({
+      callerScope: "qq_group:945310176",
+      channel: "qq_group",
+      groupId: "945310176",
+      senderId: "1661715118",
+      senderName: "主人",
+      ownerVerified: true,
+      message: "主人第二句",
+      groupContext: { ownerQqId: "1661715118", ownerVerified: true },
+    });
+
+    // 4. Guest turn 2 resumes guest's acp-sess-2 (never owner's)
+    await pool.enqueue({
+      callerScope: "qq_group:945310176",
+      channel: "qq_group",
+      groupId: "945310176",
+      senderId: "22222222",
+      senderName: "路人甲",
+      ownerVerified: false,
+      message: "群友第二句",
+      groupContext: { ownerQqId: "1661715118", ownerVerified: false },
+    });
+
+    assert.equal(acpCalls.length, 4);
+    assert.equal(acpCalls[0]?.resumeSessionId, undefined);
+    assert.equal(acpCalls[1]?.resumeSessionId, undefined);
+    assert.equal(acpCalls[2]?.resumeSessionId, "acp-sess-1");
+    assert.ok(acpCalls[2]?.resumePrompt?.includes("主人第二句"));
+    assert.equal(acpCalls[3]?.resumeSessionId, "acp-sess-2");
+    assert.ok(acpCalls[3]?.resumePrompt?.includes("群友第二句"));
+  } finally {
+    memoryStore.close();
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows SQLite WAL handle may linger briefly after close in temp dir cleanup.
+    }
   }
 });

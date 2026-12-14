@@ -1,6 +1,6 @@
 {
   "name": "@prismux/memory-core",
-  "version": "0.5.5-rc.1",
+  "version": "0.6.0-rc.1",
   "private": true,
   "description": "Single-file SQLite WAL + FTS5 + sqlite-vec hybrid memory engine and physical scope guard for Prismux.",
   "type": "module",

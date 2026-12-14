@@ -27,6 +27,7 @@ import type { ChiefSessionManager } from "./ChiefSessionManager.js";
 import { detectExplicitMemoryIntent } from "./ChiefMemoryDreamEngine.js";
 import type { ChiefThreadManager } from "./ChiefThreadManager.js";
 import type { ChiefIngressDispatcher } from "./ChiefIngressDispatcher.js";
+import { pairChiefSessionTurns, sliceAnchoredTurnPairs } from "./historyAnchor.js";
 
 const DEFAULT_CHIEF_REPLY_TIMEOUT_MS = 300_000;
 const MAX_HISTORY_TURNS_PER_CHANNEL = 12;
@@ -426,26 +427,27 @@ export class ChiefSecretaryResponder {
     }
 
     // 4. Build recent conversation history from persistent session (preferred) or in-memory ring
-    let historyTurns: ChannelHistoryTurn[] = this.historyByChannel.get(channelKey) ?? [];
+    const HISTORY_ANCHOR_STEP = 4;
+    const HISTORY_ANCHOR_BASE = Math.max(1, MAX_HISTORY_TURNS_PER_CHANNEL - HISTORY_ANCHOR_STEP);
+    let historyTurns: ChannelHistoryTurn[] = [
+      ...sliceAnchoredTurnPairs(
+        this.historyByChannel.get(channelKey) ?? [],
+        HISTORY_ANCHOR_BASE,
+        HISTORY_ANCHOR_STEP,
+      ),
+    ];
     if (resolvedSession && resolvedSession.session.turns.length > 0) {
-      const reconstructed: ChannelHistoryTurn[] = [];
-      const rawTurns = resolvedSession.session.turns;
-      for (let i = 0; i < rawTurns.length; i += 1) {
-        const cur = rawTurns[i]!;
-        if (cur.role === "user") {
-          const next = rawTurns[i + 1];
-          if (next && next.role === "assistant") {
-            reconstructed.push({
-              user: cur.content,
-              assistant: next.content,
-              timestamp: next.timestamp,
-            });
-            i += 1;
-          }
-        }
-      }
+      const reconstructed: ChannelHistoryTurn[] = pairChiefSessionTurns(
+        resolvedSession.session.turns,
+      ).map((pair) => ({
+        user: pair.user.content,
+        assistant: pair.assistant.content,
+        timestamp: pair.assistant.timestamp,
+      }));
       if (reconstructed.length > 0) {
-        historyTurns = reconstructed.slice(-MAX_HISTORY_TURNS_PER_CHANNEL);
+        historyTurns = [
+          ...sliceAnchoredTurnPairs(reconstructed, HISTORY_ANCHOR_BASE, HISTORY_ANCHOR_STEP),
+        ];
       }
     }
 
@@ -666,8 +668,10 @@ export class ChiefSecretaryResponder {
   private appendHistory(channelKey: string, turn: ChannelHistoryTurn): void {
     const existing = this.historyByChannel.get(channelKey) ?? [];
     existing.push(turn);
+    // Keep the anchored prefix stable across steps instead of shifting element 0 on every turn.
+    const step = 4;
     if (existing.length > MAX_HISTORY_TURNS_PER_CHANNEL) {
-      existing.splice(0, existing.length - MAX_HISTORY_TURNS_PER_CHANNEL);
+      existing.splice(0, step);
     }
     this.historyByChannel.set(channelKey, existing);
     if (this.historyByChannel.size > MAX_TRACKED_CHANNELS) {

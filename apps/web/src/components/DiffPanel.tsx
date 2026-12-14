@@ -539,8 +539,7 @@ export default function DiffPanel({
   // A SHA link goes to the code host; it must not route back into this pane's commit selection.
   const openCommitUrl = (event: MouseEvent<HTMLElement>, url: string) => {
     event.stopPropagation();
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1)
-      return;
+    if (event.shiftKey || event.altKey || event.button === 1) return;
     event.preventDefault();
     void openLink(url, { event });
   };

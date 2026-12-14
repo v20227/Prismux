@@ -7,6 +7,7 @@ import { DatabaseIcon, GaugeIcon } from "lucide-react";
 import { memo, useEffect, useState, useSyncExternalStore } from "react";
 
 import { cn } from "~/lib/utils";
+import { publishActiveContextPercent } from "~/prismux/seasonal/seasonalSceneBridge";
 import { useUsage, type EnvironmentUsageStatus } from "~/state/usage";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
@@ -756,6 +757,12 @@ export function ComposerLiveTelemetryStripView(props: {
   const contextPctText =
     display.contextPercent !== null ? `${Math.round(display.contextPercent)}%` : "—";
   const contextLabel = copy.formatContextInline(contextPctText);
+
+  // Sync authoritative thread context fill ratio into the native seasonal buildup engine
+  // (snow / fallen leaves / petals grow with context and shake loose on compaction).
+  useEffect(() => {
+    publishActiveContextPercent(display.contextPercent);
+  }, [display.contextPercent]);
 
   return (
     <div

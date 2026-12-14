@@ -430,6 +430,7 @@ const MODEL_TOKEN_CANONICAL: Readonly<Record<string, string>> = {
   nano: "Nano",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
   plus: "Plus",
   lite: "Lite",
   fast: "Fast",
@@ -798,7 +799,9 @@ export const MODEL_REASONING_EFFORT_OPTION_IDS = [
   "variant",
   "reasoning_effort",
   "thinking_level",
+  "thinkingLevel",
   "thought_level",
+  "thoughtLevel",
   "thinking",
 ] as const;
 

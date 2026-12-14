@@ -1329,18 +1329,28 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   const measureTimelineGutter = (viewportElement: HTMLElement) => {
-    const viewportWidth = viewportElement.getBoundingClientRect().width;
-    const contentWidth =
-      viewportElement.querySelector<HTMLElement>("[data-timeline-root]")?.getBoundingClientRect()
-        .width ?? viewportWidth;
+    const viewportRect = viewportElement.getBoundingClientRect();
+    const viewportWidth = viewportRect.width;
+    const laneRect =
+      viewportElement.querySelector<HTMLElement>("[data-timeline-root]")?.getBoundingClientRect() ??
+      null;
+    const contentWidth = laneRect?.width ?? viewportWidth;
+    // Account for asymmetric left-shift when avoiding the right-side overview panel so the left
+    // minimap measures the true left gutter rather than assuming symmetric centering.
+    const effectiveContentWidth =
+      laneRect !== null
+        ? Math.max(contentWidth, viewportWidth - 2 * Math.max(0, laneRect.left - viewportRect.left))
+        : contentWidth;
     const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(
       viewportWidth,
-      contentWidth,
+      effectiveContentWidth,
     );
     setMinimapHasPersistentGutter((current) =>
       current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
     );
-    setMinimapHitStripWidth(resolveTimelineMinimapHitStripWidth(viewportWidth, contentWidth));
+    setMinimapHitStripWidth(
+      resolveTimelineMinimapHitStripWidth(viewportWidth, effectiveContentWidth),
+    );
   };
   // Rows added, removed or rewrapped (chat width) change the content size,
   // which moves the scroll position, the overflow, and the content lane width.

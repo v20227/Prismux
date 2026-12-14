@@ -361,16 +361,20 @@ describe("ComposerCommandMenu rendering & grouping", () => {
       NodePath.join(chatDir, "ModelPickerContent.tsx"),
       "utf8",
     );
-    expect(pickerSource).toContain('data-model-picker-agent-switcher-list="true"');
+    const sidebarSource = NodeFS.readFileSync(
+      NodePath.join(chatDir, "ModelPickerSidebar.tsx"),
+      "utf8",
+    );
+    expect(pickerSource).toContain("<ModelPickerSidebar");
+    expect(pickerSource).not.toContain("data-model-picker-agent-scope-bar");
     expect(pickerSource).not.toContain("切换代理");
     expect(pickerSource).not.toContain("data-model-picker-switch-agent-toggle");
-    // Verify switcher chips are logo-only (no visible text span next to AgentBrandLogo)
-    const switcherBlockMatch = pickerSource.match(
-      /data-model-picker-agent-switcher-list="true"[\s\S]*?<\/div>\s*<\/div>/,
+    // Verify left vertical Harness rail is logo-only in agentScoped mode
+    expect(sidebarSource).toContain(
+      'data-model-picker-agent-switcher-list={agentScoped ? "true" : undefined}',
     );
-    expect(switcherBlockMatch?.[0]).toContain("<AgentBrandLogo");
-    expect(switcherBlockMatch?.[0]).not.toContain("{brandLabel}</span>");
-    expect(switcherBlockMatch?.[0]).toMatch(/aria-label=\{[\s\S]*?brandLabel[\s\S]*?\}/);
+    expect(sidebarSource).toContain("<AgentBrandLogo");
+    expect(sidebarSource).not.toContain("{canonicalLabel}</span>");
   });
 
   it("renders DSH/ACP slash command input hints, localized /permission title, and DSH personal skills", () => {

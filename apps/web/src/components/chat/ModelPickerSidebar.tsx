@@ -3,11 +3,15 @@ import { type ProviderInstanceId } from "@prismux/core-contracts";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
 import { StarIcon } from "lucide-react";
-import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { ProviderInstanceIcon, isDshProviderInstance } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import type { MessageResolver } from "../../i18n/messages";
-import { resolveProviderEntryDisplayName } from "../../prismux/agentBrand";
+import {
+  AgentBrandLogo,
+  resolveAcpAgentBrandKey,
+  resolveProviderEntryDisplayName,
+} from "../../prismux/agentBrand";
 import type { ProviderComplianceBlock } from "../../prismux/SubscriptionRiskWaiverSection";
 import {
   isProviderInstancePickerReady,
@@ -59,6 +63,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   onFocusSearch: () => void;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   showFavorites?: boolean;
+  /** Compact logo-only vertical Harness rail used in the unified composer model picker. */
+  agentScoped?: boolean;
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>;
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>;
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
@@ -68,7 +74,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   const handleSelect = (instanceId: ProviderInstanceId | "favorites") => {
     props.onSelectInstance(instanceId);
   };
-  const showFavorites = props.showFavorites ?? true;
+  const agentScoped = props.agentScoped === true;
+  const showFavorites = agentScoped ? false : (props.showFavorites ?? true);
   const [hoveredInstanceId, setHoveredInstanceId] = useState<ProviderInstanceId | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement>(null);
   const [selectedIndicatorTop, setSelectedIndicatorTop] = useState<number | null>(null);
@@ -95,8 +102,12 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
 
   return (
     <Toolbar.Root
-      className="w-11 shrink-0 overflow-hidden bg-muted/30"
+      className={cn(
+        "w-11 shrink-0 overflow-hidden border-r border-border/70",
+        agentScoped ? "bg-muted/20" : "bg-muted/30",
+      )}
       data-model-picker-sidebar="true"
+      data-model-picker-agent-switcher-list={agentScoped ? "true" : undefined}
       aria-label={m(msg("Providers"))}
       orientation="vertical"
       onKeyDown={(event) => {
@@ -175,11 +186,22 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               <Toolbar.Button
                 className={cn(
                   "relative isolate flex w-full cursor-pointer aspect-square items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none",
+                  agentScoped &&
+                    !isDisabled &&
+                    !isComplianceBlocked &&
+                    isSelected &&
+                    "bg-primary/14 ring-1 ring-inset ring-primary/40",
+                  agentScoped &&
+                    !isDisabled &&
+                    !isComplianceBlocked &&
+                    !isSelected &&
+                    "opacity-75 hover:opacity-100",
                   isDisabled && "opacity-50 cursor-not-allowed hover:bg-transparent",
                   !isDisabled &&
                     isComplianceBlocked &&
                     "opacity-55 ring-1 ring-inset ring-destructive/80 hover:bg-destructive/10 hover:opacity-85",
                 )}
+                data-model-picker-agent-chip={agentScoped ? entry.instanceId : undefined}
                 data-provider-accent-color={entry.accentColor}
                 data-model-picker-provider-blocked={isComplianceBlocked ? "true" : undefined}
                 onClick={() => !isDisabled && handleSelect(entry.instanceId)}
@@ -201,25 +223,51 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                     : canonicalLabel
                 }
               >
-                <ProviderInstanceIcon
-                  driverKind={entry.driverKind}
-                  displayName={entry.displayName}
-                  instanceId={entry.instanceId}
-                  accentColor={entry.accentColor}
-                  acpRegistryAgentId={entry.acpRegistryAgentId}
-                  acpRegistryIconUrl={entry.acpRegistryIconUrl}
-                  showBadge={showInstanceBadge}
-                  className={cn("size-6 z-30", isComplianceBlocked && "grayscale")}
-                  iconClassName="size-5"
-                  indicatorBackground={
-                    isHovered && !isDisabled
-                      ? "var(--muted)"
-                      : isSelected
-                        ? "var(--background)"
-                        : "color-mix(in oklab, var(--muted) 30%, transparent)"
-                  }
-                  {...(entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
-                />
+                {agentScoped ? (
+                  <AgentBrandLogo
+                    provider={
+                      isDshProviderInstance({
+                        driverKind: entry.driverKind,
+                        displayName: entry.displayName,
+                        acpRegistryAgentId: entry.acpRegistryAgentId,
+                        instanceId: entry.instanceId,
+                      })
+                        ? "dsh"
+                        : entry.driverKind === "acpRegistry"
+                          ? (resolveAcpAgentBrandKey({
+                              agentId: entry.acpRegistryAgentId,
+                              instanceId: entry.instanceId,
+                              displayName: entry.displayName,
+                            }) ??
+                            (entry.acpRegistryAgentId || entry.displayName || entry.instanceId))
+                          : entry.driverKind
+                    }
+                    size={18}
+                    {...(isComplianceBlocked ? { className: "grayscale" } : {})}
+                  />
+                ) : (
+                  <ProviderInstanceIcon
+                    driverKind={entry.driverKind}
+                    displayName={entry.displayName}
+                    instanceId={entry.instanceId}
+                    accentColor={entry.accentColor}
+                    acpRegistryAgentId={entry.acpRegistryAgentId}
+                    acpRegistryIconUrl={entry.acpRegistryIconUrl}
+                    showBadge={showInstanceBadge}
+                    className={cn("size-6 z-30", isComplianceBlocked && "grayscale")}
+                    iconClassName="size-5"
+                    indicatorBackground={
+                      isHovered && !isDisabled
+                        ? "var(--muted)"
+                        : isSelected
+                          ? "var(--background)"
+                          : "color-mix(in oklab, var(--muted) 30%, transparent)"
+                    }
+                    {...(entry.accentColor
+                      ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" }
+                      : {})}
+                  />
+                )}
                 {isComplianceBlocked ? (
                   <span
                     aria-hidden="true"

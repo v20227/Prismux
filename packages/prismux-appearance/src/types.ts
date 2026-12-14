@@ -3,6 +3,11 @@ import type {
   ReasoningRunnerPreference,
 } from "./reasoningEffort/modelThemeMeta.js";
 
+import {
+  DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
+  type SeasonalAtmosphereConfig,
+} from "./seasonal/seasonalCatalog.js";
+
 export type ThemeMode = "light" | "dark" | "glass";
 
 export type BaseThemePolarity = "light" | "dark";
@@ -268,6 +273,8 @@ export interface AppearanceConfig {
   thinkingIndicator: ThinkingIndicatorConfig;
   /** Pure host-layer visual customization for the reasoning-effort slider (0 LLM token overhead). */
   reasoningSlider?: ReasoningSliderConfig;
+  /** Timezone-aware 24 solar terms, context-linked seasonal buildup, and Chinese/Western festival easter eggs (0 LLM token overhead). */
+  seasonalAtmosphere?: SeasonalAtmosphereConfig;
 }
 
 export type DeepPartialAppearanceConfig = {
@@ -291,7 +298,9 @@ export type DeepPartialAppearanceConfig = {
               ? Partial<ThinkingIndicatorConfig>
               : K extends "reasoningSlider"
                 ? Partial<ReasoningSliderConfig>
-                : AppearanceConfig[K];
+                : K extends "seasonalAtmosphere"
+                  ? Partial<SeasonalAtmosphereConfig>
+                  : AppearanceConfig[K];
 };
 
 export const WB_THEME_FORMAT = "prismux.wb-theme" as const;
@@ -680,4 +689,5 @@ export const DEFAULT_APPEARANCE_CONFIG: AppearanceConfig = {
   skipBootSplash: true,
   thinkingIndicator: { ...DEFAULT_THINKING_INDICATOR_CONFIG },
   reasoningSlider: { ...DEFAULT_REASONING_SLIDER_CONFIG },
+  seasonalAtmosphere: { ...DEFAULT_SEASONAL_ATMOSPHERE_CONFIG },
 };

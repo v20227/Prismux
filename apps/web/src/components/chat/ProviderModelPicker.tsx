@@ -721,7 +721,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           <DockedPickerContext value={{ modelLabel: triggerTitle }}>
             <div
               data-model-picker-scoped={isAgentScoped ? "true" : undefined}
-              className="flex max-h-(--available-height) w-[min(23.5rem,calc(100vw-1rem))] flex-col overflow-hidden"
+              className="flex max-h-(--available-height) w-[min(26rem,calc(100vw-1rem))] min-w-[min(26rem,calc(100vw-1rem))] max-w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden"
             >
               {picker}
               <div

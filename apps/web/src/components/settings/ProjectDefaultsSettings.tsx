@@ -64,15 +64,40 @@ function isWorktreeSubmodules(value: string | null): value is WorktreeSubmodules
   return value !== null && (WORKTREE_SUBMODULES_OPTIONS as readonly string[]).includes(value);
 }
 
-const REASONING_EFFORT_LABELS: Readonly<Record<ReasoningEffortLevel, string>> = {
+const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: msg("None"),
+  minimal: msg("Minimal"),
   low: msg("Low"),
   medium: msg("Medium"),
   high: msg("High"),
+  xhigh: msg("Extra High"),
   max: msg("Max"),
+  ultra: msg("Ultra"),
+  persistent: msg("Persistent"),
 };
 
+const KNOWN_REASONING_EFFORT_SORT_ORDER: ReadonlyArray<string> = [
+  "off",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+];
+
 function isReasoningEffortLevel(value: string | null): value is ReasoningEffortLevel {
-  return value !== null && (DEFAULT_REASONING_EFFORT_LEVELS as readonly string[]).includes(value);
+  return value !== null && value.trim().length > 0;
+}
+
+function formatDynamicEffortLabel(level: string, resolveMessage: (text: string) => string): string {
+  const known = REASONING_EFFORT_LABELS[level.trim().toLowerCase()];
+  if (known) return resolveMessage(known);
+  const trimmed = level.trim();
+  return trimmed.length > 0 ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : level;
 }
 
 export type ProjectDefaultsSettingsCategory = ProjectSettingsCategory | "models";
@@ -418,6 +443,43 @@ export function ProjectDefaultsSettings({
     useComposerDraftStore.getState().clearStickyReasoningEffortOptions();
   };
 
+  const availableReasoningEffortLevels = (() => {
+    const discovered = new Set<string>(DEFAULT_REASONING_EFFORT_LEVELS);
+    if (isReasoningEffortLevel(settings.defaultReasoningEffort)) {
+      discovered.add(settings.defaultReasoningEffort);
+    }
+    for (const provider of providers) {
+      for (const model of provider.models) {
+        for (const descriptor of model.capabilities?.optionDescriptors ?? []) {
+          if (descriptor.type !== "select") continue;
+          const isReasoning =
+            descriptor.role === "reasoning" ||
+            descriptor.id === "reasoningEffort" ||
+            descriptor.id === "effort" ||
+            descriptor.id === "reasoning" ||
+            descriptor.id === "variant" ||
+            descriptor.id === "thinking" ||
+            descriptor.id === "thought_level" ||
+            descriptor.id === "thinking_level";
+          if (!isReasoning) continue;
+          for (const option of descriptor.options) {
+            const id = option.id.trim();
+            if (!id || id === "default" || id === "t3:default" || id === "_t3/empty") continue;
+            discovered.add(id);
+          }
+        }
+      }
+    }
+    return [...discovered].toSorted((a, b) => {
+      const ia = KNOWN_REASONING_EFFORT_SORT_ORDER.indexOf(a.toLowerCase());
+      const ib = KNOWN_REASONING_EFFORT_SORT_ORDER.indexOf(b.toLowerCase());
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.localeCompare(b);
+    });
+  })();
+
   const defaultReasoningEffortRow = (
     <SettingsRow
       serverScoped
@@ -467,7 +529,7 @@ export function ProjectDefaultsSettings({
             <SelectValue>
               {(value: string | null) =>
                 isReasoningEffortLevel(value)
-                  ? m(REASONING_EFFORT_LABELS[value])
+                  ? formatDynamicEffortLabel(value, m)
                   : unavailable
                     ? gt("Unavailable", { $context: "setting value cannot be read" })
                     : gt("Mixed", { $context: "values differ across targets" })
@@ -475,9 +537,9 @@ export function ProjectDefaultsSettings({
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            {DEFAULT_REASONING_EFFORT_LEVELS.map((level) => (
+            {availableReasoningEffortLevels.map((level) => (
               <SelectItem hideIndicator key={level} value={level}>
-                {m(REASONING_EFFORT_LABELS[level])}
+                {formatDynamicEffortLabel(level, m)}
               </SelectItem>
             ))}
           </SelectPopup>

@@ -499,9 +499,10 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         (descriptor) => descriptor.id === "variant" && descriptor.type === "select",
       );
       NodeAssert.ok(variantDescriptor && variantDescriptor.type === "select");
-      NodeAssert.equal(
-        variantDescriptor.options.find((option) => option.isDefault === true)?.id,
-        "medium",
+      // Variants reflect upstream declarations verbatim without fabricating inferred defaults
+      NodeAssert.deepEqual(
+        variantDescriptor.options.map((option) => option.id),
+        ["none", "low", "medium", "high", "xhigh"],
       );
       NodeAssert.equal(
         variantDescriptor.options.find((option) => option.id === "xhigh")?.label,
@@ -565,16 +566,13 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
           ?.capabilities?.optionDescriptors?.find((descriptor) => descriptor.id === "variant");
 
         NodeAssert.ok(variant?.type === "select");
-        NodeAssert.deepEqual(
+        // Never synthesize a phantom `t3:default` sentinel when upstream lists concrete variants.
+        NodeAssert.equal(
           variant.options.find((option) => option.id === DEFAULT_VARIANT_CHOICE_ID),
-          { id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" },
-          "OpenCode cannot infer a default variant, so the picker needs a choice that sends none",
+          undefined,
         );
-        NodeAssert.equal(variant.currentValue, DEFAULT_VARIANT_CHOICE_ID);
         NodeAssert.deepEqual(
-          variant.options
-            .map((option) => option.id)
-            .filter((id) => id !== DEFAULT_VARIANT_CHOICE_ID),
+          variant.options.map((option) => option.id),
           variants,
         );
       }),
@@ -786,12 +784,6 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       const goVariantIds =
         goVariant?.type === "select" ? goVariant.options.map((option) => option.id) : [];
       NodeAssert.deepEqual(goVariantIds, ["low", "high", "max"]);
-      NodeAssert.ok(
-        goVariant?.type === "select" &&
-          goVariant.currentValue !== undefined &&
-          goVariantIds.includes(goVariant.currentValue),
-        "an OpenCode Go model gets a default reasoning variant it lists",
-      );
       NodeAssert.equal(runtimeMock.state.sdkClientInputs.length, 0);
     }),
   );

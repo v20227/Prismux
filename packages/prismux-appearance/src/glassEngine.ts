@@ -1,4 +1,8 @@
 import {
+  DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
+  normalizeSeasonalAtmosphereConfig,
+} from "./seasonal/seasonalCatalog.js";
+import {
   DEFAULT_APPEARANCE_CONFIG,
   DEFAULT_GLASS_ZONES,
   DEFAULT_REASONING_SLIDER_CONFIG,
@@ -830,6 +834,10 @@ export function normalizeAppearanceConfig(
     src.reasoningSlider,
     base.reasoningSlider ?? DEFAULT_REASONING_SLIDER_CONFIG,
   );
+  const seasonalAtmosphere = normalizeSeasonalAtmosphereConfig(
+    src.seasonalAtmosphere,
+    base.seasonalAtmosphere ?? DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
+  );
 
   return {
     themeMode,
@@ -862,6 +870,7 @@ export function normalizeAppearanceConfig(
     skipBootSplash,
     thinkingIndicator,
     reasoningSlider,
+    seasonalAtmosphere,
   };
 }
 

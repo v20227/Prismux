@@ -1,6 +1,7 @@
 import {
   DEFAULT_APPEARANCE_CONFIG,
   DEFAULT_REASONING_SLIDER_CONFIG,
+  DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
   DEFAULT_THINKING_INDICATOR_CONFIG,
   THINKING_GIF_MAX_STORED_BYTES,
   applyPrismuxAppearanceToDocument,
@@ -18,6 +19,12 @@ import {
   type ThinkingGifOptimizationResult,
   type ThinkingGifResolvedUrls,
 } from "@prismux/appearance";
+import {
+  installGlobalSeasonalBridge,
+  refreshSeasonalClock,
+  updateSeasonalAtmosphereConfig,
+} from "./seasonal/seasonalSceneBridge";
+import { SeasonalControlPanelDialog } from "./seasonal/SeasonalControlPanelDialog";
 import {
   createBlobUrlRegistry,
   createDefaultSettings,
@@ -2111,9 +2118,36 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
 
     let idleLibraryHandle: number | null = null;
     let idleLibraryTimer: ReturnType<typeof setTimeout> | null = null;
-    void hydrate();
+    let splashRevealCleanup: (() => void) | null = null;
+
+    // Defer heavy background daemon/wallpaper hydration until the opaque boot splash reveals
+    // the workbench (hard-capped at 2.2s) so page reload / cold start never starves splash RAF frames.
+    const isSplashBlocking =
+      typeof document !== "undefined" &&
+      document.documentElement?.dataset?.pmxBootSplashActive === "1";
+    if (isSplashBlocking && typeof window !== "undefined") {
+      let kicked = false;
+      const kick = () => {
+        if (kicked || cancelled) return;
+        kicked = true;
+        splashRevealCleanup?.();
+        splashRevealCleanup = null;
+        void hydrate();
+      };
+      const fallbackTimer = setTimeout(kick, 2_200);
+      window.addEventListener("prismux:boot-splash-revealed", kick, { once: true });
+      splashRevealCleanup = () => {
+        clearTimeout(fallbackTimer);
+        window.removeEventListener("prismux:boot-splash-revealed", kick);
+      };
+    } else {
+      void hydrate();
+    }
+
     return () => {
       cancelled = true;
+      splashRevealCleanup?.();
+      splashRevealCleanup = null;
       if (
         idleLibraryHandle !== null &&
         typeof window !== "undefined" &&
@@ -2302,6 +2336,20 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
     [appearance.reasoningSlider],
   );
 
+  // Keep native seasonal / solar-term / festival scene bridge synced with appearance settings & clock
+  useEffect(() => {
+    installGlobalSeasonalBridge();
+    updateSeasonalAtmosphereConfig(appearance.seasonalAtmosphere);
+  }, [appearance.seasonalAtmosphere]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const timer = window.setInterval(() => {
+      refreshSeasonalClock();
+    }, 15 * 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const chiefSlotSlice = useMemo<PrismuxChiefSlotSlice>(
     () => ({
       chiefSlot,
@@ -2324,6 +2372,12 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
                   mirror={telemetryMirror}
                 >
                   {children}
+                  <SeasonalControlPanelDialog
+                    config={appearance.seasonalAtmosphere ?? DEFAULT_SEASONAL_ATMOSPHERE_CONFIG}
+                    onChange={(seasonalAtmosphere) => {
+                      void setAppearance((prev) => ({ ...prev, seasonalAtmosphere }));
+                    }}
+                  />
                 </PrismuxTelemetryProvider>
               </PrismuxRuntimeContextBridge>
             </PrismuxChiefSlotContext.Provider>

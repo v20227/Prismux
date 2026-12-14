@@ -31,21 +31,17 @@ import {
   type RefObject,
 } from "react";
 import { AlertTriangleIcon, ChevronRightIcon } from "lucide-react";
-import {
-  AgentBrandLogo,
-  resolveAcpAgentBrandKey,
-  resolveProviderEntryDisplayName,
-} from "../../prismux/agentBrand";
+import { resolveProviderEntryDisplayName } from "../../prismux/agentBrand";
 import type { ProviderComplianceBlock } from "../../prismux/SubscriptionRiskWaiverSection";
 import {
+  MODEL_PICKER_VISIBLE_MODEL_LIMIT,
   formatModelSourceSubtitle,
   orderModelOptionsByPreference,
   orderProviderInstanceEntries,
-  partitionAgentScopedModels,
 } from "./ProviderModelPicker.logic";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
-import { ProviderInstanceIcon, isDshProviderInstance } from "./ProviderInstanceIcon";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
 import {
@@ -190,11 +186,11 @@ function adjacentModelPickerProvider(input: {
 
 const EMPTY_MODEL_JUMP_LABELS = new Map<string, string>();
 const noModelPickerServerSettingsAtom = Atom.make<ServerSettings | null>(null);
-const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
-// Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
-const ROW_UNITS = 8;
-const ROW_SEPARATOR_UNITS = 0.5;
-const LIST_CHROME_UNITS = 15.5;
+const MODEL_LIST_ESTIMATED_ITEM_SIZE = 46;
+const MODEL_LIST_SCOPED_ITEM_SIZE = 55;
+// Viewport height cap for lists exceeding MODEL_PICKER_VISIBLE_MODEL_LIMIT (5 full rows + padding).
+const MODEL_LIST_FIVE_ROW_CAP_SCOPED_CSS = "min(18.25rem, 46vh)";
+const MODEL_LIST_FIVE_ROW_CAP_COMPACT_CSS = "min(15.25rem, 46vh)";
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
@@ -297,6 +293,7 @@ function ModelPickerList({
   extraData,
   estimatedItemSize = MODEL_LIST_ESTIMATED_ITEM_SIZE,
   agentScoped = false,
+  fillHeight = false,
   renderItem,
 }: {
   listRef: RefObject<LegendListRef | null>;
@@ -304,6 +301,8 @@ function ModelPickerList({
   extraData: unknown;
   estimatedItemSize?: number;
   agentScoped?: boolean;
+  /** True when mounted inside a fixed-height parent (e.g. docked side-by-side effort column). */
+  fillHeight?: boolean;
   renderItem: (props: { item: string; index: number }) => ReactNode;
 }) {
   const [showTopScrollFade, setShowTopScrollFade] = useState(false);
@@ -325,14 +324,51 @@ function ModelPickerList({
   };
   const scrollRef = useLegendListRef(listRef, updateScrollFades);
 
+  if (itemKeys.length === 0) {
+    return <div className="h-0 overflow-hidden" />;
+  }
+
+  // Up to 5 models: render naturally in-flow without fixed-height virtualization clipping so
+  // 1..5 models ALWAYS show every single row completely regardless of subtitle wrapping or badges.
+  const isUnclippedSmallList = !fillHeight && itemKeys.length <= MODEL_PICKER_VISIBLE_MODEL_LIMIT;
+  if (isUnclippedSmallList) {
+    return (
+      <div
+        data-model-picker-list-mode="natural"
+        data-model-picker-list-count={itemKeys.length}
+        className="relative min-h-0 shrink-0 overflow-y-auto overscroll-y-contain"
+      >
+        <ComboboxListVirtualized
+          className={cn("h-auto w-full min-w-0 py-1.5", agentScoped ? "px-1.5" : "px-2")}
+        >
+          <div className="flex flex-col gap-0.5">
+            {itemKeys.map((item, index) => (
+              <div key={item} className="w-full">
+                {renderItem({ item, index })}
+              </div>
+            ))}
+          </div>
+        </ComboboxListVirtualized>
+      </div>
+    );
+  }
+
+  const cappedHeightStyle = fillHeight
+    ? undefined
+    : {
+        height: agentScoped
+          ? MODEL_LIST_FIVE_ROW_CAP_SCOPED_CSS
+          : MODEL_LIST_FIVE_ROW_CAP_COMPACT_CSS,
+      };
+
   return (
     <div
-      className={cn(
-        "relative min-h-0 overflow-hidden pr-px",
-        itemKeys.length > 0 ? "flex-1" : "h-0",
-      )}
+      data-model-picker-list-mode="virtualized"
+      data-model-picker-list-count={itemKeys.length}
+      style={cappedHeightStyle}
+      className={cn("relative min-h-0 overflow-hidden pr-px", fillHeight ? "flex-1" : "shrink-0")}
     >
-      <ComboboxListVirtualized>
+      <ComboboxListVirtualized className="size-full min-w-0 p-0">
         <LegendList<string>
           ref={scrollRef}
           data={itemKeys}
@@ -721,33 +757,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
-  // Fit the tallest tab so switching tabs never resizes the popup and moves the rail under the cursor.
-  const tallestTabUnits = (() => {
-    const unitsByTab = new Map<ProviderInstanceId | "favorites", number>();
-    const addRow = (tab: ProviderInstanceId | "favorites") => {
-      const previous = unitsByTab.get(tab);
-      unitsByTab.set(
-        tab,
-        previous === undefined ? ROW_UNITS : previous + ROW_SEPARATOR_UNITS + ROW_UNITS,
-      );
-    };
-    const tabsWithLegacyRow = new Set<ProviderInstanceId>();
-    for (const model of flatModels) {
-      if (!matchesLockedProvider(model)) continue;
-      const isFavorite = favoritesSet.has(providerModelKey(model.instanceId, model.slug));
-      if (isFavorite) addRow("favorites");
-      if (model.isLegacy && !isFavorite) {
-        tabsWithLegacyRow.add(model.instanceId);
-      } else {
-        addRow(model.instanceId);
-      }
-    }
-    for (const instanceId of tabsWithLegacyRow) addRow(instanceId);
-    for (const [instanceId, subProviders] of subProvidersByInstance) {
-      for (const _subProvider of subProviders) addRow(instanceId);
-    }
-    return Math.max(0, ...unitsByTab.values());
-  })();
   const lockedDisabledInstanceIds = (() => {
     if (!isLocked) {
       return undefined;
@@ -776,7 +785,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     }
     return [...available, ...disabled];
   })();
-  const showSidebar = !agentScoped && !isSearching && sidebarInstanceEntries.length > 0;
   const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
   const switchableScopedEntries = agentScoped
     ? sidebarInstanceEntries.filter(
@@ -786,6 +794,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             selectableUnavailableInstanceIds?.has(entry.instanceId)),
       )
     : [];
+  const leftRailEntries = agentScoped ? switchableScopedEntries : sidebarInstanceEntries;
+  const showSidebar = agentScoped
+    ? !isSearching && !isLocked && switchableScopedEntries.length > 1
+    : !isSearching && sidebarInstanceEntries.length > 0;
 
   const filteredModels = (() => {
     let result = flatModels;
@@ -831,23 +843,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const legacySection = (() => {
     if (isSearching || effectiveSelectedInstanceId === "favorites") {
       return null;
-    }
-    if (agentScoped) {
-      const partitioned = partitionAgentScopedModels({
-        models: filteredModels,
-        activeModelKey,
-        favoriteModelKeys: favoritesSet,
-        keyOf: (model) => modelPickerModelKey(model.instanceId, model.slug),
-      });
-      if (partitioned.overflowModels.length === 0) {
-        return null;
-      }
-      return {
-        key: modelPickerLegacySectionKey(effectiveSelectedInstanceId),
-        currentModels: partitioned.primaryModels,
-        legacyModels: partitioned.overflowModels,
-        isExpanded: expandedLegacyInstances.has(effectiveSelectedInstanceId),
-      };
     }
     const currentModels: ModelPickerItem[] = [];
     const legacyModels: ModelPickerItem[] = [];
@@ -1083,34 +1078,27 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     announce(gt("Model: {name}", { name: name ?? selectedSlug }), "model-picker");
   };
 
+  const fillDockedColumn = props.docked === true && !props.unifiedLayout;
+
   return (
     <TooltipProvider delay={0}>
       <WindowKeyDownListener onKeyDown={onWindowKeyDown} />
       <div
         ref={pickerContentRef}
         className={cn(
-          "relative flex flex-row overflow-hidden",
+          "relative flex flex-col overflow-hidden",
           props.unifiedLayout
-            ? "w-full max-w-none"
+            ? "min-h-0 w-full max-w-none flex-1"
             : props.docked
-              ? "w-screen max-w-90 max-sm:h-56 max-sm:w-full max-sm:max-w-none"
+              ? "w-screen max-w-96 max-sm:h-56 max-sm:w-full max-sm:max-w-none"
               : agentScoped
-                ? "max-h-[min(32rem,62vh)] w-[min(23.5rem,calc(100vw-1rem))]"
-                : "max-h-86.5 w-screen max-w-90",
+                ? "max-h-[min(32rem,62vh)] w-[min(26rem,calc(100vw-1rem))] min-w-[min(26rem,calc(100vw-1rem))] max-w-[min(26rem,calc(100vw-1rem))]"
+                : "max-h-[min(28rem,62vh)] w-[min(26rem,calc(100vw-1rem))] min-w-[min(26rem,calc(100vw-1rem))] max-w-[min(26rem,calc(100vw-1rem))]",
         )}
-        // Docked or unified, the popup sets the height; a minimum here would overflow short windows.
         style={
-          props.unifiedLayout
-            ? {
-                height: `min(max(13rem, calc(${visibleModels.length + (legacySection ? 1 : 0)} * 3.25rem + 5.5rem)), 28rem, 52vh)`,
-              }
-            : props.docked || agentScoped
-              ? undefined
-              : isSearching
-                ? { height: searchHeight }
-                : {
-                    minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
-                  }
+          !props.unifiedLayout && !props.docked && isSearching && searchHeight > 0
+            ? { minHeight: searchHeight }
+            : undefined
         }
         data-model-picker-content="true"
         data-model-picker-agent-scoped={agentScoped ? "true" : undefined}
@@ -1120,28 +1108,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             : undefined
         }
       >
-        {showSidebar && (
-          <ModelPickerSidebar
-            selectedInstanceId={selectedInstanceId}
-            onSelectInstance={handleSelectInstance}
-            onFocusSearch={focusSearchInput}
-            instanceEntries={sidebarInstanceEntries}
-            showFavorites
-            {...(selectableUnavailableInstanceIds ? { selectableUnavailableInstanceIds } : {})}
-            {...(getProviderComplianceBlock ? { getProviderComplianceBlock } : {})}
-            {...(lockedDisabledInstanceIds
-              ? {
-                  disabledInstanceIds: lockedDisabledInstanceIds,
-                  getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
-                    gt(
-                      "{provider} is unavailable in this thread. Start a new thread to switch providers.",
-                      { provider: entry.displayName },
-                    ),
-                }
-              : {})}
-          />
-        )}
-
         <Combobox<string, boolean>
           inline
           items={allItemKeys}
@@ -1192,9 +1158,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             className={cn(
               "flex min-h-0 flex-1 flex-col overflow-hidden",
               agentScoped ? "bg-transparent" : "bg-muted/40",
-              showSidebar && "border-l border-border/70",
             )}
           >
+            {/* Top full-width search bar */}
             <ComboboxSearchInput
               ref={searchInputRef}
               placeholder={gt("Search models...")}
@@ -1287,340 +1253,297 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onTouchStart={(e) => e.stopPropagation()}
             />
 
-            {/* Always-visible logo-only Agent switcher (no text label or dropdown toggle) */}
-            {agentScoped && !isLocked && switchableScopedEntries.length > 1 ? (
-              <div
-                data-model-picker-agent-scope-bar="true"
-                className="flex shrink-0 items-center border-b border-border/55 bg-muted/20 px-2.5 py-1.5"
-              >
-                <div
-                  data-model-picker-agent-switcher-list="true"
-                  role="group"
-                  aria-label={gt("Switch provider")}
-                  className="flex flex-wrap items-center gap-1"
-                >
-                  {switchableScopedEntries.map((entry) => {
-                    const active = entry.instanceId === effectiveSelectedInstanceId;
-                    const brandLabel = resolveProviderEntryDisplayName(entry);
-                    const chipComplianceBlock =
-                      complianceBlockByInstance.get(entry.instanceId) ?? null;
-                    return (
-                      <Tooltip key={entry.instanceId}>
-                        <TooltipTrigger
-                          render={
-                            <button
-                              type="button"
-                              data-model-picker-agent-chip={entry.instanceId}
-                              data-model-picker-provider-blocked={
-                                chipComplianceBlock ? "true" : undefined
-                              }
-                              aria-label={
-                                chipComplianceBlock
-                                  ? (chipComplianceBlock.tooltip ??
-                                    `${brandLabel} · ${chipComplianceBlock.badgeText}`)
-                                  : brandLabel
-                              }
-                              aria-pressed={active}
-                              onClick={() => {
-                                handleSelectInstance(entry.instanceId);
-                              }}
-                              className={cn(
-                                "relative inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border outline-none transition-colors duration-100 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-                                chipComplianceBlock
-                                  ? "border-destructive/80 bg-destructive/8 opacity-55 ring-1 ring-inset ring-destructive/40 hover:bg-destructive/15 hover:opacity-85"
-                                  : active
-                                    ? "border-primary/55 bg-primary/14 opacity-100 ring-1 ring-inset ring-primary/25"
-                                    : "border-transparent bg-transparent opacity-70 hover:border-border/65 hover:bg-foreground/[0.07] hover:opacity-100",
-                              )}
-                            />
-                          }
-                        >
-                          <AgentBrandLogo
-                            provider={
-                              isDshProviderInstance({
-                                driverKind: entry.driverKind,
-                                displayName: entry.displayName,
-                                acpRegistryAgentId: entry.acpRegistryAgentId,
-                                instanceId: entry.instanceId,
-                              })
-                                ? "dsh"
-                                : entry.driverKind === "acpRegistry"
-                                  ? (resolveAcpAgentBrandKey({
-                                      agentId: entry.acpRegistryAgentId,
-                                      instanceId: entry.instanceId,
-                                      displayName: entry.displayName,
-                                    }) ??
-                                    (entry.acpRegistryAgentId ||
-                                      entry.displayName ||
-                                      entry.instanceId))
-                                  : entry.driverKind
-                            }
-                            size={16}
-                            {...(chipComplianceBlock ? { className: "grayscale" } : {})}
-                          />
-                        </TooltipTrigger>
-                        <TooltipPopup side="top">
-                          {chipComplianceBlock
-                            ? (chipComplianceBlock.tooltip ??
-                              `${brandLabel} · ${chipComplianceBlock.badgeText}`)
-                            : brandLabel}
-                        </TooltipPopup>
-                      </Tooltip>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
+            {/* Middle split body: left vertical Harness/Provider rail + right model list */}
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 flex-row overflow-hidden",
+                showSidebar && !fillDockedColumn && "min-h-[12rem]",
+              )}
+            >
+              {showSidebar && (
+                <ModelPickerSidebar
+                  selectedInstanceId={effectiveSelectedInstanceId}
+                  onSelectInstance={handleSelectInstance}
+                  onFocusSearch={focusSearchInput}
+                  instanceEntries={leftRailEntries}
+                  showFavorites={!agentScoped}
+                  agentScoped={agentScoped}
+                  {...(selectableUnavailableInstanceIds
+                    ? { selectableUnavailableInstanceIds }
+                    : {})}
+                  {...(getProviderComplianceBlock ? { getProviderComplianceBlock } : {})}
+                  {...(lockedDisabledInstanceIds
+                    ? {
+                        disabledInstanceIds: lockedDisabledInstanceIds,
+                        getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
+                          gt(
+                            "{provider} is unavailable in this thread. Start a new thread to switch providers.",
+                            { provider: entry.displayName },
+                          ),
+                      }
+                    : {})}
+                />
+              )}
 
-            {selectedComplianceBlock ? (
-              <div
-                data-model-picker-compliance-banner="true"
-                className="shrink-0 border-b border-destructive/45 bg-destructive/10 px-2.5 py-2"
-              >
-                <button
-                  type="button"
-                  data-pmx-agy-waiver-badge="true"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onRequestClose?.();
-                    selectedComplianceBlock.onOpenWaiver();
-                  }}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-destructive bg-background/95 px-2.5 py-1.5 text-left text-xs font-semibold text-destructive shadow-xs transition-colors hover:bg-destructive/10"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{selectedComplianceBlock.badgeText}</span>
-                  </span>
-                  <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
-
-            <ModelPickerList
-              listRef={modelListRef}
-              itemKeys={filteredItemKeys}
-              extraData={modelListExtraData}
-              estimatedItemSize={agentScoped ? 52 : MODEL_LIST_ESTIMATED_ITEM_SIZE}
-              agentScoped={agentScoped}
-              renderItem={({ item: modelKey, index }) => {
-                if (legacySection?.key === modelKey) {
-                  return (
-                    <ComboboxItem
-                      hideIndicator
-                      index={index}
-                      value={modelKey}
-                      aria-expanded={legacySection.isExpanded}
-                      data-model-picker-more-models="true"
-                      className={cn(
-                        "group w-full cursor-pointer",
-                        agentScoped && "rounded-lg px-2.5 py-2",
-                      )}
-                    >
-                      <span className="text-xs font-medium leading-snug text-muted-foreground group-hover:text-foreground group-data-highlighted:text-foreground">
-                        {legacySection.isExpanded
-                          ? gt("Show fewer models")
-                          : gt("More models ({count})", {
-                              count: legacySection.legacyModels.length,
-                            })}
-                      </span>
-                      <ChevronRightIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "ms-auto size-3.5 shrink-0 text-muted-foreground transition-transform",
-                          legacySection.isExpanded && "rotate-90",
-                        )}
-                      />
-                    </ComboboxItem>
-                  );
-                }
-                const subProviderSection = subProviderSectionByKey.get(modelKey);
-                if (subProviderSection) {
-                  const unavailable = subProviderSection.unavailableReason !== undefined;
-                  return (
-                    <ComboboxItem
-                      hideIndicator
-                      index={index}
-                      value={modelKey}
-                      disabled={unavailable}
-                      aria-expanded={unavailable ? undefined : subProviderSection.isExpanded}
-                      className="group w-full cursor-pointer"
-                    >
-                      <div className="min-w-0 flex-1 text-left">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <div className="min-w-0 truncate text-sm font-normal leading-snug">
-                            {subProviderSection.name}
-                          </div>
-                          {unavailable ? (
-                            <Badge variant="outline" size="sm">
-                              {gt("Unavailable", { $context: "backend cannot be used right now" })}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <div className="mt-1 text-xs font-normal leading-snug text-muted-foreground">
-                          {subProviderSection.unavailableReason ??
-                            gt("{count, plural, one {{count} model} other {{count} models}}", {
-                              count: subProviderSection.models.length,
-                            })}
-                        </div>
-                      </div>
-                      {unavailable ? null : (
-                        <ChevronRightIcon
-                          className={cn(
-                            "size-4 shrink-0 transition-transform",
-                            subProviderSection.isExpanded && "rotate-90",
-                          )}
-                        />
-                      )}
-                    </ComboboxItem>
-                  );
-                }
-                const model = filteredModelByKey.get(modelKey);
-                if (!model) {
-                  return null;
-                }
-                const disabledReason =
-                  getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
-                const modelEntry = entryByInstanceId.get(model.instanceId);
-                const complianceBlock = complianceBlockByInstance.get(model.instanceId) ?? null;
-                const sourceSubtitle = agentScoped
-                  ? formatModelSourceSubtitle({
-                      driverKind: model.driverKind,
-                      instanceDisplayName: model.instanceDisplayName,
-                      hasCustomDisplayName: modelEntry?.hasCustomDisplayName,
-                      subProvider: model.subProvider,
-                      isDefaultInstance: modelEntry?.isDefault,
-                    })
-                  : undefined;
-                if (complianceBlock) {
-                  const blockedSubtitle =
-                    sourceSubtitle ??
-                    (model.subProvider
-                      ? `${model.instanceDisplayName} · ${model.subProvider}`
-                      : model.instanceDisplayName);
-                  const blockedRow = (
-                    <ComboboxItem
-                      key={modelKey}
-                      hideIndicator
-                      selectedFill={false}
-                      index={index}
-                      value={modelKey}
-                      aria-disabled="true"
-                      data-model-row-blocked="true"
-                      data-model-row-scoped={agentScoped ? "true" : undefined}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {selectedComplianceBlock ? (
+                  <div
+                    data-model-picker-compliance-banner="true"
+                    className="shrink-0 border-b border-destructive/45 bg-destructive/10 px-2.5 py-2"
+                  >
+                    <button
+                      type="button"
+                      data-pmx-agy-waiver-badge="true"
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
                         onRequestClose?.();
-                        complianceBlock.onOpenWaiver();
+                        selectedComplianceBlock.onOpenWaiver();
                       }}
-                      className="group relative w-full !min-w-0 max-w-full cursor-not-allowed"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-destructive bg-background/95 px-2.5 py-1.5 text-left text-xs font-semibold text-destructive shadow-xs transition-colors hover:bg-destructive/10"
                     >
-                      <div
-                        className={cn(
-                          "flex min-w-0 flex-1 items-center gap-2 opacity-60",
-                          agentScoped && "py-1",
-                        )}
-                      >
-                        {agentScoped ? null : (
-                          <ProviderInstanceIcon
-                            driverKind={model.driverKind}
-                            displayName={model.instanceDisplayName}
-                            instanceId={model.instanceId}
-                            accentColor={model.instanceAccentColor}
-                            acpRegistryAgentId={model.acpRegistryAgentId}
-                            acpRegistryIconUrl={model.acpRegistryIconUrl}
-                            showBadge={badgedInstanceIds.has(model.instanceId)}
-                            className="size-4 grayscale"
-                            iconClassName="size-4"
-                            indicatorBackground="var(--popover)"
-                            badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
-                          />
-                        )}
-                        <div className="flex min-w-0 flex-1 flex-col text-left">
-                          <div className="min-w-0 truncate text-sm font-medium leading-snug text-muted-foreground">
-                            {getDisplayModelName(model)}
-                          </div>
-                          {blockedSubtitle ? (
-                            <span
-                              className={cn(
-                                "min-w-0 truncate leading-4 text-muted-foreground/75",
-                                agentScoped ? "mt-0.5 text-2xs" : "text-xs",
-                              )}
-                            >
-                              {blockedSubtitle}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <span
-                        data-pmx-agy-waiver-badge="true"
-                        className="ms-auto inline-flex shrink-0 cursor-pointer items-center rounded border border-destructive bg-background/95 px-1.5 py-0.5 text-2xs font-semibold leading-tight text-destructive shadow-xs"
-                      >
-                        {complianceBlock.badgeText}
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{selectedComplianceBlock.badgeText}</span>
                       </span>
-                    </ComboboxItem>
-                  );
-                  if (!complianceBlock.tooltip) {
-                    return blockedRow;
+                      <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
+
+                <ModelPickerList
+                  listRef={modelListRef}
+                  itemKeys={filteredItemKeys}
+                  extraData={modelListExtraData}
+                  estimatedItemSize={
+                    agentScoped ? MODEL_LIST_SCOPED_ITEM_SIZE : MODEL_LIST_ESTIMATED_ITEM_SIZE
                   }
-                  return (
-                    <Tooltip key={modelKey}>
-                      <TooltipTrigger render={blockedRow} />
-                      <TooltipPopup side="left" align="center">
-                        {complianceBlock.tooltip}
-                      </TooltipPopup>
-                    </Tooltip>
-                  );
-                }
-                return (
-                  <ModelListRow
-                    key={modelKey}
-                    index={index}
-                    slug={model.slug}
-                    name={model.name}
-                    subProvider={model.subProvider}
-                    instanceId={model.instanceId}
-                    driverKind={model.driverKind}
-                    providerDisplayName={model.instanceDisplayName}
-                    providerAccentColor={model.instanceAccentColor}
-                    acpRegistryAgentId={model.acpRegistryAgentId}
-                    acpRegistryIconUrl={model.acpRegistryIconUrl}
-                    isFavorite={favoritesSet.has(providerModelKey(model.instanceId, model.slug))}
-                    isSelected={
-                      selectedModelKeys !== undefined
-                        ? selectedModelKeySet.has(modelKey)
-                        : modelKey === activeModelKey
+                  agentScoped={agentScoped}
+                  fillHeight={fillDockedColumn}
+                  renderItem={({ item: modelKey, index }) => {
+                    if (legacySection?.key === modelKey) {
+                      return (
+                        <ComboboxItem
+                          hideIndicator
+                          index={index}
+                          value={modelKey}
+                          aria-expanded={legacySection.isExpanded}
+                          data-model-picker-more-models="true"
+                          className={cn(
+                            "group w-full cursor-pointer",
+                            agentScoped && "rounded-lg px-2.5 py-2",
+                          )}
+                        >
+                          <span className="text-xs font-medium leading-snug text-muted-foreground group-hover:text-foreground group-data-highlighted:text-foreground">
+                            {legacySection.isExpanded
+                              ? gt("Show fewer models")
+                              : gt("More models ({count})", {
+                                  count: legacySection.legacyModels.length,
+                                })}
+                          </span>
+                          <ChevronRightIcon
+                            aria-hidden="true"
+                            className={cn(
+                              "ms-auto size-3.5 shrink-0 text-muted-foreground transition-transform",
+                              legacySection.isExpanded && "rotate-90",
+                            )}
+                          />
+                        </ComboboxItem>
+                      );
                     }
-                    favoriteStarOnHover={
-                      effectiveSelectedInstanceId === "favorites" && !isSearching
+                    const subProviderSection = subProviderSectionByKey.get(modelKey);
+                    if (subProviderSection) {
+                      const unavailable = subProviderSection.unavailableReason !== undefined;
+                      return (
+                        <ComboboxItem
+                          hideIndicator
+                          index={index}
+                          value={modelKey}
+                          disabled={unavailable}
+                          aria-expanded={unavailable ? undefined : subProviderSection.isExpanded}
+                          className="group w-full cursor-pointer"
+                        >
+                          <div className="min-w-0 flex-1 text-left">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <div className="min-w-0 truncate text-sm font-normal leading-snug">
+                                {subProviderSection.name}
+                              </div>
+                              {unavailable ? (
+                                <Badge variant="outline" size="sm">
+                                  {gt("Unavailable", {
+                                    $context: "backend cannot be used right now",
+                                  })}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <div className="mt-1 text-xs font-normal leading-snug text-muted-foreground">
+                              {subProviderSection.unavailableReason ??
+                                gt("{count, plural, one {{count} model} other {{count} models}}", {
+                                  count: subProviderSection.models.length,
+                                })}
+                            </div>
+                          </div>
+                          {unavailable ? null : (
+                            <ChevronRightIcon
+                              className={cn(
+                                "size-4 shrink-0 transition-transform",
+                                subProviderSection.isExpanded && "rotate-90",
+                              )}
+                            />
+                          )}
+                        </ComboboxItem>
+                      );
                     }
-                    showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
-                    showNewBadge={model.badge === "new"}
-                    unavailable={model.isUnavailable === true}
-                    jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
-                    disabledReason={disabledReason}
-                    agentScoped={agentScoped}
-                    sourceSubtitle={sourceSubtitle}
-                    onToggleFavorite={toggleFavorite}
-                  />
-                );
-              }}
-            />
-            <ModelPickerProviderNotices
-              setupEntries={providerSetupEntries}
-              updateRequiredNotices={updateRequiredNotices}
-              emptyLabel={
-                effectiveSelectedInstanceId === "favorites" && !isSearching
-                  ? gt("No favorites yet")
-                  : workspaceModelsScanning
-                    ? gt("Searching project models...")
-                    : gt("No models found")
-              }
-              onRequestClose={onRequestClose}
-              onOpenProviderSetup={onOpenProviderSetup}
-            />
-            {props.listFooter}
+                    const model = filteredModelByKey.get(modelKey);
+                    if (!model) {
+                      return null;
+                    }
+                    const disabledReason =
+                      getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                    const modelEntry = entryByInstanceId.get(model.instanceId);
+                    const complianceBlock = complianceBlockByInstance.get(model.instanceId) ?? null;
+                    const sourceSubtitle = agentScoped
+                      ? formatModelSourceSubtitle({
+                          driverKind: model.driverKind,
+                          instanceDisplayName: model.instanceDisplayName,
+                          hasCustomDisplayName: modelEntry?.hasCustomDisplayName,
+                          subProvider: model.subProvider,
+                          isDefaultInstance: modelEntry?.isDefault,
+                        })
+                      : undefined;
+                    if (complianceBlock) {
+                      const blockedSubtitle =
+                        sourceSubtitle ??
+                        (model.subProvider
+                          ? `${model.instanceDisplayName} · ${model.subProvider}`
+                          : model.instanceDisplayName);
+                      const blockedRow = (
+                        <ComboboxItem
+                          key={modelKey}
+                          hideIndicator
+                          selectedFill={false}
+                          index={index}
+                          value={modelKey}
+                          aria-disabled="true"
+                          data-model-row-blocked="true"
+                          data-model-row-scoped={agentScoped ? "true" : undefined}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onRequestClose?.();
+                            complianceBlock.onOpenWaiver();
+                          }}
+                          className="group relative w-full !min-w-0 max-w-full cursor-not-allowed"
+                        >
+                          <div
+                            className={cn(
+                              "flex min-w-0 flex-1 items-center gap-2 opacity-60",
+                              agentScoped && "py-1",
+                            )}
+                          >
+                            {agentScoped ? null : (
+                              <ProviderInstanceIcon
+                                driverKind={model.driverKind}
+                                displayName={model.instanceDisplayName}
+                                instanceId={model.instanceId}
+                                accentColor={model.instanceAccentColor}
+                                acpRegistryAgentId={model.acpRegistryAgentId}
+                                acpRegistryIconUrl={model.acpRegistryIconUrl}
+                                showBadge={badgedInstanceIds.has(model.instanceId)}
+                                className="size-4 grayscale"
+                                iconClassName="size-4"
+                                indicatorBackground="var(--popover)"
+                                badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
+                              />
+                            )}
+                            <div className="flex min-w-0 flex-1 flex-col text-left">
+                              <div className="min-w-0 truncate text-sm font-medium leading-snug text-muted-foreground">
+                                {getDisplayModelName(model)}
+                              </div>
+                              {blockedSubtitle ? (
+                                <span
+                                  className={cn(
+                                    "min-w-0 truncate leading-4 text-muted-foreground/75",
+                                    agentScoped ? "mt-0.5 text-2xs" : "text-xs",
+                                  )}
+                                >
+                                  {blockedSubtitle}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <span
+                            data-pmx-agy-waiver-badge="true"
+                            className="ms-auto inline-flex shrink-0 cursor-pointer items-center rounded border border-destructive bg-background/95 px-1.5 py-0.5 text-2xs font-semibold leading-tight text-destructive shadow-xs"
+                          >
+                            {complianceBlock.badgeText}
+                          </span>
+                        </ComboboxItem>
+                      );
+                      if (!complianceBlock.tooltip) {
+                        return blockedRow;
+                      }
+                      return (
+                        <Tooltip key={modelKey}>
+                          <TooltipTrigger render={blockedRow} />
+                          <TooltipPopup side="left" align="center">
+                            {complianceBlock.tooltip}
+                          </TooltipPopup>
+                        </Tooltip>
+                      );
+                    }
+                    return (
+                      <ModelListRow
+                        key={modelKey}
+                        index={index}
+                        slug={model.slug}
+                        name={model.name}
+                        subProvider={model.subProvider}
+                        instanceId={model.instanceId}
+                        driverKind={model.driverKind}
+                        providerDisplayName={model.instanceDisplayName}
+                        providerAccentColor={model.instanceAccentColor}
+                        acpRegistryAgentId={model.acpRegistryAgentId}
+                        acpRegistryIconUrl={model.acpRegistryIconUrl}
+                        isFavorite={favoritesSet.has(
+                          providerModelKey(model.instanceId, model.slug),
+                        )}
+                        isSelected={
+                          selectedModelKeys !== undefined
+                            ? selectedModelKeySet.has(modelKey)
+                            : modelKey === activeModelKey
+                        }
+                        favoriteStarOnHover={
+                          effectiveSelectedInstanceId === "favorites" && !isSearching
+                        }
+                        showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
+                        showNewBadge={model.badge === "new"}
+                        unavailable={model.isUnavailable === true}
+                        jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
+                        disabledReason={disabledReason}
+                        agentScoped={agentScoped}
+                        sourceSubtitle={sourceSubtitle}
+                        onToggleFavorite={toggleFavorite}
+                      />
+                    );
+                  }}
+                />
+                <ModelPickerProviderNotices
+                  setupEntries={providerSetupEntries}
+                  updateRequiredNotices={updateRequiredNotices}
+                  emptyLabel={
+                    effectiveSelectedInstanceId === "favorites" && !isSearching
+                      ? gt("No favorites yet")
+                      : workspaceModelsScanning
+                        ? gt("Searching project models...")
+                        : gt("No models found")
+                  }
+                  onRequestClose={onRequestClose}
+                  onOpenProviderSetup={onOpenProviderSetup}
+                />
+                {props.listFooter}
+              </div>
+            </div>
           </div>
         </Combobox>
       </div>

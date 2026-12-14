@@ -3700,14 +3700,13 @@ export default function ChatView(props: ChatViewProps) {
     ]
       .filter((part) => part !== null)
       .join(" · ") || null;
-  // The end of the timeline holds the thread's present and next turns: what it is doing now,
-  // its lifecycle status, guest messages awaiting you, then your queued messages.
+  // The end of the timeline holds the thread's present turn status & guest messages awaiting you;
+  // queued user messages stay pinned directly above the composer so scrolling never hides them.
   const timelineFooter =
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
-    pendingGuestMessageCount === 0 &&
-    !hasQueuedTurns ? null : (
+    pendingGuestMessageCount === 0 ? null : (
       <>
         {pendingHandoff === null ? null : (
           <div className="chat-content-lane">
@@ -3734,7 +3733,6 @@ export default function ChatView(props: ChatViewProps) {
             onFileOpen={openFileAttachmentStable}
           />
         ) : null}
-        {hasQueuedTurns ? queuedRunsControl : null}
       </>
     );
 
@@ -4523,7 +4521,7 @@ export default function ChatView(props: ChatViewProps) {
         >
           {isDraftHeroState ? (
             <div
-              className="pointer-events-none flex min-h-0 flex-1 flex-col items-center justify-center px-6 pt-8 pb-4"
+              className="pointer-events-none flex min-h-0 flex-1 flex-col items-center justify-center ps-6 pe-[calc(1.5rem+var(--pmx-chat-collision-inset-end,0px))] pt-8 pb-4"
               style={
                 forceExpandedMobileComposer
                   ? { viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME }
@@ -4583,6 +4581,14 @@ export default function ChatView(props: ChatViewProps) {
                     threadKey={activeThreadKey ?? threadId}
                     className="mb-2"
                   />
+                ) : null}
+                {hasQueuedTurns ? (
+                  <div
+                    data-chat-pinned-queue="true"
+                    className="pointer-events-auto relative z-20 mb-2"
+                  >
+                    {queuedRunsControl}
+                  </div>
                 ) : null}
                 <div className="relative">
                   <ComposerSurface.Shell
@@ -4783,6 +4789,7 @@ export default function ChatView(props: ChatViewProps) {
                             onFileOpen={openFileAttachmentStable}
                             editingQueuedAttachments={queuedRunEdit.editingAttachments}
                             onRemoveEditingQueuedAttachment={queuedRunEdit.removeEditingAttachment}
+                            hasPinnedQueueAbove={hasQueuedTurns}
                             contextWindow={activeContextWindow}
                           />
                         )}
@@ -5053,6 +5060,7 @@ export default function ChatView(props: ChatViewProps) {
         stageRef={mainCanvasStageRef}
         widthPx={chatWidthController.widthPx}
         settingMode={settings.chatWidth}
+        overviewOpen={threadPanelOpen && !rightPanelMaximized}
         onCommitWidthPx={chatWidthController.commitWidthPx}
         disabled={embedded || rightPanelMaximized}
       />

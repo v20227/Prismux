@@ -23,9 +23,16 @@ export interface ResolveLinkTargetInput {
 }
 
 export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTarget {
-  // 中键点击强制使用外部系统默认浏览器，左键完全按用户的「链接打开方式」设置直达（不再用 Cmd/Ctrl 强制改道产生歧义）。
+  // 中键点击强制使用外部系统默认浏览器；
+  // 左键按用户「链接打开方式」设置直达，按住 Ctrl / ⌘ 时双向反向切换（内置 <-> 系统默认）。
   if (input.event.button === 1) return "system";
-  if (input.preference !== "app") return "system";
+  const inverted = input.event.metaKey || input.event.ctrlKey;
+  const desired: BrowserLinkTarget = inverted
+    ? input.preference === "app"
+      ? "system"
+      : "app"
+    : input.preference;
+  if (desired !== "app") return "system";
   if (!input.canOpenInApp) return "system";
   if (!isWebUrl(input.url)) return "system";
   return "app";

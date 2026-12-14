@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
-import { createModelCapabilities, DEFAULT_VARIANT_CHOICE_ID } from "@prismux/core-shared/model";
+import { createModelCapabilities } from "@prismux/core-shared/model";
 import {
   brokenVersionDetail,
   noCompatibilityPolicy,
@@ -192,47 +192,28 @@ function titleCaseSlug(value: string): string {
 }
 
 function reasoningVariantLabel(value: string): string {
-  return value === "xhigh" ? "Extra High" : titleCaseSlug(value);
+  const lowered = value.trim().toLowerCase();
+  if (lowered === "xhigh") return "Extra High";
+  if (lowered === "persistent") return "Persistent";
+  return titleCaseSlug(value);
 }
 
-function inferDefaultVariant(
-  providerID: string,
-  variants: ReadonlyArray<string>,
-): string | undefined {
-  if (variants.length === 1) {
-    return variants[0];
-  }
-  if (providerID === "anthropic" || providerID.startsWith("google")) {
-    return variants.includes("high") ? "high" : undefined;
-  }
-  if (providerID === "openai" || providerID === "opencode" || providerID === "opencode-go") {
-    return variants.includes("medium") ? "medium" : variants.includes("high") ? "high" : undefined;
-  }
-  return undefined;
-}
-
-/** Without an inferable default, a Default choice lets the user go back to sending no variant. */
+/** Surface ONLY the real upstream variants declared by OpenCode without fabricating defaults. */
 function openCodeVariantDescriptors(
-  providerID: string,
+  _providerID: string,
   variants: ReadonlyArray<string>,
 ): Array<ProviderOptionDescriptor> {
   if (variants.length === 0) return [];
-  const inferred = inferDefaultVariant(providerID, variants);
   const options = variants.map((id) => ({
     id,
     label: reasoningVariantLabel(id),
-    ...(id === inferred ? { isDefault: true } : {}),
   }));
   return [
     {
       id: "variant",
       label: "Reasoning",
       type: "select",
-      options:
-        inferred === undefined
-          ? [{ id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" }, ...options]
-          : options,
-      currentValue: inferred ?? DEFAULT_VARIANT_CHOICE_ID,
+      options,
     },
   ];
 }
@@ -241,31 +222,10 @@ function inferDefaultAgent(agents: ReadonlyArray<Agent>): string | undefined {
   return agents.find((agent) => agent.name === "build")?.name ?? agents[0]?.name ?? undefined;
 }
 
+// Never fabricate fake reasoning variants for custom/unprobed OpenCode models; keep empty until
+// the server reports concrete `variants` or the user explicitly configures options on a custom model.
 const DEFAULT_OPENCODE_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabilities({
-  optionDescriptors: [
-    {
-      id: "variant",
-      label: "Reasoning",
-      type: "select",
-      options: [
-        { id: "low", label: "Low" },
-        { id: "medium", label: "Medium", isDefault: true },
-        { id: "high", label: "High" },
-        { id: "xhigh", label: "Extra High" },
-      ],
-      currentValue: "medium",
-    },
-    {
-      id: "agent",
-      label: "Agent",
-      type: "select",
-      options: [
-        { id: "build", label: "Build", isDefault: true },
-        { id: "plan", label: "Plan" },
-      ],
-      currentValue: "build",
-    },
-  ],
+  optionDescriptors: [],
 });
 
 function openCodeCapabilitiesForModel(input: {

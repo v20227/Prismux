@@ -125,9 +125,7 @@ export function buildAntigravityModelsFromSession(
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
         capabilities:
-          observed === undefined
-            ? thinkingCapabilities(currentThinking, false)
-            : thinkingCapabilities(observed, true),
+          observed === undefined ? EMPTY_MODEL_CAPABILITIES : thinkingCapabilities(observed, true),
       },
     ];
   });

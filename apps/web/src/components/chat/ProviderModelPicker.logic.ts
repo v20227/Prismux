@@ -7,6 +7,12 @@ import type { ModelEsque } from "./providerIconUtils";
 export { orderProviderInstanceEntries };
 
 export const DEFAULT_AGENT_SCOPED_VISIBLE_MODELS = 10;
+/**
+ * Maximum number of model rows displayed simultaneously before scrolling kicks in.
+ * Lists with `<= 5` items render every row completely with zero clipping; lists with
+ * `> 5` items cap the scroll viewport at 5 full rows.
+ */
+export const MODEL_PICKER_VISIBLE_MODEL_LIMIT = 5;
 
 /**
  * Orders a single provider instance's models according to `providerModelPreferences[instanceId].modelOrder`,

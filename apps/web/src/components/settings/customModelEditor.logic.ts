@@ -46,6 +46,17 @@ const EFFORT_CHOICES = [
   { id: "xhigh", label: msg("Extra High", { $context: "reasoning level" }) },
 ] as const;
 
+const CODEX_EFFORT_CHOICES = [
+  { id: "minimal", label: msg("Minimal", { $context: "reasoning level" }) },
+  { id: "low", label: msg("Low", { $context: "reasoning level" }) },
+  { id: "medium", label: msg("Medium", { $context: "reasoning level" }), isDefault: true },
+  { id: "high", label: msg("High", { $context: "reasoning level" }) },
+  { id: "xhigh", label: msg("Extra High", { $context: "reasoning level" }) },
+  { id: "max", label: msg("Max", { $context: "reasoning level" }) },
+  { id: "ultra", label: msg("Ultra", { $context: "reasoning level" }) },
+  { id: "persistent", label: msg("Persistent", { $context: "reasoning level" }) },
+] as const;
+
 export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
   Record<ProviderDriverKind, ReadonlyArray<DescriptorPreset>>
 > = {
@@ -54,7 +65,7 @@ export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
       id: "reasoningEffort",
       label: msg("Reasoning", { $context: "model option name" }),
       type: "select",
-      choices: EFFORT_CHOICES,
+      choices: CODEX_EFFORT_CHOICES,
     },
     {
       id: "serviceTier",

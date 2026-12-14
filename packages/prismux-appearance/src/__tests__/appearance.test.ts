@@ -6245,4 +6245,52 @@ describe("Light, Dark & Liquid Glass accent color propagation & WCAG contrast", 
       /html:is\(\[data-pmx-occluded="1"\],\s*\[data-pmx-window-blurred="1"\]\) \.pmx-theme-pill \.dtp-track \*/,
     );
   });
+
+  it("supports Codex persistent effort tier with dense layout and never fabricates stops when options is explicitly empty", () => {
+    const emptyResolved = normalizeReasoningEffortOptions([], "openai");
+    assert.deepEqual(emptyResolved, []);
+
+    const emptyHtml = renderToStaticMarkup(
+      createElement(PrismuxReasoningEffortSlider, {
+        options: [],
+        value: "",
+        onChange: () => {},
+        modelId: "gpt-6.3-astra",
+        provider: "codex",
+      }),
+    );
+    assert.equal(emptyHtml, "");
+
+    const codexOptions = [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra",
+      "persistent",
+    ];
+    const normalized = normalizeReasoningEffortOptions(codexOptions, "openai");
+    assert.equal(normalized.length, 9);
+    assert.equal(normalized.at(-1)?.value, "persistent");
+    assert.equal(normalized.at(-1)?.label, "Persistent");
+    assert.equal(normalized.at(-1)?.shortLabel, "Persistent");
+
+    const denseHtml = renderToStaticMarkup(
+      createElement(PrismuxReasoningEffortSlider, {
+        options: codexOptions.map((value) =>
+          value === "persistent" ? { value, label: "Persistent", shortLabel: "Persist" } : value,
+        ),
+        value: "persistent",
+        onChange: () => {},
+        modelId: "gpt-6.3-astra",
+        provider: "codex",
+      }),
+    );
+    assert.ok(denseHtml.includes('data-pmx-re-dense="1"'));
+    assert.ok(denseHtml.includes("Persistent"));
+    assert.ok(denseHtml.includes("Persist"));
+  });
 });

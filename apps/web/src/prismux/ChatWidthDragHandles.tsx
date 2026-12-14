@@ -11,15 +11,18 @@ import {
 import { createPortal } from "react-dom";
 
 import {
+  CHAT_OVERVIEW_COLLISION_GAP_PX,
   CHAT_RAIL_HANDLE_WIDTH_PX,
   CHAT_WIDTH_KEYBOARD_STEP_PX,
   DEFAULT_CHAT_CONTENT_MAX_WIDTH_PX,
   MAX_CHAT_CONTENT_WIDTH_PX,
   MIN_CHAT_CONTENT_WIDTH_PX,
+  OVERVIEW_FALLBACK_RIGHT_OCCUPANCY_PX,
+  computeCollisionAwareDragWidth,
   computeRailHandleOffsets,
-  computeSymmetricDragWidth,
-  measureAvailableColumnWidth,
+  resolveChatCollisionLayout,
   resolveChatContentMaxWidthCss,
+  type ChatCollisionLayoutResult,
   type ChatWidthSettingMode,
 } from "./chatWidthController";
 
@@ -30,6 +33,8 @@ export interface ChatWidthDragHandlesProps {
   readonly widthPx: number;
   /** Optional T3 `chatWidth` setting fallback (`comfortable` / `wide` / `full`). */
   readonly settingMode?: ChatWidthSettingMode;
+  /** Whether the floating right-side overview panel is currently open inside this stage. */
+  readonly overviewOpen?: boolean;
   /** Commits the finalized pixel width (`0` resets to default). */
   readonly onCommitWidthPx: (nextWidthPx: number) => void;
   /** Disabled for embedded split/side chats or maximized right panels. */
@@ -62,28 +67,111 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
   stageRef,
   widthPx,
   settingMode,
+  overviewOpen = false,
   onCommitWidthPx,
   disabled = false,
 }: ChatWidthDragHandlesProps) {
   const leftHandleRef = useRef<HTMLDivElement | null>(null);
   const rightHandleRef = useRef<HTMLDivElement | null>(null);
   const draggingSideRef = useRef<"left" | "right" | null>(null);
+  const liveDragWidthPxRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const resetBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const observedColumnRef = useRef<HTMLElement | null>(null);
   const observedParentRef = useRef<HTMLElement | null>(null);
+  const observedOverviewRef = useRef<HTMLElement | null>(null);
   const [draggingSide, setDraggingSide] = useState<"left" | "right" | null>(null);
   const [badge, setBadge] = useState<ActiveBadgeState | null>(null);
 
   const resolveStage = useCallback((): HTMLElement | null => {
     return (
       stageRef.current ??
-      leftHandleRef.current?.closest<HTMLElement>('[data-pmx-inner-stage="1"]') ??
+      leftHandleRef.current?.closest<HTMLElement>(
+        '[data-pmx-inner-stage="1"], [data-pmx-split-inner-stage="1"]',
+      ) ??
       leftHandleRef.current?.parentElement ??
       null
     );
   }, [stageRef]);
+
+  const measureCollisionEnvironment = useCallback(
+    (
+      stage: HTMLElement,
+      column: HTMLElement | null,
+    ): {
+      readonly stageRect: DOMRect;
+      readonly safeLeftMarginPx: number;
+      readonly overviewEl: HTMLElement | null;
+      readonly overviewLeftInStagePx: number | null;
+    } => {
+      const stageRect = stage.getBoundingClientRect();
+      const stageW = stageRect.width || stage.clientWidth;
+      // Read ONLY paddingLeft (never paddingRight) so collisionInsetEndPx never forms a feedback loop.
+      let safeLeftMarginPx = stageW >= 640 ? 48 : 12;
+      const laneParent = column?.parentElement;
+      if (laneParent && typeof getComputedStyle === "function") {
+        const padLeft = Number.parseFloat(getComputedStyle(laneParent).paddingLeft);
+        if (Number.isFinite(padLeft) && padLeft >= 8) {
+          safeLeftMarginPx = Math.round(padLeft);
+        }
+      }
+      const overviewEl = overviewOpen
+        ? stage.querySelector<HTMLElement>('[data-overview-floating-shell="true"]')
+        : null;
+      let overviewLeftInStagePx: number | null = null;
+      if (overviewOpen && stageW > 0) {
+        if (overviewEl) {
+          const ovRect = overviewEl.getBoundingClientRect();
+          if (ovRect.width > 0) {
+            overviewLeftInStagePx = ovRect.left - stageRect.left;
+          }
+        }
+        if (overviewLeftInStagePx === null) {
+          overviewLeftInStagePx = Math.max(0, stageW - OVERVIEW_FALLBACK_RIGHT_OCCUPANCY_PX);
+        }
+      }
+      return { stageRect, safeLeftMarginPx, overviewEl, overviewLeftInStagePx };
+    },
+    [overviewOpen],
+  );
+
+  const applyCollisionLayoutToStage = useCallback(
+    (
+      stage: HTMLElement,
+      column: HTMLElement | null,
+      preferredOverride?: number,
+    ): ChatCollisionLayoutResult => {
+      const env = measureCollisionEnvironment(stage, column);
+      const effectivePreferred =
+        preferredOverride !== undefined
+          ? preferredOverride
+          : (liveDragWidthPxRef.current ?? widthPx);
+      const layout = resolveChatCollisionLayout({
+        stageWidthPx: env.stageRect.width || stage.clientWidth,
+        safeLeftMarginPx: env.safeLeftMarginPx,
+        preferredWidthPx: effectivePreferred,
+        settingMode,
+        overviewLeftInStagePx: env.overviewLeftInStagePx,
+        overviewGapPx: CHAT_OVERVIEW_COLLISION_GAP_PX,
+      });
+
+      const stageWidthCss =
+        layout.isCompressed || liveDragWidthPxRef.current !== null
+          ? `min(100%, ${Math.max(MIN_CHAT_CONTENT_WIDTH_PX, layout.effectiveWidthPx)}px)`
+          : resolveChatContentMaxWidthCss(effectivePreferred, settingMode);
+      // If compressed below 480px inside a tight corridor, honor the exact corridor width.
+      const finalWidthCss = layout.isCompressed
+        ? `min(100%, ${layout.effectiveWidthPx}px)`
+        : stageWidthCss;
+
+      stage.style.setProperty("--pmx-chat-content-max-width", finalWidthCss);
+      stage.style.setProperty("--chat-content-max-width", finalWidthCss);
+      stage.style.setProperty("--pmx-chat-collision-inset-end", `${layout.collisionInsetEndPx}px`);
+      return layout;
+    },
+    [measureCollisionEnvironment, settingMode, widthPx],
+  );
 
   const syncRailPositions = useCallback(() => {
     const stage = resolveStage();
@@ -92,6 +180,7 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
     if (!stage || !leftEl || !rightEl) return;
 
     const column = findTrackedColumn(stage);
+    const env = measureCollisionEnvironment(stage, column);
     const observer = resizeObserverRef.current;
     if (observer && column !== observedColumnRef.current) {
       if (observedColumnRef.current) {
@@ -109,6 +198,17 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
         }
       }
     }
+    if (observer && env.overviewEl !== observedOverviewRef.current) {
+      if (observedOverviewRef.current) {
+        observer.unobserve(observedOverviewRef.current);
+      }
+      observedOverviewRef.current = env.overviewEl;
+      if (env.overviewEl) {
+        observer.observe(env.overviewEl);
+      }
+    }
+
+    const layout = applyCollisionLayoutToStage(stage, column);
 
     if (!column) {
       leftEl.style.display = "none";
@@ -135,7 +235,12 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
     leftEl.style.right = "auto";
     rightEl.style.left = `${offsets.rightX}px`;
     rightEl.style.right = "auto";
-  }, [resolveStage]);
+    if (layout.isRightBlocked) {
+      rightEl.dataset.collisionBlocked = "1";
+    } else {
+      delete rightEl.dataset.collisionBlocked;
+    }
+  }, [applyCollisionLayoutToStage, measureCollisionEnvironment, resolveStage]);
 
   // Keep rail handles glued to column edges across window, sidebar, right-panel, and width changes.
   // Uses `useEffect` (not `useLayoutEffect`) so ancestor `stageRef` (e.g. `PrismuxStageFrame.innerRef`)
@@ -159,6 +264,16 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       observer = new ResizeObserver(scheduleSync);
       resizeObserverRef.current = observer;
       observer.observe(stage);
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (overviewOpen && typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(() => {
+        if (!observedOverviewRef.current) {
+          scheduleSync();
+        }
+      });
+      mutationObserver.observe(stage, { childList: true, subtree: true });
     }
 
     syncRailPositions();
@@ -205,15 +320,18 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
       if (animRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(animRaf);
       observer?.disconnect();
+      mutationObserver?.disconnect();
       resizeObserverRef.current = null;
       observedColumnRef.current = null;
       observedParentRef.current = null;
+      observedOverviewRef.current = null;
+      stage.style.setProperty("--pmx-chat-collision-inset-end", "0px");
       window.removeEventListener("resize", scheduleSync);
       document.removeEventListener("transitionstart", onTransitionStart, true);
       document.removeEventListener("transitionend", onTransitionEnd, true);
       document.removeEventListener("transitioncancel", onTransitionEnd, true);
     };
-  }, [disabled, resolveStage, syncRailPositions, widthPx, settingMode]);
+  }, [disabled, overviewOpen, resolveStage, syncRailPositions, widthPx, settingMode]);
 
   useEffect(() => {
     return () => {
@@ -250,19 +368,26 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       ev.preventDefault();
       ev.stopPropagation();
       const stage = resolveStage();
+      liveDragWidthPxRef.current = null;
       const defaultCss = resolveChatContentMaxWidthCss(0, settingMode);
-      if (stage) {
-        stage.style.setProperty("--pmx-chat-content-max-width", defaultCss);
-        stage.style.setProperty("--chat-content-max-width", defaultCss);
-      }
       document.documentElement.style.setProperty("--pmx-chat-content-max-width", defaultCss);
+      if (stage) {
+        applyCollisionLayoutToStage(stage, findTrackedColumn(stage), 0);
+      }
       onCommitWidthPx(0);
       flashResetBadge(ev.clientX, ev.clientY);
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(syncRailPositions);
       }
     },
-    [flashResetBadge, onCommitWidthPx, resolveStage, settingMode, syncRailPositions],
+    [
+      applyCollisionLayoutToStage,
+      flashResetBadge,
+      onCommitWidthPx,
+      resolveStage,
+      settingMode,
+      syncRailPositions,
+    ],
   );
 
   const handlePointerDown = useCallback(
@@ -283,17 +408,30 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       const pointerId = ev.pointerId;
       const initialButtons = ev.buttons;
       const column = findTrackedColumn(stage);
-      const availableInnerW = measureAvailableColumnWidth(stage, column);
-      const measuredColumnW = column?.getBoundingClientRect().width ?? 0;
-      const fallbackStartW =
-        widthPx >= MIN_CHAT_CONTENT_WIDTH_PX
-          ? Math.min(widthPx, availableInnerW)
-          : Math.min(DEFAULT_CHAT_CONTENT_MAX_WIDTH_PX, availableInnerW);
-      const startW = measuredColumnW >= 240 ? Math.round(measuredColumnW) : fallbackStartW;
+      const startEnv = measureCollisionEnvironment(stage, column);
+      const startLayout = resolveChatCollisionLayout({
+        stageWidthPx: startEnv.stageRect.width || stage.clientWidth,
+        safeLeftMarginPx: startEnv.safeLeftMarginPx,
+        preferredWidthPx: widthPx,
+        settingMode,
+        overviewLeftInStagePx: startEnv.overviewLeftInStagePx,
+        overviewGapPx: CHAT_OVERVIEW_COLLISION_GAP_PX,
+      });
+      const columnRect = column?.getBoundingClientRect() ?? null;
+      const measuredColumnW = columnRect?.width ?? 0;
+      const startW =
+        measuredColumnW >= 240 ? Math.round(measuredColumnW) : startLayout.effectiveWidthPx;
+      const startLeftInStage =
+        columnRect && measuredColumnW >= 240
+          ? columnRect.left - startEnv.stageRect.left
+          : startLayout.leftPx;
+      const startRightInStage = startLeftInStage + startW;
+      const wasCompressedAtStart = startLayout.isCompressed;
       const startX = ev.clientX;
       let moveClientX = ev.clientX;
       let moveClientY = ev.clientY;
       let latestTargetPx = startW;
+      let latestHitRightWall = false;
       let didMove = false;
       let moveRaf = 0;
       let finished = false;
@@ -314,25 +452,31 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
 
       const applyLiveFrame = () => {
         moveRaf = 0;
-        const liveAvailableW = measureAvailableColumnWidth(stage, column);
-        const { targetPx, pct } = computeSymmetricDragWidth({
+        const liveEnv = measureCollisionEnvironment(stage, column);
+        const { targetPx, pct, hitRightWall } = computeCollisionAwareDragWidth({
           side,
-          startWidthPx: startW,
+          stageWidthPx: liveEnv.stageRect.width || stage.clientWidth,
+          safeLeftMarginPx: liveEnv.safeLeftMarginPx,
+          overviewLeftInStagePx: liveEnv.overviewLeftInStagePx,
+          startLeftPx: startLeftInStage,
+          startRightPx: startRightInStage,
           deltaX: moveClientX - startX,
-          containerInnerWidthPx: liveAvailableW,
+          overviewGapPx: CHAT_OVERVIEW_COLLISION_GAP_PX,
         });
         latestTargetPx = targetPx;
-        const liveCss = resolveChatContentMaxWidthCss(targetPx, settingMode);
-        stage.style.setProperty("--pmx-chat-content-max-width", liveCss);
-        stage.style.setProperty("--chat-content-max-width", liveCss);
-        document.documentElement.style.setProperty("--pmx-chat-content-max-width", liveCss);
+        latestHitRightWall = hitRightWall;
+        liveDragWidthPxRef.current = targetPx;
+        applyCollisionLayoutToStage(stage, column, targetPx);
         const hr = handleEl.getBoundingClientRect();
         handleEl.style.setProperty("--pmx-rail-y", `${Math.round(moveClientY - hr.top)}px`);
         syncRailPositions();
         setBadge({
           left: moveClientX,
           top: Math.max(40, moveClientY - 12),
-          text: `对话宽度 ${targetPx}px · ${pct}%`,
+          text:
+            hitRightWall && side === "right"
+              ? `对话宽度 ${targetPx}px · 已贴近概览（可拖左侧加宽）`
+              : `对话宽度 ${targetPx}px · ${pct}%`,
         });
       };
 
@@ -355,6 +499,7 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
         document.body.style.userSelect = prevBodyUserSelect;
         document.body.style.cursor = prevBodyCursor;
         draggingSideRef.current = null;
+        liveDragWidthPxRef.current = null;
         setDraggingSide(null);
         setBadge(null);
         dragCleanupRef.current = null;
@@ -370,10 +515,18 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
         if (!didMove) {
           return;
         }
+        // If the lane was temporarily compressed by a side panel + overview and dragging the right
+        // handle hit the wall without changing width, preserve the user's original stored preference.
+        if (wasCompressedAtStart && latestHitRightWall && latestTargetPx === startW) {
+          applyCollisionLayoutToStage(stage, column);
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(syncRailPositions);
+          }
+          return;
+        }
         const committedCss = resolveChatContentMaxWidthCss(latestTargetPx, settingMode);
-        stage.style.setProperty("--pmx-chat-content-max-width", committedCss);
-        stage.style.setProperty("--chat-content-max-width", committedCss);
         document.documentElement.style.setProperty("--pmx-chat-content-max-width", committedCss);
+        applyCollisionLayoutToStage(stage, column, latestTargetPx);
         onCommitWidthPx(latestTargetPx);
         if (typeof requestAnimationFrame === "function") {
           requestAnimationFrame(syncRailPositions);
@@ -422,7 +575,15 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       window.addEventListener("pointercancel", onCancel, true);
       window.addEventListener("blur", onCancel);
     },
-    [onCommitWidthPx, resolveStage, settingMode, syncRailPositions, widthPx],
+    [
+      applyCollisionLayoutToStage,
+      measureCollisionEnvironment,
+      onCommitWidthPx,
+      resolveStage,
+      settingMode,
+      syncRailPositions,
+      widthPx,
+    ],
   );
 
   const handleKeyDown = useCallback(
@@ -436,16 +597,46 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       ev.preventDefault();
       const stage = resolveStage();
       const column = stage ? findTrackedColumn(stage) : null;
-      const availableW = stage
-        ? measureAvailableColumnWidth(stage, column)
-        : MAX_CHAT_CONTENT_WIDTH_PX;
-      const measuredW = column?.getBoundingClientRect().width ?? 0;
+      if (stage) {
+        const env = measureCollisionEnvironment(stage, column);
+        const layout = resolveChatCollisionLayout({
+          stageWidthPx: env.stageRect.width || stage.clientWidth,
+          safeLeftMarginPx: env.safeLeftMarginPx,
+          preferredWidthPx: widthPx,
+          settingMode,
+          overviewLeftInStagePx: env.overviewLeftInStagePx,
+          overviewGapPx: CHAT_OVERVIEW_COLLISION_GAP_PX,
+        });
+        const expand =
+          (side === "right" && ev.key === "ArrowRight") ||
+          (side === "left" && ev.key === "ArrowLeft");
+        const deltaX =
+          side === "left"
+            ? expand
+              ? -CHAT_WIDTH_KEYBOARD_STEP_PX
+              : CHAT_WIDTH_KEYBOARD_STEP_PX
+            : expand
+              ? CHAT_WIDTH_KEYBOARD_STEP_PX
+              : -CHAT_WIDTH_KEYBOARD_STEP_PX;
+        const { targetPx, hitRightWall } = computeCollisionAwareDragWidth({
+          side,
+          stageWidthPx: env.stageRect.width || stage.clientWidth,
+          safeLeftMarginPx: env.safeLeftMarginPx,
+          overviewLeftInStagePx: env.overviewLeftInStagePx,
+          startLeftPx: layout.leftPx,
+          startRightPx: layout.rightPx,
+          deltaX,
+          overviewGapPx: CHAT_OVERVIEW_COLLISION_GAP_PX,
+        });
+        if (layout.isCompressed && hitRightWall && targetPx === layout.effectiveWidthPx) {
+          return;
+        }
+        onCommitWidthPx(targetPx);
+        return;
+      }
+      const availableW = MAX_CHAT_CONTENT_WIDTH_PX;
       const basePx =
-        measuredW >= 240
-          ? Math.round(measuredW)
-          : widthPx >= MIN_CHAT_CONTENT_WIDTH_PX
-            ? widthPx
-            : DEFAULT_CHAT_CONTENT_MAX_WIDTH_PX;
+        widthPx >= MIN_CHAT_CONTENT_WIDTH_PX ? widthPx : DEFAULT_CHAT_CONTENT_MAX_WIDTH_PX;
       const expand =
         (side === "right" && ev.key === "ArrowRight") ||
         (side === "left" && ev.key === "ArrowLeft");
@@ -460,7 +651,7 @@ export const ChatWidthDragHandles = memo(function ChatWidthDragHandles({
       );
       onCommitWidthPx(nextPx);
     },
-    [onCommitWidthPx, resolveStage, widthPx],
+    [measureCollisionEnvironment, onCommitWidthPx, resolveStage, settingMode, widthPx],
   );
 
   if (disabled) return null;

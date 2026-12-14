@@ -48,7 +48,7 @@ export const chatGptModels = Effect.fn("chatGptModels")(function* (
       const native = nativeModels.find((candidate) => candidate.slug === model.slug);
       // A pinned Codex CLI can predate a model the account already has; the catalog still lists its efforts.
       const catalogCapabilities =
-        model.default_reasoning_level && model.supported_reasoning_levels
+        model.supported_reasoning_levels && model.supported_reasoning_levels.length > 0
           ? mapCodexModelCapabilities({
               id: model.slug,
               model: model.slug,
@@ -56,7 +56,8 @@ export const chatGptModels = Effect.fn("chatGptModels")(function* (
               description: "",
               hidden: false,
               isDefault: false,
-              defaultReasoningEffort: model.default_reasoning_level,
+              defaultReasoningEffort:
+                model.default_reasoning_level ?? model.supported_reasoning_levels[0]!.effort,
               supportedReasoningEfforts: model.supported_reasoning_levels.map((level) => ({
                 reasoningEffort: level.effort,
                 description: level.description ?? "",

@@ -30,10 +30,14 @@ const linkTargetMocks = vi.hoisted(() => ({
   preference: vi.fn<() => "system" | "app">(),
 }));
 
-vi.mock("~/browser/browserLinkTarget", () => ({
-  resolveBrowserLinkTargetPreference: async () => linkTargetMocks.preference(),
-  isWebUrl: (url: string) => /^https?:/u.test(url),
-}));
+vi.mock("~/browser/browserLinkTarget", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/browser/browserLinkTarget")>();
+  return {
+    ...actual,
+    resolveBrowserLinkTargetPreference: async () => linkTargetMocks.preference(),
+    isWebUrl: (url: string) => /^https?:/u.test(url),
+  };
+});
 
 const hydratedDefaults = {
   viewport: { _tag: "fixed", width: 1280, height: 720 } as const,
@@ -92,5 +96,38 @@ describe("openTerminalLinkInPreview", () => {
       environmentId: threadRef.environmentId,
       input: expect.objectContaining({ runtime: "server", zoomFactor: 0.8, colorScheme: "dark" }),
     });
+  });
+
+  it("inverts link target on Ctrl/Cmd+click in both app and system preferences", async () => {
+    vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
+    const openPreview = vi.fn<OpenPreviewMutation>(async () =>
+      AsyncResult.failure(Cause.interrupt()),
+    );
+    const fallbackToBrowser = vi.fn();
+
+    // preference = "app" + Ctrl+click -> falls back to system browser
+    linkTargetMocks.preference.mockReturnValue("app");
+    await openTerminalLinkInPreview({
+      url: "https://t3.chat/",
+      threadRef,
+      openPreview,
+      fallbackToBrowser,
+      event: { metaKey: false, ctrlKey: true },
+    });
+    expect(fallbackToBrowser).toHaveBeenCalledOnce();
+    expect(openPreview).not.toHaveBeenCalled();
+
+    // preference = "system" + Ctrl+click -> opens in Prismux built-in browser
+    fallbackToBrowser.mockReset();
+    linkTargetMocks.preference.mockReturnValue("system");
+    await openTerminalLinkInPreview({
+      url: "https://t3.chat/",
+      threadRef,
+      openPreview,
+      fallbackToBrowser,
+      event: { metaKey: false, ctrlKey: true },
+    });
+    expect(fallbackToBrowser).not.toHaveBeenCalled();
+    expect(openPreview).toHaveBeenCalledOnce();
   });
 });

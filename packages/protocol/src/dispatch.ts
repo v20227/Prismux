@@ -25,9 +25,20 @@ export const DISPATCH_TASK_CATEGORIES = [
 
 export type DispatchTaskCategory = (typeof DISPATCH_TASK_CATEGORIES)[number];
 
-export const DISPATCH_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "default"] as const;
+export const DISPATCH_REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+  "default",
+] as const;
 
-export type DispatchReasoningEffort = (typeof DISPATCH_REASONING_EFFORTS)[number];
+export type DispatchReasoningEffort = (typeof DISPATCH_REASONING_EFFORTS)[number] | (string & {});
 
 export const DISPATCH_MODES = ["send", "draft_only"] as const;
 

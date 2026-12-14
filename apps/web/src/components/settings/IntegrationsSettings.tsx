@@ -634,7 +634,7 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
       {...searchableSetting("browser-link-target")}
       devicePreference
       description={gt(
-        "Choose how links in chat, terminal, and cards open. Select System default browser to open links directly in your OS default browser without holding a shortcut.",
+        "Choose how links in chat, terminal, and cards open. Hold Ctrl or Cmd while clicking to invert: open in your system browser when using Prismux built-in browser, or in Prismux built-in browser when using your system default browser.",
       )}
       resetAction={
         !disabled && linkTarget !== DEFAULT_BROWSER_LINK_TARGET ? (

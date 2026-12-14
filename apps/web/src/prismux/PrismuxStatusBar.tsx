@@ -35,6 +35,10 @@ import {
 } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
+import {
+  SeasonalStatusBarBadge,
+  SeasonalStatusBarBuildup,
+} from "./seasonal/SeasonalStatusBarBuildup";
 import { ensureLocalApi } from "~/localApi";
 import {
   brandProviderInstanceEntries,
@@ -1326,7 +1330,7 @@ export function PrismuxStatusBar({ initialDaemonQuota = null }: PrismuxStatusBar
       data-pmx-glass-zone="shellFrame"
       onContextMenuCapture={handleContextMenuCapture}
       className={cn(
-        "relative z-[45] flex h-[var(--pmx-status-bar-height,20px)] w-full shrink-0 select-none items-center overflow-clip [overflow-clip-margin:3px] text-[10.5px] leading-none text-foreground",
+        "relative z-[45] flex h-[var(--pmx-status-bar-height,20px)] w-full shrink-0 select-none items-center overflow-clip [overflow-clip-margin:12px] text-[10.5px] leading-none text-foreground",
         // Monolithic shellFrame surface: solid bg-sidebar in non-glass modes, delegated to glass bridge in Liquid Glass mode.
         "bg-sidebar [[data-pmx-glass='1']_&]:bg-transparent",
         "[@media(prefers-reduced-transparency:reduce)]:bg-sidebar [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none",
@@ -1334,6 +1338,7 @@ export function PrismuxStatusBar({ initialDaemonQuota = null }: PrismuxStatusBar
         "[@media(forced-colors:active)]:bg-[Canvas] [@media(forced-colors:active)]:text-[CanvasText]",
       )}
     >
+      <SeasonalStatusBarBuildup />
       <div
         ref={scrollStripRef}
         data-testid="prismux-status-bar-strip"
@@ -1533,8 +1538,9 @@ export function PrismuxStatusBar({ initialDaemonQuota = null }: PrismuxStatusBar
           ) : null}
         </div>
 
-        {/* Right Zone: Keep Awake Capsule + Ports Capsule + CPU/RAM Capsule */}
+        {/* Right Zone: Seasonal Micro-Badge + Keep Awake Capsule + Ports Capsule + CPU/RAM Capsule */}
         <div className="flex h-full shrink-0 items-center gap-1">
+          <SeasonalStatusBarBadge />
           {visibility.keepAwake ? (
             <Popover open={keepAwakeOpen} onOpenChange={handleKeepAwakeOpenChange}>
               <PopoverTrigger

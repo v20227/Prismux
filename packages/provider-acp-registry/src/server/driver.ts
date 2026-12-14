@@ -690,7 +690,8 @@ function modelsFromDiscovery(
           ...(model.id === discovery?.currentModelId ? { isDefault: true } : {}),
           capabilities: capabilitiesFor(model),
         }));
-  return providerModelsFromSettings(builtInModels, customModels, capabilities);
+  // Custom ACP models keep only their own explicit capabilities rather than inheriting the default model's reasoning descriptors.
+  return providerModelsFromSettings(builtInModels, customModels, null);
 }
 
 function acpRegistrySnapshotReadiness(

@@ -409,23 +409,25 @@ it("scopes unified composer picker to the active agent, filters search within it
   );
 
   await screen.getByRole("button", { name: "Choose model" }).click();
-  // Active agent models visible (up to 10); unrelated vendor (Claude) is NOT mixed in
+  // Active agent models visible; unrelated vendor (Claude) is NOT mixed into the right list
   await expect.element(page.getByRole("option", { name: /GPT 6\.1\b/ })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: /GPT 6\.10\b/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /Claude Opus 5/ })).not.toBeInTheDocument();
-  // Left multi-provider sidebar is hidden in scoped mode
-  expect(document.querySelector('[data-model-picker-sidebar="true"]')).toBeNull();
+  // Left vertical Harness rail IS visible on the left when multiple agents exist
+  expect(document.querySelector('[data-model-picker-sidebar="true"]')).not.toBeNull();
+  expect(document.querySelector('[data-model-picker-agent-switcher-list="true"]')).not.toBeNull();
+  // Lists > 5 items enter virtualized 5-row capped scroll mode
+  expect(document.querySelector('[data-model-picker-list-mode="virtualized"]')).not.toBeNull();
   // Unified dsh-reasoning-effort slider & fast mode footer preserved
   await expect.element(page.getByTestId("dsh-effort-footer")).toBeVisible();
-  // Up to 10 models are primary; 12 models fold the extra 2 under "More models (2)"
-  await expect.element(page.getByRole("option", { name: /More models \(2\)/ })).toBeVisible();
 
-  // Search stays scoped to Codex (finds overflow model GPT 6.11 immediately)
+  // Search stays scoped to Codex (finds GPT 6.11 immediately)
   const search = page.getByPlaceholder("Search models...");
   await search.fill("Claude");
   await expect.element(page.getByRole("option", { name: /Claude Opus 5/ })).not.toBeInTheDocument();
   await search.fill("6.11");
   await expect.element(page.getByRole("option", { name: /GPT 6\.11/ })).toBeVisible();
+  // Filtered result <= 5 items renders in unclipped natural mode
+  expect(document.querySelector('[data-model-picker-list-mode="natural"]')).not.toBeNull();
 });
 
 it("aligns a composer-owned model picker popup flush with the composer inner card left edge", async () => {

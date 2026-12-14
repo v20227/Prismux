@@ -265,14 +265,16 @@ export function useOpenPrLink(threadRef?: ScopedThreadRef) {
   return (event: MouseEvent<HTMLElement>, prUrl: string, targetThreadRef?: ScopedThreadRef) => {
     if (event.button > 1) return false;
     event.stopPropagation();
-    const openInBrowser = shouldOpenPullRequestExternally(event);
+    const isMiddleClick = event.button === 1;
+    const bypassPrPanel = shouldOpenPullRequestExternally(event);
     const isAnchor =
       event.currentTarget instanceof HTMLAnchorElement && event.currentTarget.href.length > 0;
-    // Native links handle modified clicks; buttons still need openExternal.
-    if (openInBrowser && isAnchor) return false;
+    // Middle-click keeps native anchor behavior (always external); Ctrl/Cmd clicks route through
+    // openLink so "system" mode can invert back into the Prismux built-in browser.
+    if (isMiddleClick && isAnchor) return false;
 
     event.preventDefault();
-    if (!openInBrowser && openChangeRequest(event, prUrl, targetThreadRef)) return true;
+    if (!bypassPrPanel && openChangeRequest(event, prUrl, targetThreadRef)) return true;
 
     void openLink(prUrl, { event, threadRef: targetThreadRef }).catch((error: unknown) => {
       console.error(error);

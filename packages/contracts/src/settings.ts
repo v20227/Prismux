@@ -436,7 +436,10 @@ export const DEFAULT_REASONING_TRANSLATION_OFFICIAL_API_SETTINGS: ReasoningTrans
   Schema.decodeSync(ReasoningTranslationOfficialApiSettings)({});
 
 export const DEFAULT_REASONING_EFFORT_LEVELS = ["low", "medium", "high", "max"] as const;
-export const ReasoningEffortLevel = Schema.Literals(DEFAULT_REASONING_EFFORT_LEVELS);
+export const REASONING_EFFORT_TOKEN_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/u;
+export const ReasoningEffortLevel = Schema.String.check(
+  Schema.isPattern(REASONING_EFFORT_TOKEN_PATTERN),
+);
 export type ReasoningEffortLevel = typeof ReasoningEffortLevel.Type;
 export const DEFAULT_REASONING_EFFORT: ReasoningEffortLevel = "high";
 

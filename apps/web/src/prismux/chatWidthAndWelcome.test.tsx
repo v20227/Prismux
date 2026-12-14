@@ -29,11 +29,13 @@ import {
   MAX_CHAT_CONTENT_WIDTH_PX,
   MIN_CHAT_CONTENT_WIDTH_PX,
   clampChatWidthPx,
+  computeCollisionAwareDragWidth,
   computeRailHandleOffsets,
   computeSymmetricDragWidth,
   measureAvailableColumnWidth,
   parseStoredChatWidthPx,
   readStoredChatWidthPx,
+  resolveChatCollisionLayout,
   resolveChatContentMaxWidthCss,
   writeStoredChatWidthPx,
 } from "./chatWidthController";
@@ -248,6 +250,104 @@ describe("chatWidthController — symmetric drag width, nesting safety & rail al
     expect(html).toContain('data-mode="rail"');
     expect(html).toContain('role="separator"');
     expect(html).toContain("[-webkit-app-region:no-drag]");
+  });
+
+  it("shifts conversation left within safe left margin when overview panel intrudes, compresses only if needed, and restores cleanly when closed", () => {
+    const wideCentered = resolveChatCollisionLayout({
+      stageWidthPx: 1660,
+      safeLeftMarginPx: 48,
+      preferredWidthPx: 960,
+      overviewLeftInStagePx: 1660 - 292,
+    });
+    expect(wideCentered.shiftLeftPx).toBe(0);
+    expect(wideCentered.collisionInsetEndPx).toBe(0);
+    expect(wideCentered.effectiveWidthPx).toBe(960);
+    expect(wideCentered.leftPx).toBe(350);
+    expect(wideCentered.rightPx).toBe(1310);
+    expect(wideCentered.isCompressed).toBe(false);
+
+    const shiftedOnly = resolveChatCollisionLayout({
+      stageWidthPx: 1420,
+      safeLeftMarginPx: 48,
+      preferredWidthPx: 960,
+      overviewLeftInStagePx: 1420 - 292,
+    });
+    expect(shiftedOnly.effectiveWidthPx).toBe(960);
+    expect(shiftedOnly.isCompressed).toBe(false);
+    expect(shiftedOnly.rightPx).toBe(1108);
+    expect(shiftedOnly.leftPx).toBe(148);
+    expect(shiftedOnly.shiftLeftPx).toBe(82);
+    expect(shiftedOnly.collisionInsetEndPx).toBe(164);
+
+    const compressed = resolveChatCollisionLayout({
+      stageWidthPx: 1120,
+      safeLeftMarginPx: 48,
+      preferredWidthPx: 960,
+      overviewLeftInStagePx: 1120 - 292,
+    });
+    expect(compressed.leftPx).toBe(48);
+    expect(compressed.rightPx).toBe(808);
+    expect(compressed.effectiveWidthPx).toBe(760);
+    expect(compressed.isCompressed).toBe(true);
+
+    const restoredAfterOverviewClose = resolveChatCollisionLayout({
+      stageWidthPx: 1120,
+      safeLeftMarginPx: 48,
+      preferredWidthPx: 960,
+      overviewLeftInStagePx: null,
+    });
+    expect(restoredAfterOverviewClose.effectiveWidthPx).toBe(960);
+    expect(restoredAfterOverviewClose.shiftLeftPx).toBe(0);
+    expect(restoredAfterOverviewClose.collisionInsetEndPx).toBe(0);
+    expect(restoredAfterOverviewClose.leftPx).toBe(80);
+    expect(restoredAfterOverviewClose.isCompressed).toBe(false);
+  });
+
+  it("stops right-handle expansion at overview wall while allowing left-handle to keep expanding leftward", () => {
+    const rightHit = computeCollisionAwareDragWidth({
+      side: "right",
+      stageWidthPx: 1400,
+      safeLeftMarginPx: 48,
+      overviewLeftInStagePx: 1108,
+      startLeftPx: 350,
+      startRightPx: 1050,
+      deltaX: 200,
+    });
+    expect(rightHit.hitRightWall).toBe(true);
+    expect(rightHit.targetPx).toBe(776);
+
+    const rightPinned = computeCollisionAwareDragWidth({
+      side: "right",
+      stageWidthPx: 1400,
+      safeLeftMarginPx: 48,
+      overviewLeftInStagePx: 1108,
+      startLeftPx: 312,
+      startRightPx: 1088,
+      deltaX: 120,
+    });
+    expect(rightPinned.hitRightWall).toBe(true);
+    expect(rightPinned.targetPx).toBe(776);
+
+    const leftExpand = computeCollisionAwareDragWidth({
+      side: "left",
+      stageWidthPx: 1400,
+      safeLeftMarginPx: 48,
+      overviewLeftInStagePx: 1108,
+      startLeftPx: 312,
+      startRightPx: 1088,
+      deltaX: -150,
+    });
+    expect(leftExpand.hitRightWall).toBe(true);
+    expect(leftExpand.targetPx).toBe(926);
+
+    const settled = resolveChatCollisionLayout({
+      stageWidthPx: 1400,
+      safeLeftMarginPx: 48,
+      preferredWidthPx: leftExpand.targetPx,
+      overviewLeftInStagePx: 1108,
+    });
+    expect(settled.leftPx).toBe(162);
+    expect(settled.rightPx).toBe(1088);
   });
 });
 

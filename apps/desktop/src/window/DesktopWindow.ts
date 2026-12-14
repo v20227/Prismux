@@ -361,9 +361,57 @@ function windowBoundsEqual(
   );
 }
 
+const DEFAULT_WINDOW_WORKAREA_MARGIN_PX = 48;
+const DEFAULT_WINDOW_MIN_COMFORT_WIDTH_PX = 1280;
+const DEFAULT_WINDOW_MAX_COMFORT_WIDTH_PX = 1680;
+const DEFAULT_WINDOW_MIN_COMFORT_HEIGHT_PX = 800;
+const DEFAULT_WINDOW_MAX_COMFORT_HEIGHT_PX = 1040;
+
+export function resolveDefaultMainWindowBounds(
+  primaryWorkArea: DisplayBounds | null | undefined,
+): DesktopAppSettings.DesktopWindowBounds | typeof DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE {
+  if (!primaryWorkArea || primaryWorkArea.width <= 0 || primaryWorkArea.height <= 0) {
+    return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
+  }
+  const usableWidth = Math.max(
+    DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
+    primaryWorkArea.width - DEFAULT_WINDOW_WORKAREA_MARGIN_PX,
+  );
+  const usableHeight = Math.max(
+    DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
+    primaryWorkArea.height - DEFAULT_WINDOW_WORKAREA_MARGIN_PX,
+  );
+  const targetWidth = Math.min(
+    usableWidth,
+    Math.max(
+      DEFAULT_WINDOW_MIN_COMFORT_WIDTH_PX,
+      Math.min(DEFAULT_WINDOW_MAX_COMFORT_WIDTH_PX, Math.round(primaryWorkArea.width * 0.84)),
+    ),
+  );
+  const targetHeight = Math.min(
+    usableHeight,
+    Math.max(
+      DEFAULT_WINDOW_MIN_COMFORT_HEIGHT_PX,
+      Math.min(DEFAULT_WINDOW_MAX_COMFORT_HEIGHT_PX, Math.round(primaryWorkArea.height * 0.86)),
+    ),
+  );
+  const width = Math.min(
+    primaryWorkArea.width,
+    Math.max(DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width, targetWidth),
+  );
+  const height = Math.min(
+    primaryWorkArea.height,
+    Math.max(DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height, targetHeight),
+  );
+  const x = primaryWorkArea.x + Math.max(0, Math.round((primaryWorkArea.width - width) / 2));
+  const y = primaryWorkArea.y + Math.max(0, Math.round((primaryWorkArea.height - height) / 2));
+  return { x, y, width, height };
+}
+
 export function resolveInitialMainWindowBounds(
   persistedBounds: DesktopAppSettings.DesktopWindowBounds | null,
   displays: readonly DisplayBounds[],
+  primaryWorkArea?: DisplayBounds | null,
 ): DesktopAppSettings.DesktopWindowBounds | typeof DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE {
   if (
     persistedBounds !== null &&
@@ -371,7 +419,7 @@ export function resolveInitialMainWindowBounds(
   ) {
     return persistedBounds;
   }
-  return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
+  return resolveDefaultMainWindowBounds(primaryWorkArea);
 }
 
 function buildConnectingSplashDataUrl(shouldUseDarkColors: boolean): string {
@@ -589,9 +637,15 @@ export const make = Effect.gen(function* () {
     const persistedBounds = persistedSettings.mainWindowBounds;
     const displayBoundsResult = yield* Effect.sync(() => {
       try {
+        const allDisplays = Electron.screen.getAllDisplays();
+        const primaryDisplay =
+          typeof Electron.screen.getPrimaryDisplay === "function"
+            ? Electron.screen.getPrimaryDisplay()
+            : allDisplays[0];
         return {
           _tag: "Success" as const,
-          bounds: Electron.screen.getAllDisplays().map((display) => display.bounds),
+          bounds: allDisplays.map((display) => display.bounds),
+          primaryWorkArea: primaryDisplay?.workArea ?? primaryDisplay?.bounds ?? null,
         };
       } catch (cause) {
         return { _tag: "Failure" as const, cause };
@@ -603,14 +657,21 @@ export const make = Effect.gen(function* () {
         : yield* logWindowWarning("failed to read connected displays; using defaults", {
             cause: displayBoundsResult.cause,
           }).pipe(Effect.as<readonly Electron.Rectangle[]>([]));
-    const initialBounds = resolveInitialMainWindowBounds(persistedBounds, displayBounds);
+    const primaryWorkArea =
+      displayBoundsResult._tag === "Success" ? displayBoundsResult.primaryWorkArea : null;
+    const initialBounds = resolveInitialMainWindowBounds(
+      persistedBounds,
+      displayBounds,
+      primaryWorkArea,
+    );
     const restoredPersistedBounds = persistedBounds !== null && initialBounds === persistedBounds;
-    if (persistedBounds !== null && initialBounds === DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE) {
+    if (persistedBounds !== null && !restoredPersistedBounds) {
       yield* logWindowWarning("saved main window bounds could not be restored; using defaults");
     }
     if (yield* Ref.get(desktopState.quitting)) return Option.none();
     const window = yield* electronWindow.create({
       ...initialBounds,
+      ...("x" in initialBounds ? {} : { center: true }),
       minWidth: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
       minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
       show: false,

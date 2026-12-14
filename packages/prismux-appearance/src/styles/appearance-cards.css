@@ -2151,6 +2151,18 @@ html[data-pmx-glass="1"] .pmx-re-track {
   margin-inline: 1px;
   padding: 3px 2px;
 }
+.pmx-re-root[data-pmx-re-dense="1"] .pmx-re-stop {
+  margin-inline: 0.5px;
+  padding: 3px 1px;
+  font-size: 10px;
+  letter-spacing: -0.02em;
+}
+.pmx-re-root.is-compact[data-pmx-re-dense="1"] .pmx-re-stop {
+  margin-inline: 0;
+  padding: 3px 2px;
+  font-size: 9.5px;
+  letter-spacing: -0.025em;
+}
 .pmx-re-stop:hover:not(:disabled) {
   color: var(--foreground, #0f172a);
   background: color-mix(in srgb, var(--pmx-re-accent) 10%, transparent);
@@ -4348,6 +4360,120 @@ html:not(.dark):not([data-pmx-theme="dark"]):not(.pmx-dark)
 
 .pmx-appearance .pmx-thinking-card.is-compact .pmx-thinking-footer {
   justify-content: flex-end;
+}
+
+/* Native seasonal & festival atmosphere settings card */
+.pmx-appearance .pmx-seasonal-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+.pmx-appearance .pmx-seasonal-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pmx-appearance .pmx-seasonal-group-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg);
+  opacity: 0.85;
+}
+.pmx-appearance .pmx-seasonal-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pmx-appearance .pmx-seasonal-pill {
+  appearance: none;
+  border: 1px solid var(--g3);
+  background: var(--g1);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.pmx-appearance .pmx-seasonal-pill:hover {
+  background: var(--g2);
+}
+.pmx-appearance .pmx-seasonal-pill.is-active {
+  border-color: var(--pmx-accent, #3b82f6);
+  background: color-mix(in srgb, var(--pmx-accent, #3b82f6) 16%, transparent);
+  color: var(--pmx-accent-text, var(--fg));
+  font-weight: 600;
+}
+.pmx-appearance .pmx-seasonal-preview-panel {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--g2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pmx-appearance .pmx-seasonal-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pmx-appearance .pmx-seasonal-preview-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.pmx-appearance .pmx-seasonal-preview-tag {
+  flex: 0 0 56px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg);
+  opacity: 0.65;
+  padding-top: 4px;
+}
+.pmx-appearance .pmx-seasonal-preview-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.pmx-appearance .pmx-seasonal-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--g3);
+  background: var(--g1);
+  color: var(--fg);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms ease;
+}
+.pmx-appearance .pmx-seasonal-chip:hover {
+  background: var(--g2);
+}
+.pmx-appearance .pmx-seasonal-chip.is-active {
+  background: var(--g2);
+  font-weight: 600;
+}
+.pmx-appearance .pmx-seasonal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

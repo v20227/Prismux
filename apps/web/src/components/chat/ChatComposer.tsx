@@ -315,6 +315,8 @@ import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { useComposerRestingTransition } from "./useComposerRestingTransition";
 import { ComposerCommandMenuLayer } from "./ComposerCommandMenuLayer";
 import { ComposerMascotRoofStage } from "./ComposerMascotRoofStage";
+import { ComposerSeasonalPropStage } from "~/prismux/seasonal/ComposerSeasonalPropStage";
+import { ComposerSeasonalFrameOverlay } from "~/prismux/seasonal/ComposerSeasonalFrameOverlay";
 import { shouldHideComposerMascot } from "./composerMascotFsm";
 import { useWorkspaceSplitPane } from "../workspace/WorkspaceTopbarPortalContext";
 import { useRestingComposerControlsLayout } from "./useRestingComposerControlsLayout";
@@ -543,6 +545,8 @@ export interface ChatComposerProps {
     readonly url: string | null;
   }> | null;
   onRemoveEditingQueuedAttachment: (attachmentId: string) => void;
+  /** True while the pinned message queue dock sits directly above the composer. */
+  hasPinnedQueueAbove?: boolean;
 
   onCompactContext: () => void;
   onSend: (
@@ -4172,11 +4176,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               pendingUserInputs.length > 0 ||
               latestMascotThreadRun?.status === "waiting"
             }
-            hasTopDrawerOverlap={showComposerTopDrawer || shelfItems.length > 0}
+            hasTopDrawerOverlap={
+              showComposerTopDrawer || shelfItems.length > 0 || Boolean(props.hasPinnedQueueAbove)
+            }
             latestRunId={latestMascotThreadRun?.id ?? null}
             latestRunStatus={latestMascotThreadRun?.status ?? null}
             promptLength={prompt.length}
             promptActive={prompt.trim().length > 0}
+            hidden={shouldHideComposerMascot({
+              hiddenThread,
+              backgroundThread,
+              isComposerCollapsedMobile,
+              inVisibleSplitPane,
+            })}
+          />
+          <ComposerSeasonalPropStage
+            hasTopDrawerOverlap={
+              showComposerTopDrawer || shelfItems.length > 0 || Boolean(props.hasPinnedQueueAbove)
+            }
             hidden={shouldHideComposerMascot({
               hiddenThread,
               backgroundThread,
@@ -4191,6 +4208,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             data-pmx-composer-active={isTurnRunningForComposer || isSendBusy ? "1" : "0"}
             className={cn("rounded-[20px] p-1", composerProviderState.composerFrameClassName)}
           >
+            <ComposerSeasonalFrameOverlay
+              hideRoofBuildup={
+                showComposerTopDrawer ||
+                shelfItems.length > 0 ||
+                Boolean(props.hasPinnedQueueAbove) ||
+                isComposerCollapsedMobile
+              }
+            />
             {!isComposerCollapsedMobile ? (
               <div
                 data-pmx-composer-top-tray="1"

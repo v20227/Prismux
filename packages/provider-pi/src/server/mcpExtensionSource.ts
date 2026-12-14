@@ -135,12 +135,39 @@ async function downscaleOversizedImageBlocks<T>(
   return changed ? { items: next, changed: true } : { items: blocks, changed: false };
 }
 
-function pruneHistoricalReplayImages(
+function messageAnchorFingerprint(msg: Record<string, unknown> | undefined): string {
+  if (!msg || typeof msg !== "object") return "";
+  const role = typeof msg.role === "string" ? msg.role : "";
+  const content = msg.content;
+  if (typeof content === "string") {
+    return \`\${role}:s:\${content.length}:\${content.slice(0, 48)}\`;
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (let i = 0; i < Math.min(content.length, 4); i += 1) {
+      const b = content[i] as Record<string, unknown> | null;
+      if (!b || typeof b !== "object") continue;
+      const t = typeof b.type === "string" ? b.type : "";
+      if (t === "text" && typeof b.text === "string") {
+        parts.push(\`t:\${b.text.length}:\${b.text.slice(0, 24)}\`);
+      } else if (t === "image" && typeof b.data === "string") {
+        parts.push(\`i:\${b.data.length}:\${b.data.slice(0, 16)}\`);
+      } else {
+        parts.push(t);
+      }
+    }
+    return \`\${role}:a:\${content.length}:\${parts.join("|")}\`;
+  }
+  return role;
+}
+
+function countImageCharsFrom(
   messages: ReadonlyArray<Record<string, unknown>>,
-): Array<Record<string, unknown>> | undefined {
+  startIdx: number,
+): number {
   let totalImageChars = 0;
-  for (const msg of messages) {
-    const content = msg?.content;
+  for (let i = Math.max(0, startIdx); i < messages.length; i += 1) {
+    const content = messages[i]?.content;
     if (!Array.isArray(content)) continue;
     for (const block of content) {
       if (
@@ -153,69 +180,111 @@ function pruneHistoricalReplayImages(
       }
     }
   }
-  if (totalImageChars <= HISTORY_IMAGE_PRUNE_THRESHOLD_CHARS) {
-    return undefined;
-  }
+  return totalImageChars;
+}
 
-  let seenUserTurns = 0;
-  let recentStartIdx = 0;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.role === "user") {
-      seenUserTurns += 1;
-      if (seenUserTurns >= KEEP_RECENT_IMAGE_USER_TURNS) {
-        recentStartIdx = i;
-        break;
+function createStickyHistoricalImagePruner() {
+  let stickyPruneCutoffIdx = 0;
+  let headFingerprint = "";
+  let boundaryFingerprint = "";
+
+  const reset = () => {
+    stickyPruneCutoffIdx = 0;
+    headFingerprint = "";
+    boundaryFingerprint = "";
+  };
+
+  const prune = (
+    messages: ReadonlyArray<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> | undefined => {
+    if (stickyPruneCutoffIdx > 0) {
+      const headNow = messageAnchorFingerprint(messages[0]);
+      const boundaryNow = messageAnchorFingerprint(messages[stickyPruneCutoffIdx - 1]);
+      if (
+        stickyPruneCutoffIdx > messages.length ||
+        headNow !== headFingerprint ||
+        boundaryNow !== boundaryFingerprint
+      ) {
+        reset();
       }
     }
-  }
 
-  const keptBlocks = new Set<string>();
-  let keptRecentChars = 0;
-  let keptRecentCount = 0;
-  for (let i = messages.length - 1; i >= recentStartIdx; i -= 1) {
-    const content = messages[i]?.content;
-    if (!Array.isArray(content)) continue;
-    for (let j = content.length - 1; j >= 0; j -= 1) {
-      const block = content[j];
-      if (
-        typeof block === "object" &&
-        block !== null &&
-        (block as Record<string, unknown>).type === "image" &&
-        typeof (block as Record<string, unknown>).data === "string"
-      ) {
-        const len = ((block as Record<string, unknown>).data as string).length;
-        if (keptRecentCount === 0 || keptRecentChars + len <= MAX_RECENT_IMAGE_BASE64_CHARS) {
-          keptBlocks.add(\`\${i}:\${j}\`);
-          keptRecentChars += len;
-          keptRecentCount += 1;
+    const activeImageChars = countImageCharsFrom(messages, stickyPruneCutoffIdx);
+    if (stickyPruneCutoffIdx === 0 && activeImageChars <= HISTORY_IMAGE_PRUNE_THRESHOLD_CHARS) {
+      return undefined;
+    }
+
+    if (activeImageChars > HISTORY_IMAGE_PRUNE_THRESHOLD_CHARS) {
+      let seenUserTurns = 0;
+      let recentStartIdx = 0;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role === "user") {
+          seenUserTurns += 1;
+          if (seenUserTurns >= KEEP_RECENT_IMAGE_USER_TURNS) {
+            recentStartIdx = i;
+            break;
+          }
+        }
+      }
+      if (recentStartIdx > stickyPruneCutoffIdx) {
+        stickyPruneCutoffIdx = recentStartIdx;
+        headFingerprint = messageAnchorFingerprint(messages[0]);
+        boundaryFingerprint = messageAnchorFingerprint(messages[stickyPruneCutoffIdx - 1]);
+      }
+    }
+
+    // Preserve recent images after stickyPruneCutoffIdx while still enforcing the single-window
+    // 2.4 MB cap (always keeping at least the newest image) so giant bursts cannot stall TTFT.
+    const keptBlocks = new Set<string>();
+    let keptRecentChars = 0;
+    let keptRecentCount = 0;
+    for (let i = messages.length - 1; i >= stickyPruneCutoffIdx; i -= 1) {
+      const content = messages[i]?.content;
+      if (!Array.isArray(content)) continue;
+      for (let j = content.length - 1; j >= 0; j -= 1) {
+        const block = content[j];
+        if (
+          typeof block === "object" &&
+          block !== null &&
+          (block as Record<string, unknown>).type === "image" &&
+          typeof (block as Record<string, unknown>).data === "string"
+        ) {
+          const len = ((block as Record<string, unknown>).data as string).length;
+          if (keptRecentCount === 0 || keptRecentChars + len <= MAX_RECENT_IMAGE_BASE64_CHARS) {
+            keptBlocks.add(\`\${i}:\${j}\`);
+            keptRecentChars += len;
+            keptRecentCount += 1;
+          }
         }
       }
     }
-  }
 
-  let prunedAny = false;
-  const nextMessages = messages.map((msg, i) => {
-    const content = msg?.content;
-    if (!Array.isArray(content)) return msg;
-    let msgChanged = false;
-    const nextContent = content.map((block, j) => {
-      if (
-        typeof block === "object" &&
-        block !== null &&
-        (block as Record<string, unknown>).type === "image" &&
-        typeof (block as Record<string, unknown>).data === "string" &&
-        !keptBlocks.has(\`\${i}:\${j}\`)
-      ) {
-        msgChanged = true;
-        prunedAny = true;
-        return { type: "text", text: PRUNED_IMAGE_PLACEHOLDER };
-      }
-      return block;
+    let prunedAny = false;
+    const nextMessages = messages.map((msg, i) => {
+      const content = msg?.content;
+      if (!Array.isArray(content)) return msg;
+      let msgChanged = false;
+      const nextContent = content.map((block, j) => {
+        if (
+          typeof block === "object" &&
+          block !== null &&
+          (block as Record<string, unknown>).type === "image" &&
+          typeof (block as Record<string, unknown>).data === "string" &&
+          (i < stickyPruneCutoffIdx || !keptBlocks.has(\`\${i}:\${j}\`))
+        ) {
+          msgChanged = true;
+          prunedAny = true;
+          return { type: "text", text: PRUNED_IMAGE_PLACEHOLDER };
+        }
+        return block;
+      });
+      return msgChanged ? { ...msg, content: nextContent } : msg;
     });
-    return msgChanged ? { ...msg, content: nextContent } : msg;
-  });
 
-  return prunedAny ? nextMessages : undefined;
+    return prunedAny ? nextMessages : undefined;
+  };
+
+  return { prune, reset };
 }
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
@@ -503,11 +572,12 @@ export default async function prismuxMcpExtension(pi: ExtensionAPI) {
     };
   });
 
-  // Prune ancient historical images from outbound stateless LLM requests so long sessions with
-  // accumulated screenshots keep fast first-token latency while preserving recent visual context.
+  // Prune ancient historical images using a per-session sticky watermark so follow-up text
+  // turns stay append-only and preserve KV Cache prefixes while still bounding recent images.
+  const stickyImagePruner = createStickyHistoricalImagePruner();
   pi.on("context", (event) => {
     if (!Array.isArray(event.messages)) return;
-    const pruned = pruneHistoricalReplayImages(event.messages as ReadonlyArray<Record<string, unknown>>);
+    const pruned = stickyImagePruner.prune(event.messages as ReadonlyArray<Record<string, unknown>>);
     if (pruned === undefined) return;
     return { messages: pruned };
   });
@@ -696,9 +766,13 @@ export default async function prismuxMcpExtension(pi: ExtensionAPI) {
   };
 
   // Tree navigation restores its saved loadout after session_start.
-  pi.on("session_tree", (_event, ctx) => reconcileDiscovery(ctx));
+  pi.on("session_tree", (_event, ctx) => {
+    stickyImagePruner.reset();
+    reconcileDiscovery(ctx);
+  });
   pi.on("model_select", (_event, ctx) => reconcileDiscovery(ctx));
   pi.on("session_start", async (_event, ctx) => {
+    stickyImagePruner.reset();
     reconcileDiscovery(ctx);
     try {
       await ensureStarted();

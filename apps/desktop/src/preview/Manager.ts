@@ -30,6 +30,7 @@ import type {
 import * as HostProcess from "@prismux/core-shared/HostProcess";
 import { matchesKeybindingShortcut } from "@prismux/core-shared/keybindings";
 import { normalizePreviewUrl } from "@prismux/core-shared/preview";
+import { buildGuestScrollbarCss } from "./GuestScrollbarCss.ts";
 import {
   BrowserWindow,
   ClipboardItem,
@@ -723,6 +724,43 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const tabLifecycleGenerations = createTabLifecycleGenerationRegistry();
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  // Tracks User-Origin scrollbar CSS keys injected into each preview guest WebContents.
+  const guestScrollbarCssKeys = new Map<number, string>();
+
+  const syncGuestScrollbarCss = Effect.fn("PreviewManager.syncGuestScrollbarCss")(function* (
+    wc: Electron.WebContents,
+    tabColorSchemeOverride?: DesktopPreviewColorScheme,
+  ) {
+    if (wc.isDestroyed()) return;
+    const webContentsId = wc.id;
+    const annotationTheme = yield* Ref.get(annotationThemeRef);
+    let tabColorScheme: DesktopPreviewColorScheme = tabColorSchemeOverride ?? "system";
+    if (tabColorSchemeOverride === undefined) {
+      const tabs = yield* SynchronizedRef.get(tabsRef);
+      for (const candidate of tabs.values()) {
+        if (candidate.webContentsId === webContentsId) {
+          tabColorScheme = candidate.colorScheme;
+          break;
+        }
+      }
+    }
+    const css = buildGuestScrollbarCss(tabColorScheme, annotationTheme.colorScheme);
+    const previousKey = guestScrollbarCssKeys.get(webContentsId);
+    yield* Effect.tryPromise({
+      try: async () => {
+        if (wc.isDestroyed()) return;
+        if (previousKey) {
+          await wc.removeInsertedCSS(previousKey).catch(() => undefined);
+        }
+        if (wc.isDestroyed()) return;
+        const nextKey = await wc.insertCSS(css, { cssOrigin: "user" });
+        if (!wc.isDestroyed()) {
+          guestScrollbarCssKeys.set(webContentsId, nextKey);
+        }
+      },
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
+  });
 
   const attempt = <A>(errorContext: PreviewOperationContext, evaluate: () => A) =>
     Effect.try({
@@ -1876,6 +1914,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (!forwarded || !PAGE_FIRST_FORWARDED_COMMANDS.has(forwarded.command)) return;
       host.send(MENU_ACTION_CHANNEL, forwarded.command);
     };
+    const syncScrollbarOnDomReady = () => {
+      if (!wc.isDestroyed()) runFork(syncGuestScrollbarCss(wc));
+    };
     yield* Scope.addFinalizer(
       scope,
       attempt({ operation: "detachListeners", tabId, webContentsId: wc.id }, () => {
@@ -1888,6 +1929,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("did-start-loading", sync);
         wc.off("did-stop-loading", sync);
         wc.off("dom-ready", restoreRecordingCursor);
+        wc.off("dom-ready", syncScrollbarOnDomReady);
         wc.off("did-finish-load", finishLoadReapplyEmulation);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
@@ -1912,6 +1954,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.on("did-start-loading", sync);
         wc.on("did-stop-loading", sync);
         wc.on("dom-ready", restoreRecordingCursor);
+        wc.on("dom-ready", syncScrollbarOnDomReady);
         wc.on("did-finish-load", finishLoadReapplyEmulation);
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
@@ -2353,8 +2396,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         description,
       });
     });
+    wc.on("dom-ready", () => {
+      if (!wc.isDestroyed()) runFork(syncGuestScrollbarCss(wc));
+    });
     wc.once("destroyed", () => {
       guestLoadFailures.delete(webContentsId);
+      guestScrollbarCssKeys.delete(webContentsId);
       fallbackEmulationOriginalUserAgents.delete(webContentsId);
       runFork(
         Effect.gen(function* () {
@@ -2552,14 +2599,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         const wc = webContents.fromId(tab.webContentsId);
         return !wc || wc.isDestroyed()
           ? Effect.void
-          : attempt(
-              {
-                operation: "setAnnotationTheme",
-                tabId: tab.tabId,
-                webContentsId: tab.webContentsId,
-              },
-              () => wc.send(ANNOTATION_THEME_CHANNEL, theme),
-            ).pipe(Effect.ignore);
+          : Effect.all([
+              attempt(
+                {
+                  operation: "setAnnotationTheme",
+                  tabId: tab.tabId,
+                  webContentsId: tab.webContentsId,
+                },
+                () => wc.send(ANNOTATION_THEME_CHANNEL, theme),
+              ).pipe(Effect.ignore),
+              syncGuestScrollbarCss(wc, tab.colorScheme),
+            ]).pipe(Effect.asVoid);
       },
       { discard: true },
     );
@@ -2941,6 +2991,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const wc = webContents.fromId(webContentsId);
     if (!wc || wc.isDestroyed()) return;
     yield* applyColorScheme(tabId, wc, colorScheme);
+    yield* syncGuestScrollbarCss(wc, colorScheme);
   });
 
   const setDeviceEmulation = Effect.fn("PreviewManager.setDeviceEmulation")(function* (

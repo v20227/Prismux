@@ -17,7 +17,7 @@ import type { PiSettings } from "../settings.ts";
 import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@prismux/provider-core/server/textGenerationOperations";
-import { isPiThinkingLevel } from "./modelCapabilities.ts";
+import { isPiThinkingLevel, supportedPiThinkingLevelsFromModel } from "./modelCapabilities.ts";
 import {
   isPiGoogleSubscriptionModelSlug,
   isPiGoogleSubscriptionSubProvider,
@@ -103,12 +103,14 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         env: launch.env,
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
+      let resolvedModelRecord: unknown = undefined;
       if (modelSelection.model === "default") {
         // 防止默认激活模型正处于 Google AI Ultra / Google OAuth 时被无工具纯文本生成偷调
         const stateData = yield* connection
           .request({ type: "get_state" })
           .pipe(Effect.orElseSucceed(() => undefined));
-        const activeProvider = piRecordString(piRecordField(stateData, "model"), "provider");
+        resolvedModelRecord = piRecordField(stateData, "model");
+        const activeProvider = piRecordString(resolvedModelRecord, "provider");
         if (isPiGoogleSubscriptionSubProvider(activeProvider)) {
           return yield* new TextGenerationError({
             operation,
@@ -120,12 +122,20 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         const inventory = yield* connection
           .request({ type: "get_available_models" })
           .pipe(Effect.orElseSucceed(() => undefined));
-        const parsed = resolvePiModelSlug(modelSelection.model, piRecordField(inventory, "models"));
+        const availableModels = piRecordField(inventory, "models");
+        const parsed = resolvePiModelSlug(modelSelection.model, availableModels);
         if (parsed === null) {
           return yield* new TextGenerationError({
             operation,
             detail: `Pi model '${modelSelection.model}' must use provider/model format.`,
           });
+        }
+        if (Array.isArray(availableModels)) {
+          resolvedModelRecord = availableModels.find(
+            (candidate) =>
+              piRecordString(candidate, "provider") === parsed.provider &&
+              piRecordString(candidate, "id") === parsed.modelId,
+          );
         }
         yield* connection
           .request({ type: "set_model", provider: parsed.provider, modelId: parsed.modelId })
@@ -147,7 +157,17 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
           );
       }
 
-      if (thinking !== undefined && isPiThinkingLevel(thinking)) {
+      const supportedForModel =
+        resolvedModelRecord !== undefined
+          ? supportedPiThinkingLevelsFromModel(resolvedModelRecord)
+          : null;
+      const shouldSetThinking =
+        thinking !== undefined &&
+        (supportedForModel === null
+          ? isPiThinkingLevel(thinking)
+          : supportedForModel.includes(thinking));
+
+      if (shouldSetThinking && thinking !== undefined) {
         // Pi rejects xhigh/max for models without a thinkingLevelMap entry; a stale saved
         // level falls back to Pi's default instead of failing the whole generation.
         yield* connection

@@ -78,6 +78,11 @@ export interface BrandMenuSectionLabels {
   readonly quickAndUpdates: string;
   readonly windowAndDebug: string;
   readonly appLifecycle: string;
+  readonly toggleSeasonalPanel?: string;
+}
+
+export function getBrandMenuSeasonalItemLabel(locale: string): string {
+  return locale.toLowerCase().startsWith("zh") ? "切换节气与节日" : "Seasonal & Festivals";
 }
 
 export function getBrandMenuSectionLabels(locale: string): BrandMenuSectionLabels {

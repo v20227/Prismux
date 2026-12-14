@@ -48,16 +48,34 @@ describe("resolveEffortGlyph", () => {
     });
   });
 
+  it("names Ultra and Persistent cleanly on extended Codex scales", () => {
+    const codexExtended = descriptor([
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra",
+      "persistent",
+    ]);
+    expect(resolveEffortGlyph(codexExtended, "none")).toMatchObject({ count: 5, filled: 0 });
+    expect(resolveEffortGlyph(codexExtended, "xhigh")).toMatchObject({ count: 5, filled: 5 });
+    expect(resolveEffortGlyph(codexExtended, "ultra")?.special).toBe("Ultra");
+    expect(resolveEffortGlyph(codexExtended, "persistent")?.special).toBe("Persistent");
+  });
+
   it("falls back to the word when the value is unknown or the scale is too short or long", () => {
     expect(resolveEffortGlyph(claude, "unknown")).toBeNull();
     expect(resolveEffortGlyph(descriptor(["high"]), "high")).toBeNull();
-    const levels = Array.from({ length: 8 }, (_, index) => `level${index}`);
+    const levels = Array.from({ length: 9 }, (_, index) => `level${index}`);
     expect(resolveEffortGlyph(descriptor(levels), "level0")).toBeNull();
   });
 });
 
 describe("effortBarHeights", () => {
-  it.each([3, 4, 5, 6, 7])(
+  it.each([3, 4, 5, 6, 7, 8])(
     "rises by one whole-pixel step and ends at full height: %i bars",
     (count) => {
       const heights = effortBarHeights(count, 12);

@@ -5,15 +5,20 @@
  * MIT License, Copyright (c) AqFox (Aquilix)
  */
 
-/* Freeze invisible #root animations & liquid-glass blur while the opaque 5s boot splash runs.
+/* Freeze invisible #root animations & liquid-glass blur (including body-level shell backdrop) while the opaque boot splash runs.
    Cleared BEFORE fade-out begins so the hydrated workbench reveals seamlessly. */
 html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root,
 html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *,
 html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *::before,
-html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *::after {
+html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *::after,
+html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) [data-pmx-shell-backdrop="1"],
+html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) [data-pmx-shell-backdrop="1"] * {
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) [data-pmx-shell-backdrop="1"] {
+  visibility: hidden !important;
 }
 
 #pmx-boot-splash,

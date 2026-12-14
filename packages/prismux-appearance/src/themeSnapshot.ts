@@ -58,6 +58,7 @@ const ALLOWED_APPEARANCE_KEYS = new Set<keyof AppearanceConfig>([
   "skipBootSplash",
   "thinkingIndicator",
   "reasoningSlider",
+  "seasonalAtmosphere",
 ]);
 
 const SENSITIVE_OR_PATH_KEY_RE =

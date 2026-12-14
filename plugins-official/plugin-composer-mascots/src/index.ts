@@ -12,6 +12,8 @@ export interface MascotPluginConfig {
   readonly sizePx: MascotPixelSize;
   readonly positionXRatio: number;
   readonly overrideHarnessId: string | null;
+  /** Enable seasonal/festival roof prop interactions & festive accessories via Prismux Seasonal Bridge. */
+  readonly seasonalInteractionEnabled: boolean;
 }
 
 export interface MascotCatalogEntry {
@@ -55,7 +57,7 @@ interface RouteRequestMeta {
 }
 
 const PLUGIN_ID = "composer-mascots";
-const FALLBACK_PLUGIN_VERSION = "0.5.5-rc.1";
+const FALLBACK_PLUGIN_VERSION = "0.6.0-rc.1";
 
 const VALID_SIZES: ReadonlySet<number> = new Set([48, 64, 80]);
 const OVERRIDE_HARNESS_PATTERN = /^[a-z0-9][a-z0-9_-]{0,48}$/;
@@ -69,6 +71,7 @@ const DEFAULT_CONFIG: MascotPluginConfig = Object.freeze({
   sizePx: 64,
   positionXRatio: DEFAULT_POSITION_RATIO,
   overrideHarnessId: null,
+  seasonalInteractionEnabled: true,
 });
 
 function resolvePluginRootDir(): string {
@@ -136,7 +139,18 @@ export function normalizeConfig(
   const overrideHarnessId = hasOverrideField
     ? normalizeOverrideHarnessId(rec["overrideHarnessId"], base.overrideHarnessId)
     : base.overrideHarnessId;
-  return { enabled, mode, sizePx, positionXRatio, overrideHarnessId };
+  const seasonalInteractionEnabled =
+    typeof rec["seasonalInteractionEnabled"] === "boolean"
+      ? rec["seasonalInteractionEnabled"]
+      : base.seasonalInteractionEnabled;
+  return {
+    enabled,
+    mode,
+    sizePx,
+    positionXRatio,
+    overrideHarnessId,
+    seasonalInteractionEnabled,
+  };
 }
 
 function isPathInsideDir(candidatePath: string, baseDir: string): boolean {

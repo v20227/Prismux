@@ -189,13 +189,23 @@ export function scopeClaudeModelCatalog(
 }
 
 const CLAUDE_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: "None",
   minimal: "Minimal",
   low: "Low",
   medium: "Medium",
   high: "High",
   xhigh: "Extra High",
   max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
 };
+
+function formatClaudeEffortLabel(id: string): string {
+  const trimmed = id.trim();
+  const known = CLAUDE_EFFORT_LABELS[trimmed.toLowerCase()];
+  if (known) return known;
+  return trimmed.length > 0 ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : id;
+}
 
 const CLAUDE_FAST_MODE_DESCRIPTOR = {
   id: "fastMode",
@@ -243,11 +253,9 @@ function buildClaudeReportedOptionDescriptors(
             id: "effort",
             label: "Reasoning",
             type: "select" as const,
-            // `default` is not an effort, so choosing it sends none and Claude Code picks.
-            options: [
-              { id: "default", label: "Default", isDefault: true },
-              ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
-            ],
+            // Surface ONLY the concrete effort levels declared by Claude Code CLI without
+            // synthesizing a phantom "default" option.
+            options: efforts.map((id) => ({ id, label: formatClaudeEffortLabel(id) })),
           },
         ]
       : []),
@@ -290,41 +298,97 @@ export function claudeReportedModels(
 }
 
 /**
- * Merges live `supportsFastMode: true` declarations reported by Claude Code CLI onto catalog
- * models whose static manifest profile did not yet advertise Fast Mode.
+ * Merges live capabilities (`supportsFastMode`, `supportsEffort`, `supportedEffortLevels`)
+ * reported by Claude Code CLI onto catalog models so UI reflects exactly what the upstream
+ * CLI actually advertises rather than relying solely on static manifest profiles.
  */
 export function withClaudeReportedFastMode(
   models: ReadonlyArray<ServerProviderModel>,
   reported: ReadonlyArray<ClaudeReportedModelInfo> | undefined,
 ): ReadonlyArray<ServerProviderModel> {
   if (!reported?.length) return models;
-  const fastModeIds = new Set<string>();
+  const reportedById = new Map<string, ClaudeReportedModelInfo>();
   for (const info of reported) {
-    if (info.supportsFastMode !== true || info.value === "default") continue;
+    if (info.value === "default") continue;
     for (const raw of [info.value, info.resolvedModel ?? ""]) {
       const stripped = stripClaudeContextWindowSuffix(raw);
       if (!stripped) continue;
-      fastModeIds.add(stripped.toLowerCase());
+      reportedById.set(stripped.toLowerCase(), info);
       const firstParty = stripClaudeBackendDecoration(stripped);
-      if (firstParty) fastModeIds.add(firstParty.toLowerCase());
+      if (firstParty) reportedById.set(firstParty.toLowerCase(), info);
     }
   }
-  if (fastModeIds.size === 0) return models;
+  if (reportedById.size === 0) return models;
   let changed = false;
   const updated = models.map((model) => {
     const candidates = [model.slug, ...(model.aliases ?? [])].map((id) =>
       stripClaudeContextWindowSuffix(id).toLowerCase(),
     );
-    if (!candidates.some((id) => fastModeIds.has(id))) return model;
-    const hasFastMode =
-      model.capabilities?.optionDescriptors?.some(
-        (descriptor) => descriptor.type === "boolean" && descriptor.id === "fastMode",
-      ) ?? false;
-    if (hasFastMode) return model;
+    const liveInfo = candidates.map((id) => reportedById.get(id)).find((v) => v !== undefined);
+    if (!liveInfo) return model;
+
+    let nextCaps = model.capabilities;
+    let modelChanged = false;
+
+    if (liveInfo.supportsFastMode === true) {
+      const hasFastMode =
+        nextCaps?.optionDescriptors?.some(
+          (descriptor) => descriptor.type === "boolean" && descriptor.id === "fastMode",
+        ) ?? false;
+      if (!hasFastMode) {
+        nextCaps = appendFastModeDescriptorIfMissing(nextCaps);
+        modelChanged = true;
+      }
+    }
+
+    if (liveInfo.supportsEffort === false) {
+      const existing = nextCaps?.optionDescriptors ?? [];
+      const filtered = existing.filter((d) => d.id !== "effort");
+      if (filtered.length !== existing.length) {
+        nextCaps = { ...(nextCaps ?? {}), optionDescriptors: filtered };
+        modelChanged = true;
+      }
+    } else if (
+      liveInfo.supportsEffort === true &&
+      Array.isArray(liveInfo.supportedEffortLevels) &&
+      liveInfo.supportedEffortLevels.length > 0
+    ) {
+      const existing = nextCaps?.optionDescriptors ?? [];
+      const prevEffort = existing.find((d) => d.id === "effort" && d.type === "select");
+      const prevDefaultId =
+        prevEffort && prevEffort.type === "select"
+          ? prevEffort.options.find((opt) => opt.isDefault)?.id
+          : undefined;
+      const liveEffortOptions = liveInfo.supportedEffortLevels.map((id) => ({
+        id,
+        label: formatClaudeEffortLabel(id),
+        ...(prevDefaultId === id ? { isDefault: true as const } : {}),
+      }));
+      const liveIds = liveEffortOptions.map((o) => o.id).join(",");
+      const prevIds =
+        prevEffort && prevEffort.type === "select"
+          ? prevEffort.options.map((o) => o.id).join(",")
+          : "";
+      if (liveIds !== prevIds) {
+        const nextEffortDescriptor = {
+          id: "effort",
+          label: "Reasoning",
+          type: "select" as const,
+          options: liveEffortOptions,
+        };
+        const nextDescriptors = prevEffort
+          ? existing.map((d) => (d.id === "effort" ? nextEffortDescriptor : d))
+          : [nextEffortDescriptor, ...existing];
+        nextCaps = { ...(nextCaps ?? {}), optionDescriptors: nextDescriptors };
+        modelChanged = true;
+      }
+    }
+
+    if (!modelChanged) return model;
     changed = true;
     return {
       ...model,
-      capabilities: appendFastModeDescriptorIfMissing(model.capabilities),
+      capabilities: nextCaps,
     };
   });
   return changed ? updated : models;
@@ -695,9 +759,7 @@ export function resolveClaudeCatalogEffort(
 ): string | undefined {
   if (!resolveClaudeCatalogModel(catalog, model)) {
     const effort = raw?.trim();
-    return effort && (CLAUDE_EFFORT_LEVELS as ReadonlyArray<string>).includes(effort)
-      ? effort
-      : undefined;
+    return effort && effort !== "default" ? effort : undefined;
   }
 
   const caps = getClaudeCatalogModelCapabilities(catalog, model);
@@ -707,7 +769,12 @@ export function resolveClaudeCatalogEffort(
   });
   const descriptor = descriptors.find((candidate) => candidate.id === "effort");
   const value = getProviderOptionCurrentValue(descriptor);
-  return typeof value === "string" ? value : undefined;
+  if (typeof value === "string") {
+    return value;
+  }
+  // Pass through live upstream effort levels that are not yet in the static manifest.
+  const trimmed = raw?.trim();
+  return trimmed && trimmed !== "default" ? trimmed : undefined;
 }
 
 export function normalizeClaudeCatalogEffort(

@@ -2226,7 +2226,7 @@ function runMinimalSignatureHandoff(
     readonly speed?: number;
   },
 ): Promise<void> {
-  // 温和停止冷启动内联写字器（保留已绘制的 SVG 笔画以便无缝续播）
+  // 温和停止冷启动内联写字器（保留已绘制的 SVG 笔画以便无缝续播），且严禁提前解除 #root 与液态玻璃冻结！
   if (typeof window !== "undefined" && typeof window.__pmxSigBootStopColdWriter === "function") {
     const stopCold = window.__pmxSigBootStopColdWriter;
     window.__pmxSigBootStopColdWriter = undefined;
@@ -2234,18 +2234,24 @@ function runMinimalSignatureHandoff(
       stopCold();
     } catch {}
   }
-  if (typeof window !== "undefined" && typeof window.__pmxBootSplashDispose === "function") {
-    const coldDispose = window.__pmxBootSplashDispose;
+  if (typeof window !== "undefined") {
+    // 不直接调用冷启动 dispose（它会提前删掉 data-pmx-boot-splash-active="1"），统一交由后续阶段控制解冻
     window.__pmxBootSplashDispose = undefined;
-    try {
-      coldDispose();
-    } catch {}
   }
+  setBootSplashActiveFlag(true);
 
   let resolvePromise: (() => void) | null = null;
   const donePromise = new Promise<void>((resolve) => {
     resolvePromise = resolve;
   });
+
+  const notifySplashRevealed = () => {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      try {
+        window.dispatchEvent(new CustomEvent("prismux:boot-splash-revealed"));
+      } catch {}
+    }
+  };
 
   const controller = mountMinimalSignatureSplash(splash, {
     resumeStartedAtMs: options.resumeStartedAtMs,
@@ -2253,6 +2259,7 @@ function runMinimalSignatureHandoff(
     speed: options.speed,
     onBeforeRevealWorkbench() {
       setBootSplashActiveFlag(false);
+      notifySplashRevealed();
     },
     onComplete() {
       if (activeSignatureController === controller) {
@@ -2261,6 +2268,7 @@ function runMinimalSignatureHandoff(
       }
       clearManualSkipListeners();
       setBootSplashActiveFlag(false);
+      notifySplashRevealed();
       setBootBrandPendingState(false, false);
       splash.remove();
       resolvePromise?.();

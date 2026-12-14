@@ -334,8 +334,6 @@ function providerRef(
   return { driver: PI_PROVIDER, nativeId, strength };
 }
 
-const PI_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
 interface PiStreamItemState {
   readonly nativeItemId: string;
   readonly kind: "assistant_message" | "reasoning";
@@ -3838,11 +3836,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             providerSession: sessionEntity,
           });
         }
-        if (
-          thinking !== undefined &&
-          thinking !== appliedThinking &&
-          PI_THINKING_LEVELS.has(thinking)
-        ) {
+        if (thinking !== undefined && thinking.trim().length > 0 && thinking !== appliedThinking) {
           yield* request({ type: "set_thinking_level", level: thinking });
           appliedThinking = thinking;
         }

@@ -84,8 +84,8 @@ it.effect(
           label: "Reasoning",
           type: "select",
           options: [
-            { id: "low", label: "Low", isDefault: true },
-            { id: "high", label: "High" },
+            { id: "low", label: "Low", description: "Fast", isDefault: true },
+            { id: "high", label: "High", description: "Deep" },
           ],
           currentValue: "low",
         },

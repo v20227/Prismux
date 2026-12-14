@@ -46,9 +46,19 @@ export interface HandoffResult {
   createdAt: number;
 }
 
-export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export const REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const;
 
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number] | (string & {});
 
 export interface ReasoningModelProfile {
   providerId: string;

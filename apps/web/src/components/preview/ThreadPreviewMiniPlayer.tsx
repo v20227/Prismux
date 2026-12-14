@@ -11,9 +11,11 @@ import {
   Suspense,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { T, useGT } from "gt-react";
 import { create } from "zustand";
 import { useAtomValue } from "@effect/atom-react";
@@ -326,6 +328,24 @@ function BrowserMiniPlayer({ threadRef, tabId, miniPlayer }: Props & { readonly 
           </Tooltip>
         ) : null
       }
+      overlay={
+        !serverTab ? (
+          loadFailed ? (
+            <div className="pointer-events-auto absolute inset-0 overflow-hidden rounded-[inherit]">
+              <PreviewUnreachable
+                url={loadFailed.url}
+                code={loadFailed.code}
+                description={loadFailed.description}
+                onReload={() => void previewBridge?.refresh(runtimeTabId)}
+              />
+            </div>
+          ) : !desktopOverlay?.hasWebContents ? (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-[inherit] bg-muted text-xs text-muted-foreground">
+              <T>Reconnecting preview…</T>
+            </div>
+          ) : null
+        ) : null
+      }
     >
       {(frame) =>
         serverTab ? (
@@ -360,31 +380,15 @@ function BrowserMiniPlayer({ threadRef, tabId, miniPlayer }: Props & { readonly 
             </Suspense>
           </div>
         ) : (
-          <>
-            <BrowserSurfaceSlot
-              tabId={runtimeTabId}
-              visible={Boolean(desktopOverlay?.hasWebContents) && !loadFailed}
-              cornerRadius={PREVIEW_MINI_PLAYER_CORNER_RADIUS}
-              zIndex={PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX}
-              fitSourceContent
-              layoutVersion={`${frame.x}:${frame.y}`}
-              className="absolute inset-0"
-            />
-            {loadFailed ? (
-              <div className="pointer-events-auto absolute inset-0 z-[48] overflow-hidden rounded-[inherit]">
-                <PreviewUnreachable
-                  url={loadFailed.url}
-                  code={loadFailed.code}
-                  description={loadFailed.description}
-                  onReload={() => void previewBridge?.refresh(runtimeTabId)}
-                />
-              </div>
-            ) : !desktopOverlay?.hasWebContents ? (
-              <div className="pointer-events-none absolute inset-0 z-[49] flex items-center justify-center rounded-[inherit] bg-muted text-xs text-muted-foreground">
-                <T>Reconnecting preview…</T>
-              </div>
-            ) : null}
-          </>
+          <BrowserSurfaceSlot
+            tabId={runtimeTabId}
+            visible={Boolean(desktopOverlay?.hasWebContents) && !loadFailed}
+            cornerRadius={PREVIEW_MINI_PLAYER_CORNER_RADIUS}
+            zIndex={PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX}
+            fitSourceContent
+            layoutVersion={`${frame.x}:${frame.y}`}
+            className="absolute inset-0"
+          />
         )
       }
     </MiniPlayerShell>
@@ -466,6 +470,7 @@ function MiniPlayerShell({
   label,
   onOpenInPanel,
   pillActions,
+  overlay,
   recording = false,
   cornerRadius = frameCornerRadius,
   children,
@@ -476,6 +481,7 @@ function MiniPlayerShell({
   readonly label: string;
   readonly onOpenInPanel: () => void;
   readonly pillActions?: ReactNode;
+  readonly overlay?: ReactNode;
   readonly recording?: boolean;
   readonly cornerRadius?: (frame: PreviewMiniPlayerSize) => number;
   readonly children: (frame: PreviewMiniPlayerFrame) => ReactNode;
@@ -484,6 +490,13 @@ function MiniPlayerShell({
   const canvas = useChatCanvas();
   const gestureRef = useRef<PreviewMiniPlayerGesture | null>(null);
   const captureRef = useRef<HTMLElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [viewportRect, setViewportRect] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
   // Touch toggles the pill after the tap's click so that click cannot land on the newly opened pill.
   const [pillOpen, setPillOpen] = useState(false);
   const handleTappedRef = useRef(false);
@@ -505,6 +518,45 @@ function MiniPlayerShell({
 
   const radius = frame ? cornerRadius(frame) : PREVIEW_MINI_PLAYER_CORNER_RADIUS;
   const pillInset = Math.max(8, Math.round(radius * 0.55));
+
+  // Sync the section's live viewport bounds so the interactive overlay portal (`z-index: 49` in the
+  // root stacking context) always renders cleanly above root-level `<HostedBrowserWebview>`
+  // (`z-index: 48`), escaping `appShell` and `PrismuxStageFrame`'s `z-index: 1` stacking contexts.
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- measures live DOM viewport bounds for the root-level overlay portal
+  useLayoutEffect(() => {
+    const el = sectionRef.current;
+    if (!el || !frame) {
+      setViewportRect(null);
+      return;
+    }
+    const syncRect = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        setViewportRect(null);
+        return;
+      }
+      setViewportRect((prev) =>
+        prev &&
+        Math.abs(prev.left - rect.left) < 0.5 &&
+        Math.abs(prev.top - rect.top) < 0.5 &&
+        Math.abs(prev.width - rect.width) < 0.5 &&
+        Math.abs(prev.height - rect.height) < 0.5
+          ? prev
+          : { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      );
+    };
+    syncRect();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncRect) : null;
+    ro?.observe(el);
+    if (el.parentElement) ro?.observe(el.parentElement);
+    window.addEventListener("resize", syncRect);
+    window.addEventListener("scroll", syncRect, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncRect);
+      window.removeEventListener("scroll", syncRect, true);
+    };
+  }, [frame?.x, frame?.y, frame?.width, frame?.height, container?.width, container?.height]);
 
   const close = () => {
     usePreviewMiniPlayerStore.getState().close(threadRef);
@@ -615,10 +667,107 @@ function MiniPlayerShell({
     }
   };
 
+  const interactiveOverlayContent = frame ? (
+    <>
+      {overlay}
+      {/* 常驻高对比度磨砂快捷操作条：拖拽移动、一键返回右侧栏、弹出独立窗口与关闭 */}
+      <div
+        ref={handleRef}
+        data-pill-open={pillOpen ? "" : undefined}
+        data-preview-mini-player-controls="true"
+        className="pointer-events-auto absolute z-20 flex h-8 max-w-[calc(100%-20px)] touch-none cursor-grab items-center gap-0.5 rounded-lg border border-black/15 bg-background/92 p-0.5 text-foreground shadow-lg/30 backdrop-blur-xl transition-opacity opacity-95 hover:opacity-100 active:cursor-grabbing dark:border-white/15 dark:bg-[#10141c]/90"
+        style={{ right: Math.max(10, pillInset), top: Math.max(8, pillInset) }}
+        onPointerDown={(event) => beginGesture(event, null)}
+        onPointerMove={handlePointerMove}
+        onPointerUp={endGesture}
+        onPointerCancel={endGesture}
+        onLostPointerCapture={handleLostCapture}
+        onDoubleClick={(event) => {
+          event.stopPropagation();
+          onOpenInPanel();
+        }}
+        onClick={() => {
+          if (!handleTappedRef.current) return;
+          handleTappedRef.current = false;
+          setPillOpen((open) => !open);
+        }}
+      >
+        {recording ? (
+          <span
+            role="status"
+            aria-label={gt("Recording preview")}
+            className="flex size-6 shrink-0 items-center justify-center"
+          >
+            <span className="size-2 rounded-full bg-destructive motion-safe:animate-status-pulse" />
+          </span>
+        ) : null}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                className="h-6.5 gap-1 px-2 text-[11.5px] font-medium text-foreground hover:bg-accent"
+                aria-label={gt("Open preview in right panel")}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={onOpenInPanel}
+              />
+            }
+          >
+            <PanelRightIcon className="size-3.5" />
+            <span>
+              <T>Restore</T>
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            <T>Open in right panel</T>
+          </TooltipPopup>
+        </Tooltip>
+        {pillActions}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={gt("Close floating preview")}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={close}
+              />
+            }
+          >
+            <XIcon />
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            <T>Close floating preview</T>
+          </TooltipPopup>
+        </Tooltip>
+      </div>
+      <div className="pointer-events-none absolute inset-0 z-10 rounded-[inherit] ring-1 ring-inset ring-border/80" />
+      {RESIZE_HANDLES.map(({ direction, className }) => (
+        <div
+          key={direction}
+          role="presentation"
+          data-preview-mini-player-resize={direction}
+          className={cn("pointer-events-auto absolute z-10 touch-none", className)}
+          onPointerDown={(event) => beginGesture(event, direction)}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endGesture}
+          onPointerCancel={endGesture}
+          onLostPointerCapture={handleLostCapture}
+        />
+      ))}
+    </>
+  ) : null;
+
+  const shouldPortalOverlay =
+    typeof document !== "undefined" && frame !== null && viewportRect !== null;
+
   return (
     <div className="pointer-events-none absolute inset-0">
       {frame ? (
         <section
+          ref={sectionRef}
           aria-label={label}
           data-preview-mini-player={sourceKey}
           className="group pointer-events-none absolute select-none"
@@ -630,98 +779,33 @@ function MiniPlayerShell({
             borderRadius: radius,
           }}
         >
-          {/* 常驻紧凑磨砂快捷操作条：拖拽移动、一键恢复到右侧栏、弹出独立窗口与关闭，避开右上角缩放热区 */}
-          <div
-            ref={handleRef}
-            data-pill-open={pillOpen ? "" : undefined}
-            data-preview-mini-player-controls="true"
-            className="pointer-events-auto absolute z-[50] flex h-8 max-w-[calc(100%-24px)] touch-none cursor-grab items-center gap-0.5 rounded-lg border border-border/80 bg-popover/90 p-0.5 text-popover-foreground shadow-lg/25 backdrop-blur-xl transition-opacity opacity-92 hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 active:cursor-grabbing dark:bg-[#0f1218]/88"
-            style={{ right: Math.max(12, pillInset), top: Math.max(10, pillInset) }}
-            onPointerDown={(event) => beginGesture(event, null)}
-            onPointerMove={handlePointerMove}
-            onPointerUp={endGesture}
-            onPointerCancel={endGesture}
-            onLostPointerCapture={handleLostCapture}
-            onDoubleClick={(event) => {
-              event.stopPropagation();
-              onOpenInPanel();
-            }}
-            onClick={() => {
-              if (!handleTappedRef.current) return;
-              handleTappedRef.current = false;
-              setPillOpen((open) => !open);
-            }}
-          >
-            {recording ? (
-              <span
-                role="status"
-                aria-label={gt("Recording preview")}
-                className="flex size-6 shrink-0 items-center justify-center"
-              >
-                <span className="size-2 rounded-full bg-destructive motion-safe:animate-status-pulse" />
-              </span>
-            ) : null}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    className="h-6.5 gap-1 px-2 text-[11.5px] font-medium text-foreground/95 hover:bg-accent"
-                    aria-label={gt("Open preview in right panel")}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={onOpenInPanel}
-                  />
-                }
-              >
-                <PanelRightIcon className="size-3.5" />
-                <span>
-                  <T>Restore</T>
-                </span>
-              </TooltipTrigger>
-              <TooltipPopup side="top">
-                <T>Open in right panel</T>
-              </TooltipPopup>
-            </Tooltip>
-            {pillActions}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={gt("Close floating preview")}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={close}
-                  />
-                }
-              >
-                <XIcon />
-              </TooltipTrigger>
-              <TooltipPopup side="top">
-                <T>Close floating preview</T>
-              </TooltipPopup>
-            </Tooltip>
-          </div>
-
           <div className="absolute inset-0 z-[47] rounded-[inherit] bg-muted shadow-2xl/35" />
           {children(frame)}
-          <div className="pointer-events-none absolute inset-0 z-[49] rounded-[inherit] ring-1 ring-inset ring-border/80" />
-          {RESIZE_HANDLES.map(({ direction, className }) => (
-            <div
-              key={direction}
-              role="presentation"
-              data-preview-mini-player-resize={direction}
-              className={cn("pointer-events-auto absolute z-[49] touch-none", className)}
-              onPointerDown={(event) => beginGesture(event, direction)}
-              onPointerMove={handlePointerMove}
-              onPointerUp={endGesture}
-              onPointerCancel={endGesture}
-              onLostPointerCapture={handleLostCapture}
-            />
-          ))}
+          {!shouldPortalOverlay ? (
+            <div className="pointer-events-none absolute inset-0 z-[49] rounded-[inherit]">
+              {interactiveOverlayContent}
+            </div>
+          ) : null}
         </section>
       ) : null}
+      {shouldPortalOverlay
+        ? createPortal(
+            <div
+              data-preview-mini-player-overlay={sourceKey}
+              className="pointer-events-none fixed z-[49] select-none"
+              style={{
+                left: viewportRect.left,
+                top: viewportRect.top,
+                width: viewportRect.width,
+                height: viewportRect.height,
+                borderRadius: radius,
+              }}
+            >
+              {interactiveOverlayContent}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

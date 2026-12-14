@@ -237,7 +237,8 @@ describe("Claude model catalog", () => {
     ]);
 
     assert.strictEqual(resolveClaudeModelSlug(catalog, "synthetic"), "synthetic");
-    assert.isUndefined(resolveClaudeCatalogEffort(catalog, "synthetic", "extreme"));
+    // Unlisted/live upstream effort levels pass through without hardcoded enum rejection
+    assert.strictEqual(resolveClaudeCatalogEffort(catalog, "synthetic", "extreme"), "extreme");
     assert.strictEqual(resolveClaudeCatalogEffort(catalog, "synthetic", "max"), "max");
     assert.strictEqual(normalizeClaudeCatalogEffort(catalog, "max", "synthetic"), "max");
 

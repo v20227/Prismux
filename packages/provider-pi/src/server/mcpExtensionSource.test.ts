@@ -825,6 +825,42 @@ describe("Pi latency optimization: historical image pruning and oversized image 
     // Recent user turn (within last 2 user turns) keeps its image intact!
     assert.equal(out[3]!.content[1]!.type, "image");
     assert.equal(out[3]!.content[1]!.data, recentImg);
+
+    // 3. Sticky watermark stability: appending follow-up text-only turns MUST NOT shift the
+    //    watermark forward or alter out[3]'s preserved image, keeping the KV cache append-only.
+    const followUpMessages = [
+      ...heavyMessages,
+      { role: "assistant", content: [{ type: "text", text: "Ack 3" }] },
+      { role: "user", content: [{ type: "text", text: "Follow-up text turn 4" }] },
+      { role: "assistant", content: [{ type: "text", text: "Ack 4" }] },
+      { role: "user", content: [{ type: "text", text: "Follow-up text turn 5" }] },
+    ];
+    const followUpPruned = await contextHook!({ messages: followUpMessages }, {});
+    assert.isDefined(followUpPruned);
+    const followUpOut = followUpPruned!.messages as Array<{
+      role: string;
+      content: Array<{ type: string; text?: string; data?: string }>;
+    }>;
+    assert.equal(followUpOut[0]!.content[1]!.type, "text");
+    assert.equal(followUpOut[1]!.content[1]!.type, "text");
+    // Turn 2's image MUST stay untouched even though it is now 3+ user turns back!
+    assert.equal(followUpOut[3]!.content[1]!.type, "image");
+    assert.equal(followUpOut[3]!.content[1]!.data, recentImg);
+
+    // 4. Branch / compaction reset: switching to a fresh session with small images resets
+    //    the sticky watermark so new session images are never falsely pruned.
+    const freshSmallSession = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "New branched session turn 1" },
+          { type: "image", data: recentImg, mimeType: "image/jpeg" },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "Hello new branch" }] },
+    ];
+    const freshRes = await contextHook!({ messages: freshSmallSession }, {});
+    assert.isUndefined(freshRes);
   });
 
   it("downscales oversized newly attached input images and tool_result images via Pi's resizer while preserving structuredContent", async () => {

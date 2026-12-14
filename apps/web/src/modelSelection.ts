@@ -343,24 +343,37 @@ const REASONING_EFFORT_RANK: Readonly<Record<string, number>> = {
   max: 4,
   maximum: 4,
   highest: 4,
-  ultra: 4,
-  extreme: 4,
-  ultrathink: 4,
-  ultracode: 4,
+  ultra: 4.5,
+  extreme: 4.5,
+  ultrathink: 4.5,
+  ultracode: 4.5,
+  persistent: 5,
 };
 
-const TARGET_EFFORT_RANK: Readonly<Record<ReasoningEffortLevel, number>> = {
+const TARGET_EFFORT_RANK: Readonly<Record<string, number>> = {
+  off: 0,
+  none: 0,
+  minimal: 0.5,
   low: 1,
   medium: 2,
   high: 3,
+  xhigh: 3.5,
   max: 4,
+  ultra: 4.5,
+  persistent: 5,
 };
 
-const TARGET_EFFORT_FRACTION: Readonly<Record<ReasoningEffortLevel, number>> = {
+const TARGET_EFFORT_FRACTION: Readonly<Record<string, number>> = {
+  off: 0,
+  none: 0,
+  minimal: 0.1,
   low: 0,
   medium: 1 / 3,
   high: 2 / 3,
+  xhigh: 0.8,
   max: 1,
+  ultra: 1,
+  persistent: 1,
 };
 
 function readReasoningChoiceRank(choice: {
@@ -397,7 +410,8 @@ export function resolveClosestReasoningEffortOption(
   const concrete = filterConcreteReasoningChoices(selectable);
   if (concrete.length === 0) return null;
 
-  const exact = concrete.find((choice) => choice.id.trim().toLowerCase() === desiredEffort);
+  const normalizedDesired = desiredEffort.trim().toLowerCase();
+  const exact = concrete.find((choice) => choice.id.trim().toLowerCase() === normalizedDesired);
   if (exact) {
     return { id: descriptor.id, value: exact.id };
   }
@@ -416,8 +430,9 @@ export function resolveClosestReasoningEffortOption(
   if (ranked.length > 0) {
     const nonOff = ranked.filter((entry) => entry.rank > 0);
     const pool = nonOff.length > 0 ? nonOff : ranked;
-    const targetRank = TARGET_EFFORT_RANK[desiredEffort];
-    const preferHigherOnTie = desiredEffort !== "low";
+    const targetRank =
+      TARGET_EFFORT_RANK[normalizedDesired] ?? REASONING_EFFORT_RANK[normalizedDesired] ?? 3;
+    const preferHigherOnTie = normalizedDesired !== "low" && normalizedDesired !== "minimal";
     let best = pool[0]!;
     let bestDistance = Math.abs(best.rank - targetRank);
     for (const candidate of pool.slice(1)) {
@@ -434,9 +449,10 @@ export function resolveClosestReasoningEffortOption(
     return { id: descriptor.id, value: best.choice.id };
   }
 
+  const fallbackFraction = TARGET_EFFORT_FRACTION[normalizedDesired] ?? 2 / 3;
   const fallbackIndex = Math.min(
     concrete.length - 1,
-    Math.max(0, Math.round(TARGET_EFFORT_FRACTION[desiredEffort] * (concrete.length - 1))),
+    Math.max(0, Math.round(fallbackFraction * (concrete.length - 1))),
   );
   const fallbackChoice = concrete[fallbackIndex];
   return fallbackChoice ? { id: descriptor.id, value: fallbackChoice.id } : null;

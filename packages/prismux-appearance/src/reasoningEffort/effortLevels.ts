@@ -49,6 +49,8 @@ export const CANONICAL_EFFORT_LABELS: Readonly<Record<string, string>> = {
   "extra-high": "XHigh",
   "extra high": "XHigh",
   max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
   ultracode: "Ultracode",
   ultrathink: "Ultrathink",
   extreme: "Extreme",
@@ -237,15 +239,23 @@ export function isPhantomReasoningEffortOption(
 /**
  * Normalize caller-supplied effort options (strings or rich option objects) into
  * de-duplicated discrete stops, stripping phantom `"Provider default"` sentinels
- * whenever concrete levels exist and falling back to the model family's preset when empty.
+ * whenever concrete levels exist.
+ *
+ * Returns an empty array when the upstream model provides no reasoning options so UI
+ * never fabricates fake stops; explicit preview cards can opt into `fallbackToFamilyPreset`.
  */
 export function normalizeReasoningEffortOptions(
   options: readonly (string | ReasoningEffortOption)[] | undefined,
   family: ReasoningModelFamily,
   locale: ReasoningEffortLocale = "zh",
+  config?: { readonly fallbackToFamilyPreset?: boolean },
 ): readonly NormalizedReasoningEffortOption[] {
-  if (!options || options.length === 0) {
-    return getEffortPresetForFamily(family, locale);
+  // Explicit empty array means the upstream model advertises NO reasoning options: never fabricate stops.
+  if (Array.isArray(options) && options.length === 0) {
+    return [];
+  }
+  if (options === undefined) {
+    return config?.fallbackToFamilyPreset === false ? [] : getEffortPresetForFamily(family, locale);
   }
   const seen = new Set<string>();
   const out: NormalizedReasoningEffortOption[] = [];
@@ -273,7 +283,7 @@ export function normalizeReasoningEffortOptions(
     out.push(normalized);
   }
   if (out.length === 0) {
-    return getEffortPresetForFamily(family, locale);
+    return [];
   }
   const concrete = out.filter((item) => !isPhantomReasoningEffortOption(item.value, item.label));
   return concrete.length > 0 ? concrete : out;

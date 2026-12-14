@@ -747,14 +747,19 @@
        * MIT License, Copyright (c) AqFox (Aquilix)
        */
 
-      /* Freeze invisible #root animations & liquid-glass blur while the opaque 5s boot splash runs. */
+      /* Freeze invisible #root animations & liquid-glass blur (including body-level shell backdrop) while boot splash runs. */
       html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root,
       html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *,
       html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *::before,
-      html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *::after {
+      html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) #root *::after,
+      html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) [data-pmx-shell-backdrop="1"],
+      html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) [data-pmx-shell-backdrop="1"] * {
         animation-play-state: paused !important;
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
+      }
+      html[data-pmx-boot-splash-active="1"]:not(:has(#boot-error)) [data-pmx-shell-backdrop="1"] {
+        visibility: hidden !important;
       }
 
       #pmx-boot-splash {
@@ -975,7 +980,7 @@
         white-space: pre;
         pointer-events: none;
         user-select: none;
-        will-change: transform, opacity, filter;
+        will-change: transform, opacity;
       }
 
       #pmx-boot-splash[data-splash-mode="minimal"] .pmx-sig-skip-hint,
@@ -3077,6 +3082,7 @@
             ];
             const writeScale = 1.62 / 2.75;
             const coldFrames = [];
+            const coldGeoFrames = [];
             const coldFrag =
               typeof document.createDocumentFragment === "function"
                 ? document.createDocumentFragment()
@@ -3090,22 +3096,22 @@
                   Math.ceil(((k + 1) / sp.slices) * (pts.length - 1)),
                 );
                 if (i1 > i0) {
+                  const pathD = ribbon(pts, i0, i1);
+                  const rawAt = Number((sp.start + (k / sp.slices) * sp.dur).toFixed(3));
                   const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-                  p.setAttribute("d", ribbon(pts, i0, i1));
+                  p.setAttribute("d", pathD);
                   p.style.opacity = reducedInit ? "1" : "0";
                   if (coldFrag) {
                     coldFrag.appendChild(p);
                   } else {
                     sigSvg.appendChild(p);
                   }
-                  coldFrames.push([
-                    Number((sp.start + (k / sp.slices) * sp.dur).toFixed(3)) * writeScale,
-                    p,
-                    reducedInit ? 1 : 0,
-                  ]);
+                  coldGeoFrames.push({ at: rawAt, d: pathD });
+                  coldFrames.push([rawAt * writeScale, p, reducedInit ? 1 : 0]);
                 }
               }
             }
+            window.__pmxSigGeoCache = { w: 1520, h: 560, end: 2.75, frames: coldGeoFrames };
             if (coldFrag) {
               sigSvg.appendChild(coldFrag);
             }

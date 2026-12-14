@@ -565,8 +565,11 @@ function TerminalSessionViewport({
     },
   );
   const openLinkInPreview = useEffectEvent(
-    (url: string, forceBrowser: boolean, fallbackToBrowser: () => void) =>
-      openTerminalLinkInPreview({ url, threadRef, openPreview, fallbackToBrowser, forceBrowser }),
+    (
+      url: string,
+      event: { readonly metaKey: boolean; readonly ctrlKey: boolean; readonly button?: number },
+      fallbackToBrowser: () => void,
+    ) => openTerminalLinkInPreview({ url, threadRef, openPreview, fallbackToBrowser, event }),
   );
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- sets the terminal input's readOnly from the operate grant and consumes a pending focus request
@@ -1057,8 +1060,12 @@ function TerminalSessionViewport({
             fallbackToBrowser();
             return;
           }
-          // 终端链接严格遵循「链接打开方式」设置，不再把 Ctrl/Cmd + 点击强行踢出内置浏览器。
-          void openLinkInPreview(text, false, fallbackToBrowser).catch((error: unknown) => {
+          // 终端链接透传 Ctrl/Cmd 修饰键，交由 resolveLinkTarget 实现内置 <-> 系统默认浏览器双向反向切换。
+          void openLinkInPreview(
+            text,
+            { metaKey: event.metaKey, ctrlKey: event.ctrlKey, button: event.button },
+            fallbackToBrowser,
+          ).catch((error: unknown) => {
             toastManager.add(
               stackedThreadToast({
                 type: "error",

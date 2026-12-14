@@ -857,6 +857,10 @@ export function PrismuxReasoningEffortSlider({
     .filter(Boolean)
     .join(" ");
 
+  if (stopCount === 0) {
+    return null;
+  }
+
   return (
     <div
       className={rootClassName}
@@ -865,6 +869,8 @@ export function PrismuxReasoningEffortSlider({
       data-pmx-re-runner-id={activeRunnerId ?? "off"}
       data-pmx-re-runner-size={String(normalizedSizePercent)}
       data-pmx-re-value={activeStop?.value ?? ""}
+      data-pmx-re-stop-count={String(stopCount)}
+      data-pmx-re-dense={stopCount >= 8 ? "1" : undefined}
       data-pmx-re-min={isMin ? "1" : undefined}
       data-pmx-re-top={isTop ? "1" : undefined}
       data-pmx-re-runner={effectiveShowRunner ? "1" : "0"}
@@ -878,7 +884,9 @@ export function PrismuxReasoningEffortSlider({
             {resolvedHeaderLabel}
           </span>
           <span className="pmx-re-current" data-testid="pmx-re-current-label">
-            {activeStop?.label ?? ""}
+            {activeStop?.value === "persistent" && activeStop.label === "∞"
+              ? "Persistent ∞"
+              : (activeStop?.label ?? "")}
           </span>
         </div>
       ) : null}
@@ -965,21 +973,25 @@ export function PrismuxReasoningEffortSlider({
         >
           {stops.map((stop, idx) => {
             const selected = idx === effectiveIndex;
+            const denseInfiniteGlyph =
+              compact && stopCount >= 8 && stop.value === "persistent" && stop.label !== "∞";
             return (
               <button
                 key={stop.value}
                 type="button"
                 className={`pmx-re-stop${selected ? " is-active" : ""}`}
                 data-pmx-re-stop={stop.value}
+                aria-label={stop.label}
                 aria-pressed={selected}
                 aria-description={stop.description}
+                title={denseInfiniteGlyph || stop.label === "∞" ? "Persistent" : undefined}
                 disabled={disabled}
                 onClick={(event) => {
                   event.stopPropagation();
                   commitIndex(idx);
                 }}
               >
-                {stop.label}
+                {denseInfiniteGlyph ? "∞" : stop.label}
               </button>
             );
           })}

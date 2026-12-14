@@ -715,7 +715,13 @@ describe("Prismux privacy-safe default server settings", () => {
     expect(decodeServerSettingsPatch({ defaultReasoningEffort: "medium" })).toEqual({
       defaultReasoningEffort: "medium",
     });
-    expect(() => decodeServerSettingsPatch({ defaultReasoningEffort: "ultra" })).toThrow();
+    expect(decodeServerSettingsPatch({ defaultReasoningEffort: "ultra" })).toEqual({
+      defaultReasoningEffort: "ultra",
+    });
+    expect(decodeServerSettingsPatch({ defaultReasoningEffort: "persistent" })).toEqual({
+      defaultReasoningEffort: "persistent",
+    });
+    expect(() => decodeServerSettingsPatch({ defaultReasoningEffort: "   " })).toThrow();
     expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).toContain("defaultReasoningEffort");
     expect(
       decodeServerSettings({

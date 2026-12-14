@@ -550,6 +550,29 @@ describe("DesktopWindow", () => {
     }
   });
 
+  it("computes centered normal desktop dimensions on fresh install across 1080p, 1440p, and compact displays", () => {
+    const fhd = DesktopWindow.resolveInitialMainWindowBounds(
+      null,
+      [{ x: 0, y: 0, width: 1920, height: 1080 }],
+      { x: 0, y: 0, width: 1920, height: 1040 },
+    );
+    assert.deepEqual(fhd, { x: 154, y: 73, width: 1613, height: 894 });
+
+    const qhd = DesktopWindow.resolveInitialMainWindowBounds(
+      null,
+      [{ x: 0, y: 0, width: 2560, height: 1440 }],
+      { x: 0, y: 0, width: 2560, height: 1400 },
+    );
+    assert.deepEqual(qhd, { x: 440, y: 180, width: 1680, height: 1040 });
+
+    const laptop = DesktopWindow.resolveInitialMainWindowBounds(
+      null,
+      [{ x: 0, y: 0, width: 1366, height: 768 }],
+      { x: 0, y: 0, width: 1366, height: 728 },
+    );
+    assert.deepEqual(laptop, { x: 43, y: 24, width: 1280, height: 680 });
+  });
+
   it("rejects renderer navigations whose origin only serializes as null", () => {
     for (const applicationUrl of ["prismux://app/", "prismux-dev://app/"]) {
       assert.isTrue(

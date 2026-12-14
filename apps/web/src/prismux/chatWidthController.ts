@@ -18,6 +18,12 @@ export const MAX_CHAT_WIDTH_PCT = 100;
 export const CHAT_CANVAS_SAFE_GUTTER_PX = 36;
 export const CHAT_RAIL_HANDLE_WIDTH_PX = 14;
 export const CHAT_WIDTH_KEYBOARD_STEP_PX = 32;
+/** Clearance kept between the conversation right edge (including 14px rail handle) and the floating overview panel. */
+export const CHAT_OVERVIEW_COLLISION_GAP_PX = 20;
+/** Fallback right-side occupancy (280px width + 12px right inset) before lazy SessionOverviewPanel mounts. */
+export const OVERVIEW_FALLBACK_RIGHT_OCCUPANCY_PX = 292;
+/** Below this corridor width, gracefully stop squeezing conversation so text remains readable on tiny viewports. */
+export const MIN_CORRIDOR_AVOIDANCE_WIDTH_PX = 320;
 
 export type ChatWidthSettingMode = "comfortable" | "wide" | "full" | undefined;
 
@@ -193,6 +199,225 @@ export function computeSymmetricDragWidth(
   const targetPx = Math.round(Math.max(minPx, Math.min(maxPx, rawTarget)));
   const pct = Math.min(100, Math.max(1, Math.round((targetPx / safeInner) * 100)));
   return { targetPx, pct };
+}
+
+export function resolvePreferredChatWidthPx(
+  preferredWidthPx: number,
+  settingMode: ChatWidthSettingMode,
+  fallbackMaxWidthPx: number,
+): number {
+  const normalized = clampChatWidthPx(preferredWidthPx);
+  if (normalized >= MIN_CHAT_CONTENT_WIDTH_PX) {
+    return normalized;
+  }
+  if (settingMode === "full") {
+    return Math.max(MIN_CHAT_CONTENT_WIDTH_PX, Math.round(fallbackMaxWidthPx));
+  }
+  if (settingMode === "wide") {
+    return WIDE_CHAT_CONTENT_MAX_WIDTH_PX;
+  }
+  return DEFAULT_CHAT_CONTENT_MAX_WIDTH_PX;
+}
+
+export interface ChatCollisionLayoutInput {
+  readonly stageWidthPx: number;
+  readonly safeLeftMarginPx: number;
+  readonly preferredWidthPx: number;
+  readonly settingMode?: ChatWidthSettingMode;
+  /** Left edge of the floating overview panel relative to stage left (`null` when overview is closed). */
+  readonly overviewLeftInStagePx: number | null;
+  readonly overviewGapPx?: number;
+}
+
+export interface ChatCollisionLayoutResult {
+  readonly leftPx: number;
+  readonly rightPx: number;
+  readonly effectiveWidthPx: number;
+  readonly desiredWidthPx: number;
+  readonly shiftLeftPx: number;
+  /** Extra right-side padding (`2 * shiftLeftPx`) that shifts the auto-centered lane left with zero CSS transform side effects. */
+  readonly collisionInsetEndPx: number;
+  readonly safeLeftPx: number;
+  readonly rightWallPx: number;
+  readonly corridorWidthPx: number;
+  readonly symmetricMaxWidthPx: number;
+  readonly hasOverviewWall: boolean;
+  readonly isCompressed: boolean;
+  readonly isRightBlocked: boolean;
+}
+
+/**
+ * Pure geometry solver for conversation width + overview panel collision avoidance:
+ * 1. Keeps the column centered whenever `[idealLeft, idealRight]` clears the overview wall.
+ * 2. When the overview panel (or a side panel pushing the stage narrower) intrudes on the right,
+ *    shifts the column left up to `safeLeftMarginPx` while preserving the user's preferred width.
+ * 3. Only compresses `effectiveWidthPx` once the left edge hits `safeLeftMarginPx` and space is
+ *    still insufficient — never mutating the persisted preference so closing the side panel or
+ *    overview restores the user's exact original width & centered layout.
+ */
+export function resolveChatCollisionLayout(
+  input: ChatCollisionLayoutInput,
+): ChatCollisionLayoutResult {
+  const stageWidth = Number.isFinite(input.stageWidthPx)
+    ? Math.max(320, Math.round(input.stageWidthPx))
+    : DEFAULT_CHAT_CONTENT_MAX_WIDTH_PX + 96;
+  const rawSafeLeft = Number.isFinite(input.safeLeftMarginPx)
+    ? Math.round(input.safeLeftMarginPx)
+    : stageWidth >= 640
+      ? 48
+      : 12;
+  const safeLeftPx = Math.max(12, Math.min(Math.floor(stageWidth / 3), rawSafeLeft));
+  const defaultRightWall = Math.max(safeLeftPx, stageWidth - safeLeftPx);
+  const gapPx = input.overviewGapPx ?? CHAT_OVERVIEW_COLLISION_GAP_PX;
+
+  let rightWallPx = defaultRightWall;
+  let hasOverviewWall = false;
+  if (input.overviewLeftInStagePx !== null && Number.isFinite(input.overviewLeftInStagePx)) {
+    const candidateWall = Math.min(
+      defaultRightWall,
+      Math.round(input.overviewLeftInStagePx - gapPx),
+    );
+    if (candidateWall - safeLeftPx >= MIN_CORRIDOR_AVOIDANCE_WIDTH_PX) {
+      rightWallPx = candidateWall;
+      hasOverviewWall = true;
+    }
+  }
+
+  const corridorWidthPx = Math.max(0, rightWallPx - safeLeftPx);
+  const desiredWidthPx = resolvePreferredChatWidthPx(
+    input.preferredWidthPx,
+    input.settingMode,
+    corridorWidthPx,
+  );
+  const effectiveWidthPx = Math.max(0, Math.min(desiredWidthPx, corridorWidthPx));
+  const idealLeft = (stageWidth - effectiveWidthPx) / 2;
+  const clampedLeft = Math.max(safeLeftPx, Math.min(idealLeft, rightWallPx - effectiveWidthPx));
+  const leftPx = Math.round(clampedLeft);
+  const rightPx = leftPx + effectiveWidthPx;
+  const shiftLeftPx = Math.max(0, Math.round(idealLeft - clampedLeft));
+  const collisionInsetEndPx = Math.max(
+    0,
+    Math.round(stageWidth - 2 * clampedLeft - effectiveWidthPx),
+  );
+  const symmetricMaxWidthPx = Math.max(
+    0,
+    Math.min(corridorWidthPx, Math.round(2 * rightWallPx - stageWidth)),
+  );
+  const isCompressed = desiredWidthPx > corridorWidthPx + 0.5;
+  const isRightBlocked = hasOverviewWall && rightPx >= rightWallPx - 1;
+
+  return {
+    leftPx,
+    rightPx,
+    effectiveWidthPx,
+    desiredWidthPx,
+    shiftLeftPx,
+    collisionInsetEndPx,
+    safeLeftPx,
+    rightWallPx,
+    corridorWidthPx,
+    symmetricMaxWidthPx,
+    hasOverviewWall,
+    isCompressed,
+    isRightBlocked,
+  };
+}
+
+export interface CollisionAwareDragWidthInput {
+  readonly side: "left" | "right";
+  readonly stageWidthPx: number;
+  readonly safeLeftMarginPx: number;
+  readonly overviewLeftInStagePx: number | null;
+  readonly startLeftPx: number;
+  readonly startRightPx: number;
+  readonly deltaX: number;
+  readonly overviewGapPx?: number;
+}
+
+export interface CollisionAwareDragWidthResult {
+  readonly targetPx: number;
+  readonly pct: number;
+  readonly hitRightWall: boolean;
+  readonly hitLeftBound: boolean;
+}
+
+/**
+ * Collision-aware drag width calculation:
+ * - Dragging the RIGHT handle stops hard at the overview wall (`hitRightWall = true`).
+ * - Dragging the LEFT handle expands symmetrically until the right edge touches the overview wall,
+ *   then locks the right edge at the wall and continues expanding 1:1 leftward up to `safeLeftPx`.
+ */
+export function computeCollisionAwareDragWidth(
+  input: CollisionAwareDragWidthInput,
+): CollisionAwareDragWidthResult {
+  const startWidth = Math.max(1, Math.round(input.startRightPx - input.startLeftPx));
+  const baseLayout = resolveChatCollisionLayout({
+    stageWidthPx: input.stageWidthPx,
+    safeLeftMarginPx: input.safeLeftMarginPx,
+    preferredWidthPx: startWidth,
+    overviewLeftInStagePx: input.overviewLeftInStagePx,
+    ...(input.overviewGapPx !== undefined ? { overviewGapPx: input.overviewGapPx } : {}),
+  });
+  const maxPx = Math.min(MAX_CHAT_CONTENT_WIDTH_PX, Math.max(320, baseLayout.corridorWidthPx));
+  const minPx = Math.min(MIN_CHAT_CONTENT_WIDTH_PX, maxPx);
+  const safeDelta = Number.isFinite(input.deltaX) ? input.deltaX : 0;
+
+  if (!baseLayout.hasOverviewWall) {
+    const sym = computeSymmetricDragWidth({
+      side: input.side,
+      startWidthPx: startWidth,
+      deltaX: safeDelta,
+      containerInnerWidthPx: baseLayout.corridorWidthPx,
+    });
+    return {
+      targetPx: sym.targetPx,
+      pct: sym.pct,
+      hitRightWall: false,
+      hitLeftBound: sym.targetPx >= maxPx && input.side === "left" && safeDelta < 0,
+    };
+  }
+
+  const { safeLeftPx, rightWallPx, symmetricMaxWidthPx } = baseLayout;
+  const stageWidth = Math.max(320, Math.round(input.stageWidthPx));
+  let targetPx = startWidth;
+  let hitRightWall = false;
+  let hitLeftBound = false;
+
+  if (input.side === "left") {
+    const maxLeftForMinWidth = (stageWidth - minPx) / 2;
+    const rawNextLeft = input.startLeftPx + safeDelta;
+    const clampedLeft = Math.max(safeLeftPx, Math.min(rawNextLeft, maxLeftForMinWidth));
+    const mirroredRight = stageWidth - clampedLeft;
+    const clampedRight = Math.min(rightWallPx, mirroredRight);
+    targetPx = Math.round(Math.max(minPx, Math.min(maxPx, clampedRight - clampedLeft)));
+    hitRightWall = mirroredRight > rightWallPx + 0.5;
+    hitLeftBound = rawNextLeft <= safeLeftPx + 0.5 && safeDelta < 0;
+  } else {
+    // Right handle: cannot push into overview panel; shrinking still works smoothly.
+    if (safeDelta >= 0) {
+      if (input.startRightPx >= rightWallPx - 1) {
+        targetPx = Math.round(Math.max(minPx, Math.min(maxPx, startWidth)));
+        hitRightWall = true;
+      } else {
+        const rawNextRight = input.startRightPx + safeDelta;
+        const clampedRight = Math.min(rightWallPx, rawNextRight);
+        const symWidth = 2 * (clampedRight - stageWidth / 2);
+        const symCap = Math.min(maxPx, Math.max(startWidth, symmetricMaxWidthPx));
+        targetPx = Math.round(Math.max(minPx, Math.min(symCap, symWidth)));
+        hitRightWall = rawNextRight >= rightWallPx - 0.5;
+      }
+    } else {
+      const wasWallAnchored = startWidth > symmetricMaxWidthPx + 1;
+      const rawShrink = wasWallAnchored ? startWidth + safeDelta : startWidth + 2 * safeDelta;
+      targetPx = Math.round(Math.max(minPx, Math.min(maxPx, rawShrink)));
+    }
+  }
+
+  const pct = Math.min(
+    100,
+    Math.max(1, Math.round((targetPx / Math.max(1, baseLayout.corridorWidthPx)) * 100)),
+  );
+  return { targetPx, pct, hitRightWall, hitLeftBound };
 }
 
 export interface RailHandleOffsetsInput {

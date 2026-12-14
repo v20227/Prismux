@@ -7,6 +7,12 @@ import { getActiveLocale } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { useOptionalPrismuxRuntime } from "../../prismux/PrismuxRuntimeProvider";
+import { PetSeasonalAccessoryOverlay } from "../../prismux/seasonal/PetSeasonalAccessoryOverlay";
+import {
+  PRISMUX_SEASONAL_BRIDGE_API,
+  getSeasonalBridgeState,
+  subscribeSeasonalBridge,
+} from "../../prismux/seasonal/seasonalSceneBridge";
 import { PRISMUX_PLUGINS_CHANGED_EVENT } from "../../prismux/settings/plugins/SettingsPluginSidebarFooter";
 import {
   clampMascotPositionRatio,
@@ -50,6 +56,8 @@ interface MascotPluginConfig {
   readonly positionXRatio: number;
   /** Optional secondary user pin; `null` follows the active Harness automatically. */
   readonly overrideHarnessId: string | null;
+  /** Allow pet to wear seasonal accessories and play with native seasonal/festival roof props. */
+  readonly seasonalInteractionEnabled: boolean;
 }
 
 interface MascotPluginManifestResponse {
@@ -103,6 +111,7 @@ const DEFAULT_PLUGIN_CONFIG: MascotPluginConfig = {
   sizePx: 64,
   positionXRatio: MASCOT_DEFAULT_POSITION_RATIO,
   overrideHarnessId: null,
+  seasonalInteractionEnabled: true,
 };
 
 let memoryOverrideState: { hasValue: boolean; value: string | null } = {
@@ -206,7 +215,18 @@ function normalizeMascotConfig(
   const overrideHarnessId = hasExplicitOverride
     ? normalizeMascotOverrideHarnessId(raw.overrideHarnessId)
     : normalizeMascotOverrideHarnessId(fallbackOverrideHarnessId);
-  return { enabled, mode, sizePx, positionXRatio, overrideHarnessId };
+  const seasonalInteractionEnabled =
+    typeof raw?.seasonalInteractionEnabled === "boolean"
+      ? raw.seasonalInteractionEnabled
+      : DEFAULT_PLUGIN_CONFIG.seasonalInteractionEnabled;
+  return {
+    enabled,
+    mode,
+    sizePx,
+    positionXRatio,
+    overrideHarnessId,
+    seasonalInteractionEnabled,
+  };
 }
 
 function decodeDataUrlToImage(dataUrl: string): Promise<HTMLImageElement | null> {
@@ -349,6 +369,13 @@ export function ComposerMascotRoofStage({
   const [easterEggActive, setEasterEggActive] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
+  const [seasonalVisitRatio, setSeasonalVisitRatio] = useState<number | null>(null);
+  const seasonalVisitTimerRef = useRef<number | null>(null);
+  const seasonalBridge = useSyncExternalStore(
+    subscribeSeasonalBridge,
+    getSeasonalBridgeState,
+    getSeasonalBridgeState,
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -630,14 +657,90 @@ export function ComposerMascotRoofStage({
     errorActive,
   });
 
+  const hostGpuDisabled =
+    typeof document !== "undefined" &&
+    (document.documentElement?.getAttribute("data-pmx-gpu") === "0" ||
+      document.documentElement?.getAttribute("data-prismux-gpu") === "0");
   const renderSpec = getMascotRenderSpec(fsmState, config.mode, reducedMotion);
-  const animationSuspended = shouldSuspendMascotAnimation({
-    documentHidden,
-    windowFocused,
+  const animationSuspended =
+    hostGpuDisabled ||
+    Boolean(runtime?.occluded) ||
+    shouldSuspendMascotAnimation({
+      documentHidden,
+      windowFocused,
+      reducedMotion,
+      hasTopDrawerOverlap,
+      fps: renderSpec.fps,
+    });
+
+  // Autonomous seasonal / festival prop visit (low frequency when idle, halted under low-power/occluded)
+  const triggerSeasonalPlayWithProp = (action: "manual-play" | "drag-play" | "autonomous-play") => {
+    const prop = seasonalBridge.registeredProp;
+    if (!config.seasonalInteractionEnabled || !seasonalBridge.snapshot.active || !prop) {
+      return;
+    }
+    const visitX = clampMascotPositionRatio(
+      prop.anchorXRatio >= 0.5 ? prop.anchorXRatio - 0.09 : prop.anchorXRatio + 0.09,
+    );
+    setIsSleeping(false);
+    setSeasonalVisitRatio(visitX);
+    setCelebrateActive(true);
+    setSwitchHopActive(!reducedMotion);
+    window.setTimeout(() => setSwitchHopActive(false), 320);
+
+    // Invoke standardized Prismux Seasonal Bridge API once pet reaches prop
+    const delayMs = action === "drag-play" || reducedMotion ? 80 : 620;
+    if (seasonalVisitTimerRef.current !== null) {
+      window.clearTimeout(seasonalVisitTimerRef.current);
+    }
+    window.setTimeout(() => {
+      PRISMUX_SEASONAL_BRIDGE_API.interactWithProp({
+        propId: prop.propId,
+        actor: "pet",
+        petHarnessId: activeHarnessId,
+        action,
+      });
+    }, delayMs);
+    seasonalVisitTimerRef.current = window.setTimeout(() => {
+      seasonalVisitTimerRef.current = null;
+      setSeasonalVisitRatio(null);
+      setCelebrateActive(false);
+    }, 3_400);
+  };
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- occasional autonomous visit to active seasonal/festival roof prop while idle
+  useEffect(() => {
+    if (
+      !stageEnabled ||
+      !config.seasonalInteractionEnabled ||
+      !seasonalBridge.snapshot.active ||
+      !seasonalBridge.registeredProp ||
+      animationSuspended ||
+      isWorking ||
+      isWaiting ||
+      isSleeping ||
+      reducedMotion
+    ) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      if (dragStateRef.current !== null || menuOpen) return;
+      triggerSeasonalPlayWithProp("autonomous-play");
+    }, 95_000);
+    return () => window.clearInterval(timer);
+  }, [
+    activeHarnessId,
+    animationSuspended,
+    config.seasonalInteractionEnabled,
+    isSleeping,
+    isWaiting,
+    isWorking,
+    menuOpen,
     reducedMotion,
-    hasTopDrawerOverlap,
-    fps: renderSpec.fps,
-  });
+    seasonalBridge.registeredProp,
+    seasonalBridge.snapshot.active,
+    stageEnabled,
+  ]);
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives imperative 2D Canvas blitting and discrete sprite-frame interval on the DOM canvas
   useEffect(() => {
@@ -723,6 +826,10 @@ export function ComposerMascotRoofStage({
         window.clearTimeout(easterTimerRef.current);
         easterTimerRef.current = null;
       }
+      if (seasonalVisitTimerRef.current !== null) {
+        window.clearTimeout(seasonalVisitTimerRef.current);
+        seasonalVisitTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -730,7 +837,7 @@ export function ComposerMascotRoofStage({
     return null;
   }
 
-  const activePositionRatio = dragRatio ?? config.positionXRatio;
+  const activePositionRatio = dragRatio ?? seasonalVisitRatio ?? config.positionXRatio;
   const displaySizePx = config.sizePx;
   const statusLabel = getStatusLabel(fsmState, gt);
   // Row 7 (peek) and Row 6 (sleep) atlases are already anchored at y=80 with top headroom
@@ -813,6 +920,15 @@ export function ComposerMascotRoofStage({
       const committed = clampMascotPositionRatio(dragRatio ?? drag.startRatio);
       setDragRatio(null);
       void persistConfigPatch({ positionXRatio: committed });
+      const activeProp = seasonalBridge.registeredProp;
+      if (
+        config.seasonalInteractionEnabled &&
+        seasonalBridge.snapshot.active &&
+        activeProp &&
+        Math.abs(committed - activeProp.anchorXRatio) <= 0.14
+      ) {
+        triggerSeasonalPlayWithProp("drag-play");
+      }
     } else {
       triggerPet();
     }
@@ -838,7 +954,12 @@ export function ComposerMascotRoofStage({
       style={{ height: `${displaySizePx}px` }}
     >
       <div
-        className="absolute bottom-0"
+        className={cn(
+          "absolute bottom-0",
+          dragRatio === null && !reducedMotion
+            ? "transition-[left] duration-700 ease-out"
+            : undefined,
+        )}
         style={{
           left: `${(activePositionRatio * 100).toFixed(2)}%`,
           width: `${displaySizePx}px`,
@@ -891,6 +1012,18 @@ export function ComposerMascotRoofStage({
           >
             zZ
           </span>
+        ) : null}
+
+        {config.seasonalInteractionEnabled && seasonalBridge.snapshot.active ? (
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 transition-transform duration-300 ease-out motion-reduce:transition-none"
+            style={{ transform: `translateY(${postureTranslatePercent})` }}
+          >
+            <PetSeasonalAccessoryOverlay
+              accessory={seasonalBridge.snapshot.petAccessory}
+              sizePx={displaySizePx}
+            />
+          </div>
         ) : null}
 
         <div className="size-full overflow-hidden">
@@ -1120,6 +1253,61 @@ export function ComposerMascotRoofStage({
                   </div>
                 </div>
               </div>
+
+              {/* Section 3: Seasonal & Festival Interaction Bridge */}
+              {seasonalBridge.snapshot.active ? (
+                <div className="space-y-1.5 border-t border-border/55 pt-2">
+                  <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                    <span className="font-medium">
+                      {isZh
+                        ? `节气互动 · ${seasonalBridge.snapshot.badgeZh}`
+                        : `Seasonal · ${seasonalBridge.snapshot.badgeEn}`}
+                    </span>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={config.seasonalInteractionEnabled}
+                      onClick={() =>
+                        void persistConfigPatch({
+                          seasonalInteractionEnabled: !config.seasonalInteractionEnabled,
+                        })
+                      }
+                      className={cn(
+                        "cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                        config.seasonalInteractionEnabled
+                          ? "border-primary/55 bg-primary/15 text-foreground"
+                          : "border-border/60 bg-muted/35 text-muted-foreground",
+                      )}
+                    >
+                      {config.seasonalInteractionEnabled
+                        ? isZh
+                          ? "已开启"
+                          : "On"
+                        : isZh
+                          ? "已关闭"
+                          : "Off"}
+                    </button>
+                  </div>
+                  {config.seasonalInteractionEnabled && seasonalBridge.registeredProp ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        triggerSeasonalPlayWithProp("manual-play");
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-[11px] font-medium text-foreground transition-colors hover:bg-primary/18"
+                    >
+                      <span>
+                        {isZh
+                          ? `派去玩「${seasonalBridge.snapshot.propNameZh}」`
+                          : `Play with ${seasonalBridge.snapshot.propNameEn}`}
+                      </span>
+                      <SparklesIcon aria-hidden="true" className="size-3 text-primary" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
 
               {/* Footer Quick Actions */}
               <div className="flex items-center justify-between gap-1.5 border-t border-border/55 pt-2">

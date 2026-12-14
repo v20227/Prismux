@@ -22,13 +22,23 @@ const boundedOpaqueValue = (value: string, maximumLength: number): string | unde
 const choiceId = (value: string): string | undefined =>
   value === "" ? ACP_EMPTY_OPTION_VALUE : boundedOpaqueValue(value, MAX_TEXT_LENGTH);
 
+const ACP_THOUGHT_LEVEL_OPTION_IDS = new Set([
+  "thought_level",
+  "thoughtLevel",
+  "thinking_level",
+  "thinkingLevel",
+  "reasoning_effort",
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "thinking",
+]);
+
 /** Mistral Vibe 3.1 sends its reasoning level under `thinking`, a category ACP reserves but never defined. */
 export const isAcpThoughtLevelOption = (option: EffectAcpSchema.SessionConfigOption): boolean =>
   option.category === "thought_level" ||
   (option.type === "select" &&
-    (option.category === "thinking" ||
-      option.id === "thought_level" ||
-      option.id === "thinking_level"));
+    (option.category === "thinking" || ACP_THOUGHT_LEVEL_OPTION_IDS.has(option.id)));
 
 export function flattenSelectChoices(
   options: EffectAcpSchema.SessionConfigSelectOptions,

@@ -182,6 +182,7 @@ const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 const DEFAULT_SERVICE_TIER_ID = "default";
@@ -256,7 +257,10 @@ const CYBER_ACCESS_PROGRAM_LABELS: Readonly<Record<string, string>> = {
 };
 
 function reasoningEffortLabel(reasoningEffort: string): string {
-  return REASONING_EFFORT_LABELS[reasoningEffort] ?? reasoningEffort;
+  const trimmed = reasoningEffort.trim();
+  const known = REASONING_EFFORT_LABELS[trimmed.toLowerCase()];
+  if (known) return known;
+  return trimmed.length > 0 ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : reasoningEffort;
 }
 
 function codexAccountAuthLabel(
@@ -313,25 +317,28 @@ function codexAccountEmail(account: CodexSchema.V2GetAccountResponse["account"])
   return account.email;
 }
 
-export function codexDefaultReasoningEffortOverride(model: string): "medium" | undefined {
-  return codexModelFamily(model) === "gpt-6-astra" ? "medium" : undefined;
+export function codexDefaultReasoningEffortOverride(_model: string): "medium" | undefined {
+  // Always honor the upstream model's declared defaultReasoningEffort instead of hardcoding overrides.
+  return undefined;
 }
 
 export function mapCodexModelCapabilities(
   model: CodexSchema.V2ModelListResponse__Model,
 ): ModelCapabilities {
-  const reasoningOptions = model.supportedReasoningEfforts.map(({ reasoningEffort }) =>
-    reasoningEffort ===
-    (codexDefaultReasoningEffortOverride(model.model) ?? model.defaultReasoningEffort)
-      ? {
-          id: reasoningEffort,
-          label: reasoningEffortLabel(reasoningEffort),
-          isDefault: true,
-        }
-      : {
-          id: reasoningEffort,
-          label: reasoningEffortLabel(reasoningEffort),
-        },
+  const reasoningOptions = model.supportedReasoningEfforts.map(
+    ({ reasoningEffort, description }) => {
+      const trimmedDescription = description?.trim();
+      const isDefault =
+        typeof model.defaultReasoningEffort === "string" &&
+        model.defaultReasoningEffort.length > 0 &&
+        reasoningEffort === model.defaultReasoningEffort;
+      return {
+        id: reasoningEffort,
+        label: reasoningEffortLabel(reasoningEffort),
+        ...(trimmedDescription ? { description: trimmedDescription } : {}),
+        ...(isDefault ? { isDefault: true as const } : {}),
+      };
+    },
   );
   const defaultReasoning = reasoningOptions.find((option) => option.isDefault)?.id;
   const hasExplicitCatalogTiers =
@@ -552,16 +559,14 @@ function applyConfiguredCodexCyberAccess(
 }
 
 /**
- * Codex has no static default capability set, so a bare custom slug borrows
- * the first built-in's descriptors; an entry with its own capabilities keeps
- * them.
+ * Custom Codex models keep ONLY the capabilities explicitly configured by the user (or discovered
+ * natively) — never borrowing a built-in model's reasoning options when none were declared.
  */
 function appendCustomCodexModels(
   models: ReadonlyArray<ServerProviderModel>,
   customModels: ReadonlyArray<CustomModelSetting>,
 ): ReadonlyArray<ServerProviderModel> {
-  const fallbackCapabilities = models.find((model) => model.capabilities)?.capabilities ?? null;
-  return providerModelsFromSettings(models, customModels, fallbackCapabilities);
+  return providerModelsFromSettings(models, customModels, null);
 }
 
 function parseCodexSkillsListResponse(

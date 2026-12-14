@@ -3,7 +3,11 @@ import { isAtomCommandInterrupted } from "@prismux/client-runtime/state/runtime"
 import * as Schema from "effect/Schema";
 
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
-import { isWebUrl, resolveBrowserLinkTargetPreference } from "~/browser/browserLinkTarget";
+import {
+  resolveBrowserLinkTargetPreference,
+  resolveLinkTarget,
+  type ResolveLinkTargetInput,
+} from "~/browser/browserLinkTarget";
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
 import { recordVisitForThread } from "~/browserHistoryStore";
@@ -31,20 +35,26 @@ interface OpenTerminalLinkInPreviewInput<E> {
   readonly threadRef: ScopedThreadRef;
   readonly openPreview: OpenPreviewMutation<E>;
   readonly fallbackToBrowser: () => void;
-  readonly forceBrowser: boolean;
+  readonly forceBrowser?: boolean | undefined;
+  readonly event?: ResolveLinkTargetInput["event"] | undefined;
 }
 
 export async function openTerminalLinkInPreview<E>(
   input: OpenTerminalLinkInPreviewInput<E>,
 ): Promise<void> {
-  const supportsPreview =
+  const preference = await resolveBrowserLinkTargetPreference();
+  const canOpenInApp =
     !input.forceBrowser &&
-    isWebUrl(input.url) &&
     isPreviewAvailableFor(input.threadRef.environmentId) &&
-    input.threadRef.threadId.length > 0 &&
-    (await resolveBrowserLinkTargetPreference()) === "app";
+    input.threadRef.threadId.length > 0;
+  const target = resolveLinkTarget({
+    url: input.url,
+    event: input.event ?? { metaKey: false, ctrlKey: false },
+    preference,
+    canOpenInApp,
+  });
 
-  if (!supportsPreview) {
+  if (target !== "app") {
     input.fallbackToBrowser();
     return;
   }

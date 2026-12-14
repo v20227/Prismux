@@ -7,6 +7,7 @@ import {
   FloatingColorPopover,
   LiquidGlassCard,
   ReasoningSliderCard,
+  SeasonalAtmosphereCard,
   SidebarCornersCard,
   ThemeHeroCard,
   ThemePaletteCard,
@@ -62,6 +63,7 @@ export const APPEARANCE_TAB_HASH_ANCHORS = {
     "panel-animations",
     "thinking-indicator",
     "reasoning-slider",
+    "seasonal-atmosphere",
     "boot-splash",
   ] as const,
   glass: ["liquid-glass", "glass-zones", "sidebar-corners"] as const,
@@ -82,6 +84,7 @@ const MemoizedThemeHeroCard = memo(ThemeHeroCard);
 const MemoizedThemePaletteCard = memo(ThemePaletteCard);
 const MemoizedThinkingIndicatorCard = memo(ThinkingIndicatorCard);
 const MemoizedReasoningSliderCard = memo(ReasoningSliderCard);
+const MemoizedSeasonalAtmosphereCard = memo(SeasonalAtmosphereCard);
 const MemoizedBootSplashCard = memo(BootSplashCard);
 
 const WallpaperStatusStrip = memo(function WallpaperStatusStrip() {
@@ -273,6 +276,10 @@ export function PrismuxAppearanceIntegration({
 
           <div id="reasoning-slider">
             <MemoizedReasoningSliderCard config={appearance} onChange={handleAppearanceChange} />
+          </div>
+
+          <div id="seasonal-atmosphere">
+            <MemoizedSeasonalAtmosphereCard config={appearance} onChange={handleAppearanceChange} />
           </div>
 
           <div id="boot-splash">

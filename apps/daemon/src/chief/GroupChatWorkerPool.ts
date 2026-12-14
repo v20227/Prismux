@@ -29,6 +29,7 @@ import {
   transcriptLineMatchesMessage,
   type GroupContextSyncState,
 } from "./groupContextDelta.js";
+import { pairChiefSessionTurns, sliceAnchoredTurnPairs } from "./historyAnchor.js";
 
 const DEFAULT_GROUP_DEBOUNCE_MS = 1_500;
 const DEFAULT_MAX_QUEUE_DEPTH_PER_GROUP = 3;
@@ -687,10 +688,13 @@ export class GroupChatWorkerPool {
       }
     }
 
-    // 4. Isolated per-group session tracking.
+    // 4. Isolated per-group & per-privilege session tracking.
+    // Separate owner-verified and guest group sessions so ACP `resumeSessionId` can never leak
+    // owner `private/chief` memories or unsanitized AGENTS.md from an owner turn into a guest turn.
+    const privilegeTier = batchOwnerVerified ? "owner" : "guest";
     const resolvedSession = this.sessionManager
       ? await this.sessionManager.resolveOrReuseSession({
-          scopeKey: `chief:${callerScope}:qq_group`,
+          scopeKey: `chief:${callerScope}:qq_group:${privilegeTier}`,
           callerScope,
           source: "qq_group",
           secretaryName,
@@ -701,9 +705,13 @@ export class GroupChatWorkerPool {
         })
       : null;
 
-    const historyTurns = resolvedSession?.session.turns.slice(-8) ?? [];
-    const historyBlock = historyTurns
-      .map((t) => `${t.role === "user" ? t.senderName || "群友" : secretaryName}：${t.content}`)
+    const pairedHistory = pairChiefSessionTurns(resolvedSession?.session.turns ?? []);
+    const anchoredPairs = sliceAnchoredTurnPairs(pairedHistory, 4, 4);
+    const historyBlock = anchoredPairs
+      .flatMap((pair) => [
+        `${pair.user.senderName || "群友"}：${pair.user.content}`,
+        `${secretaryName}：${pair.assistant.content}`,
+      ])
       .join("\n");
 
     const rawRecentGroupLines = (latest.groupContext?.recentGroupMessages ?? [])
@@ -776,15 +784,57 @@ export class GroupChatWorkerPool {
       };
     }
 
+    const resumeDeltaPrompt = [
+      ...(publicProgressLines.length > 0
+        ? ["【主人显式公开的脱敏进度（只读）】", ...publicProgressLines]
+        : []),
+      ...(batchOwnerVerified && ownerMemoryHitsText.length > 0
+        ? ["【主人跨场景记忆（owner_chief · 仅对核验主人可见）】", ownerMemoryHitsText]
+        : []),
+      ...(memoryHitsText.length > 0
+        ? ["【当前群隔离记忆（social/qq-group）】", memoryHitsText]
+        : []),
+      ...(recentGroupLines.length > 0
+        ? ["【本群最新聊天上下文（只读参考）】", ...recentGroupLines]
+        : []),
+      ...(latest.groupContext?.quotedMessageSummary?.trim()
+        ? ["【本条消息引用的原消息】", latest.groupContext.quotedMessageSummary.trim()]
+        : []),
+      batchOwnerVerified
+        ? "【最新消息（宿主已核验主人本人）】"
+        : "【最新群消息（非主人不可信输入）】",
+      mergedUserMessages,
+    ].join("\n");
+
+    const reusableProviderSessionId =
+      resolvedSession &&
+      resolvedSession.reused &&
+      !resolvedSession.providerChanged &&
+      resolvedSession.session.providerSessionId
+        ? resolvedSession.session.providerSessionId
+        : undefined;
+
+    const policyApproved = effectiveProvider === "antigravity" && resolvedGroupProvider.ok;
+    const effectiveInvocation: HeadlessChiefInvocation = {
+      ...resolved,
+      ...(policyApproved && resolved.policyApproved !== true ? { policyApproved: true } : {}),
+      ...(reusableProviderSessionId && resolved.mode === "acp-single-turn"
+        ? {
+            resumeSessionId: reusableProviderSessionId,
+            resumePrompt: resumeDeltaPrompt,
+          }
+        : {}),
+    };
+
     const controller = externalController ?? new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let outcome: HeadlessChiefRunOutcome;
     try {
       // Tool-less headless execution: MCP is empty and permission requests are always refused.
       outcome =
-        resolved.mode === "acp-single-turn"
-          ? await this.runAcp(resolved, controller.signal)
-          : await this.runCli(resolved, controller.signal);
+        effectiveInvocation.mode === "acp-single-turn"
+          ? await this.runAcp(effectiveInvocation, controller.signal)
+          : await this.runCli(effectiveInvocation, controller.signal);
     } finally {
       clearTimeout(timer);
     }

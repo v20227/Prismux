@@ -105,6 +105,7 @@ describe("SidebarChrome Orca header order & footer utility cleanup", () => {
       "reload-window",
       "force-reload-window",
       "toggle-devtools",
+      "toggle-seasonal-panel",
       "relaunch-app",
     ]);
 
@@ -155,12 +156,14 @@ describe("SidebarChrome Orca header order & footer utility cleanup", () => {
     const reloadIdx = source.indexOf('data-sidebar-app-menu-item="reload-window"');
     const forceReloadIdx = source.indexOf('data-sidebar-app-menu-item="force-reload-window"');
     const devToolsIdx = source.indexOf('data-sidebar-app-menu-item="toggle-devtools"');
+    const seasonalPanelIdx = source.indexOf('data-sidebar-app-menu-item="toggle-seasonal-panel"');
     const relaunchAppIdx = source.indexOf('data-sidebar-app-menu-item="relaunch-app"');
     expect(reloadIdx).toBeGreaterThan(windowGroupIdx);
     expect(forceReloadIdx).toBeGreaterThan(reloadIdx);
     expect(devToolsIdx).toBeGreaterThan(forceReloadIdx);
+    expect(seasonalPanelIdx).toBeGreaterThan(devToolsIdx);
     expect(relaunchAppIdx).toBeGreaterThan(lifecycleGroupIdx);
-    expect(relaunchAppIdx).toBeGreaterThan(devToolsIdx);
+    expect(relaunchAppIdx).toBeGreaterThan(seasonalPanelIdx);
 
     // Confirm app menu popup opts into the overlays liquid glass zone.
     expect(source).toContain('data-pmx-glass-zone="overlays"');
@@ -300,14 +303,20 @@ describe("SidebarChrome Orca header order & footer utility cleanup", () => {
     expect(electronMenuHtml).toContain('data-sidebar-app-menu-item="toggle-devtools"');
     expect(electronMenuHtml).toContain("切换开发者工具");
     expect(electronMenuHtml).toContain("Ctrl+Shift+I");
+    expect(electronMenuHtml).toContain('data-sidebar-app-menu-item="toggle-seasonal-panel"');
+    expect(electronMenuHtml).toContain("切换节气与节日");
+    expect(electronMenuHtml).toContain("Ctrl+Alt+S");
     expect(electronMenuHtml).toContain('data-sidebar-app-menu-item="relaunch-app"');
     expect(electronMenuHtml).toContain("退出并重启软件");
     expect(electronMenuHtml).not.toContain("\t");
     expect(
       electronMenuHtml.indexOf('data-sidebar-app-menu-item="toggle-devtools"'),
     ).toBeGreaterThan(electronMenuHtml.indexOf('data-sidebar-app-menu-item="force-reload-window"'));
+    expect(
+      electronMenuHtml.indexOf('data-sidebar-app-menu-item="toggle-seasonal-panel"'),
+    ).toBeGreaterThan(electronMenuHtml.indexOf('data-sidebar-app-menu-item="toggle-devtools"'));
     expect(electronMenuHtml.indexOf('data-sidebar-app-menu-item="relaunch-app"')).toBeGreaterThan(
-      electronMenuHtml.indexOf('data-sidebar-app-menu-item="toggle-devtools"'),
+      electronMenuHtml.indexOf('data-sidebar-app-menu-item="toggle-seasonal-panel"'),
     );
 
     const webMenuHtml = renderToStaticMarkup(
@@ -347,11 +356,13 @@ describe("SidebarChrome Orca header order & footer utility cleanup", () => {
       forceReload: "Ctrl+Shift+R",
       relaunchApp: "Ctrl+Alt+R",
       toggleDevTools: "Ctrl+Shift+I",
+      toggleSeasonalPanel: "Ctrl+Alt+S",
     });
     expect(winShortcuts.reload).not.toContain("\t");
     expect(winShortcuts.forceReload).not.toContain("\t");
     expect(winShortcuts.relaunchApp).not.toContain("\t");
     expect(winShortcuts.toggleDevTools).not.toContain("\t");
+    expect(winShortcuts.toggleSeasonalPanel).not.toContain("\t");
 
     const macShortcuts = resolveBrandMenuDeveloperShortcuts("MacIntel");
     expect(macShortcuts).toEqual({
@@ -359,6 +370,7 @@ describe("SidebarChrome Orca header order & footer utility cleanup", () => {
       forceReload: "⌘⇧R",
       relaunchApp: "⌥⌘R",
       toggleDevTools: "⌥⌘I",
+      toggleSeasonalPanel: "⌥⌘S",
     });
 
     // Electron IPC bridge takes precedence over window.location.reload.
