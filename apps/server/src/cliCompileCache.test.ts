@@ -22,7 +22,9 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     `;
     const run = Effect.fn("cliCompileCache.test.run")(function* (
       env: Record<string, string>,
-      args: ReadonlyArray<string> = ["--help"],
+      // A bare --help takes the zero-import fast path and never loads binCli;
+      // a subcommand --help exercises the compile-cache-enabled load.
+      args: ReadonlyArray<string> = ["serve", "--help"],
     ) {
       const child = yield* spawner.spawn(
         ChildProcess.make(
@@ -68,7 +70,7 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     const launcherHelp = yield* run({ PRISMUX_HOME: "" }, ["__service-launcher", "--help"]);
     expect(launcherHelp.exitCode).toBe(0);
     expect(launcherHelp.stderr).toContain("LOADED_CLI_MAIN");
-    expect(launcherHelp.stdout).toContain("t3 __service-launcher [flags]");
+    expect(launcherHelp.stdout).toContain("prismux __service-launcher [flags]");
     const launcherFlags = yield* run({ PRISMUX_HOME: "" }, [
       "__service-launcher",
       "--log-level",

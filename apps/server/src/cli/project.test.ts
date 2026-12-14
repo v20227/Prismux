@@ -41,6 +41,7 @@ import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PrismuxProjectFileLoader from "../project/PrismuxProjectFileLoader.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -141,6 +142,9 @@ it.effect(
       const shared = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-shared-"));
       NodeFS.mkdirSync(NodePath.join(workspaceRoot, "api", ".git"), { recursive: true });
       NodeFS.mkdirSync(NodePath.join(workspaceRoot, "notes"));
+      // The first add cached an empty discovery (5s TTL); a fast machine would
+      // otherwise serve that stale scan to the second add.
+      WorkspaceFolders.invalidateDiscoverFoldersCache();
       yield* runCli([
         "project",
         "add",

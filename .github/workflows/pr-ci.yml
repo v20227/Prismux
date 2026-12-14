@@ -280,11 +280,6 @@ jobs:
           EXCLUDES=(
             'integration/transferBudgetV2.integration.test.ts'
             'src/auth/replayMarkers.test.ts'
-            'src/cli/config.test.ts'
-            'src/cli/install.test.ts'
-            'src/cli/project.test.ts'
-            'src/cli/uninstall.test.ts'
-            'src/cliCompileCache.test.ts'
             'src/cloud/serviceLauncherClient.test.ts'
             'src/device/sshDeviceScript.test.ts'
             'src/environment/ServerEnvironment.test.ts'
