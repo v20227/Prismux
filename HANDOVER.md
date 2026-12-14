@@ -6,10 +6,10 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 
 | 项             | 位置/状态                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `3c08d9c02` = v0.6.0-rc.2（仅 Windows 发布，macOS 通道预留未发布）            |
+| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `9966b7050` = v0.6.0-rc.3（仅 Windows 发布，macOS 通道预留未发布）            |
 | Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                     |
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                          |
-| 当前分支       | `local/dev-accumulated`，领先上游 **73**、落后 **0**（已合上游至 v0.6.0-rc.2），工作区干净                                           |
+| 当前分支       | `local/dev-accumulated`，领先上游 **100**、落后 **0**（已合上游至 v0.6.0-rc.3），工作区干净                                          |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                            |
 | DMG 备份       | `~/Downloads/Prismux-0.6.0-rc.2-mac-arm64.dmg`（219 MB，SHA-256 `3c679cce072a57b1d908c1b2b1a8373426c0909ef4994764ae4ada18775914b5`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                                    |
@@ -104,6 +104,21 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
   `_generated/*.gen.ts`（约 7.7 万行）由 `scripts/generate.ts` 生成，而生成器**联网拉取**
   上游 schema（GitHub API / 上游 release，无完整性校验）。改为构建期生成会把离线构建
   变成网络依赖并引入供应链风险，故保持入库；若后续要瘦身，应先给上游 schema 加 SHA 钉扎与本地缓存。
+
+### 3.2 合并上游 v0.6.0-RC.3（2026-12-15）
+
+- 上游 `d1e3175d0`（十二节日堆料/连续模型选择器/蜂群 Worktree 池与分类归档等，230 文件）
+  - `9966b7050`（发布 v0.6.0-RC.3）。与我们本地仅 12 个文件重叠，唯一冲突为
+    `apps/server/src/storageCleanup.test.ts`（我们已拆分为 testkit + 5 个分片）。
+- 冲突处理：上游在既有 describe 中只改了少量期望（`No rules apply` 等）且无新增用例，
+  该期望与合并后的生产代码矛盾（上游 CI 不跑 server 测试）；因此既有 describe 保留
+  本地已修正版本（含品牌前缀修正 `refs/prismux/`、`.prismux` dev home），
+  仅并入上游新增的 describe `ephemeral subagent workspace row filtering`（2 个用例，
+  需在 part5 补 `cleanupTestLayer` 导入）。
+- 合并后门禁：protocol/daemon 构建 0 错；server/daemon/web `effect-tsgo` 0 error；
+  守卫 82/82；storageCleanup 241 项（240 过 / 1 跳过 / 0 败）；
+  orchestration-v2 147 文件 3316 过 / 3 跳过 / 0 败；daemon 291 项（282 过 / 0 败 / 9 跳）。
+- 注：0.6.0-rc.3 的 DMG 尚未重打；下次需要时 `pnpm build:desktop && pnpm dist:desktop:dmg` 并替换 Downloads 旧包。
 
 ## 4. 验证证据（macOS arm64 本机实测）
 
