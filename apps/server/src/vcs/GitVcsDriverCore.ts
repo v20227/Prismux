@@ -1573,7 +1573,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     for (const directory of yield* fileSystem.readDirectory(privateObjects)) {
       if (directory !== "pack" && !/^[0-9a-f]{2}$/.test(directory)) continue;
-      const names = (yield* fileSystem.readDirectory(path.join(privateObjects, directory)))
+      const names = (yield* fileSystem
+        .readDirectory(path.join(privateObjects, directory))
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([]))))
         .filter((name) => !name.startsWith("tmp_"))
         .toSorted((a, b) => Number(a.endsWith(".idx")) - Number(b.endsWith(".idx")));
       if (names.length === 0) continue;

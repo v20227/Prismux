@@ -1801,7 +1801,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                       ),
                       Effect.uninterruptible,
                     );
-                  const names = yield* fileSystem.readDirectory(source);
+                  // Git may already have promoted and removed the pack directory
+                  // by the time publication reaches it; treat that as empty.
+                  const names = yield* fileSystem
+                    .readDirectory(source)
+                    .pipe(
+                      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),
+                    );
                   // Per-object spans would swamp the capture span for large workspaces.
                   const linkObject = Effect.fnUntraced(function* (name: string) {
                     const from = path.join(source, name);
