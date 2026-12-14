@@ -8,6 +8,17 @@ import {
   isProviderAdapterRuntimeRequestResponseError,
   providerGoalsEqual,
 } from "./ProviderAdapterShared.ts";
+import {
+  isClaudeEnvTruthy,
+  claudeAutoCompactThreshold,
+  optionalClaudeUsageTokenCount,
+  claudeMessageInputTokens,
+  claudeThinkingOutputTokens,
+  claudeProviderTurnTokenUsage,
+  mergeClaudeStreamUsage,
+} from "./ClaudeUsage.ts";
+export { claudeProviderTurnTokenUsage } from "./ClaudeUsage.ts";
+import type { ClaudeCumulativeTurnTotals, ClaudeMessageUsage } from "./ClaudeUsage.ts";
 export { CLAUDE_PROVIDER, CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL, ClaudeAgentSdkQueryRunner };
 import {
   compactDynamicToolOutput,
@@ -284,201 +295,13 @@ import {
 
 const CLAUDE_AGENT_SDK_QUERY_PROTOCOL = "claude-agent-sdk.query" as const;
 
-interface ClaudeCacheCreation {
-  readonly ephemeral_1h_input_tokens: number;
-  readonly ephemeral_5m_input_tokens: number;
-}
-
-function claudePromptCacheTtlMs(
-  cacheCreation: ClaudeCacheCreation | null | undefined,
-): number | undefined {
-  if (!cacheCreation) return undefined;
-  if (cacheCreation.ephemeral_1h_input_tokens > 0) return 60 * 60_000;
-  if (cacheCreation.ephemeral_5m_input_tokens > 0) return 5 * 60_000;
-  return undefined;
-}
-
 // Claude caps the window at the model's context, so a setting at or above it never applies.
 // Below that, Claude compacts 33,000 tokens short of the window: Claude Code 2.1.305's
 // getContextUsage reports a 150,000 window as a 117,000 threshold, for every catalog model.
-const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
 
 // Claude Code's isEnvTruthy.
-function isClaudeEnvTruthy(value: string | undefined): boolean {
-  return value !== undefined && ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
-}
-
-function claudeAutoCompactThreshold(autoCompactWindow: string, maxTokens: number | null) {
-  const windowTokens = Number(autoCompactWindow);
-  return windowTokens > 0 && (maxTokens === null || windowTokens < maxTokens)
-    ? { autoCompactThreshold: windowTokens - CLAUDE_AUTO_COMPACT_RESERVE_TOKENS }
-    : {};
-}
-
-function optionalClaudeUsageTokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.round(value)
-    : undefined;
-}
-
-function claudeMessageInputTokens(usage: {
-  readonly input_tokens?: number | null | undefined;
-  readonly cache_creation_input_tokens?: number | null | undefined;
-  readonly cache_read_input_tokens?: number | null | undefined;
-}): number {
-  return (
-    (optionalClaudeUsageTokenCount(usage.input_tokens) ?? 0) +
-    (optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens) ?? 0) +
-    (optionalClaudeUsageTokenCount(usage.cache_read_input_tokens) ?? 0)
-  );
-}
-
-function claudeThinkingOutputTokens(
-  usage: {
-    readonly output_tokens_details?:
-      | {
-          readonly thinking_tokens?: number | null | undefined;
-          readonly reasoning_tokens?: number | null | undefined;
-        }
-      | null
-      | undefined;
-    readonly thinking_tokens?: number | null | undefined;
-    readonly reasoning_tokens?: number | null | undefined;
-  },
-  outputTokens: number,
-): number {
-  const details = usage.output_tokens_details;
-  const raw =
-    optionalClaudeUsageTokenCount(details?.thinking_tokens) ??
-    optionalClaudeUsageTokenCount(details?.reasoning_tokens) ??
-    optionalClaudeUsageTokenCount(usage.thinking_tokens) ??
-    optionalClaudeUsageTokenCount(usage.reasoning_tokens) ??
-    0;
-  return Math.min(outputTokens, raw);
-}
-
-interface ClaudeCumulativeTurnTotals {
-  readonly inputTokens: number;
-  readonly cachedInputTokens: number;
-  readonly cacheCreationTokens: number;
-  readonly outputTokens: number;
-  readonly reasoningOutputTokens: number;
-}
-
-export function claudeProviderTurnTokenUsage(
-  usage: {
-    readonly input_tokens?: number | null | undefined;
-    readonly cache_creation_input_tokens?: number | null | undefined;
-    readonly cache_read_input_tokens?: number | null | undefined;
-    readonly cache_creation?: ClaudeCacheCreation | null | undefined;
-    readonly output_tokens?: number | null | undefined;
-    readonly output_tokens_details?:
-      | {
-          readonly thinking_tokens?: number | null | undefined;
-          readonly reasoning_tokens?: number | null | undefined;
-        }
-      | null
-      | undefined;
-    readonly thinking_tokens?: number | null | undefined;
-    readonly reasoning_tokens?: number | null | undefined;
-  },
-  maxTokens: number | null,
-  updatedAt: string,
-  autoCompactWindow = "",
-  requestedAt?: DateTime.Utc,
-  timing?: TurnStepTimingSummary,
-  cumulativeTotals?: ClaudeCumulativeTurnTotals,
-) {
-  const stepInputTokens = claudeMessageInputTokens(usage);
-  const stepOutputTokens = optionalClaudeUsageTokenCount(usage.output_tokens) ?? 0;
-  const stepCachedInputTokens = optionalClaudeUsageTokenCount(usage.cache_read_input_tokens) ?? 0;
-  const stepCacheCreationTokens =
-    optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens) ?? 0;
-  const stepReasoningOutputTokens = claudeThinkingOutputTokens(usage, stepOutputTokens);
-  const inputTokens = cumulativeTotals?.inputTokens ?? stepInputTokens;
-  const outputTokens = cumulativeTotals?.outputTokens ?? stepOutputTokens;
-  const cachedInputTokens = cumulativeTotals?.cachedInputTokens ?? stepCachedInputTokens;
-  const cacheCreationTokens = cumulativeTotals?.cacheCreationTokens ?? stepCacheCreationTokens;
-  const reasoningOutputTokens =
-    cumulativeTotals?.reasoningOutputTokens ?? stepReasoningOutputTokens;
-  const promptCacheTtlMs = claudePromptCacheTtlMs(usage.cache_creation);
-  // The cache lifetime starts with the request, not when its response ends.
-  const promptCacheExpiresAt =
-    promptCacheTtlMs === undefined || requestedAt === undefined
-      ? undefined
-      : DateTime.formatIso(DateTime.add(requestedAt, { milliseconds: promptCacheTtlMs }));
-  return {
-    // Always single-step context window footprint (Invariant 2), while token totals match cumulative stepTiming (Invariant 3).
-    usedTokens: stepInputTokens + stepOutputTokens,
-    maxTokens,
-    inputTokens,
-    cachedInputTokens,
-    ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
-    outputTokens,
-    reasoningOutputTokens,
-    ...(timing === undefined ? {} : toLiveTurnTimingFields(timing)),
-    ...(promptCacheTtlMs === undefined ? {} : { promptCacheTtlMs }),
-    ...claudeAutoCompactThreshold(autoCompactWindow, maxTokens),
-    ...(promptCacheExpiresAt === undefined ? {} : { promptCacheExpiresAt }),
-    updatedAt,
-  };
-}
-
-type ClaudeMessageUsage = Parameters<typeof claudeProviderTurnTokenUsage>[0];
 
 // message_delta usage is per-message cumulative; null or absent fields retain message_start values and zeros replace them.
-function mergeClaudeStreamUsage(
-  current: ClaudeMessageUsage,
-  delta: {
-    readonly input_tokens?: number | null | undefined;
-    readonly cache_creation_input_tokens?: number | null | undefined;
-    readonly cache_read_input_tokens?: number | null | undefined;
-    readonly output_tokens?: number | null | undefined;
-    readonly output_tokens_details?:
-      | {
-          readonly thinking_tokens?: number | null | undefined;
-          readonly reasoning_tokens?: number | null | undefined;
-        }
-      | null
-      | undefined;
-    readonly thinking_tokens?: number | null | undefined;
-    readonly reasoning_tokens?: number | null | undefined;
-  },
-): ClaudeMessageUsage {
-  const mergedThinking =
-    optionalClaudeUsageTokenCount(delta.output_tokens_details?.thinking_tokens) ??
-    optionalClaudeUsageTokenCount(current.output_tokens_details?.thinking_tokens);
-  const mergedReasoning =
-    optionalClaudeUsageTokenCount(delta.output_tokens_details?.reasoning_tokens) ??
-    optionalClaudeUsageTokenCount(current.output_tokens_details?.reasoning_tokens);
-  return {
-    ...current,
-    input_tokens:
-      optionalClaudeUsageTokenCount(delta.input_tokens) ??
-      optionalClaudeUsageTokenCount(current.input_tokens) ??
-      0,
-    cache_creation_input_tokens:
-      optionalClaudeUsageTokenCount(delta.cache_creation_input_tokens) ??
-      optionalClaudeUsageTokenCount(current.cache_creation_input_tokens) ??
-      null,
-    cache_read_input_tokens:
-      optionalClaudeUsageTokenCount(delta.cache_read_input_tokens) ??
-      optionalClaudeUsageTokenCount(current.cache_read_input_tokens) ??
-      null,
-    output_tokens:
-      optionalClaudeUsageTokenCount(delta.output_tokens) ??
-      optionalClaudeUsageTokenCount(current.output_tokens) ??
-      0,
-    ...(mergedThinking !== undefined || mergedReasoning !== undefined
-      ? {
-          output_tokens_details: {
-            ...(mergedThinking === undefined ? {} : { thinking_tokens: mergedThinking }),
-            ...(mergedReasoning === undefined ? {} : { reasoning_tokens: mergedReasoning }),
-          },
-        }
-      : {}),
-  };
-}
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
 const CLAUDE_SCRIPT_EXTENSIONS = [".js", ".mjs", ".tsx", ".ts", ".jsx"];
 // The SDK has no control-request deadline; the CLI waits up to 30 s per MCP server.
