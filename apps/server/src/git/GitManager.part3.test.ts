@@ -225,7 +225,7 @@ function runGit(
 class GitFixtureTemplates extends Context.Service<
   GitFixtureTemplates,
   { readonly repo: string; readonly bareRemote: string }
->()("@prismux/server/git/GitManager.test/GitFixtureTemplates") {}
+>()("@prismux/server/git/GitManager.part3.test/GitFixtureTemplates") {}
 
 const layerGitFixtureTemplates = Layer.effect(
   GitFixtureTemplates,
