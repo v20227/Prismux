@@ -84,6 +84,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     path.join(dataDir, "config", "subscription-waiver.json"),
     JSON.stringify({ signed: true, allowAntigravityAsControlledAgent: true }),
   );
+  // Keep ~/.gemini reads inside the fixture: the host may carry another tool's hooks.json.
+  const fakeHome = path.join(root, "home");
+  yield* fs.makeDirectory(path.join(fakeHome, ".gemini", "config"), { recursive: true });
+  yield* fs.writeFileString(path.join(fakeHome, ".gemini", "config", "mcp_config.json"), "");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
   const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
@@ -236,6 +240,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       { name: "GOOGLE_GENAI_USE_VERTEXAI", value: "true" },
       { name: "GEMINI_HOME", value: "/must-not-be-used" },
       { name: "BROWSER", value: "must-not-run" },
+      { name: "HOME", value: fakeHome },
       { name: "PRISMUX_DATA_DIR", value: dataDir },
       ...(options.environment ?? []),
     ].map((variable) => ({ ...variable, sensitive: false })),
