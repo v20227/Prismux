@@ -1,21 +1,14 @@
 /**
- * Composer roof-mounted native Seasonal & Festival Easter Egg Stage.
- *
- * - Runs 100% standalone WITHOUT any pet plugin installed (click the roof prop to trigger
- *   rich animations & surprise bubbles; subtle ambient seasonal particles stay <= 16 items
- *   and halt immediately to 0 FPS when `data-pmx-gpu="0"`, `data-pmx-occluded="1"`,
- *   `data-pmx-window-blurred="1"`, hidden tab, or `prefers-reduced-motion`).
- * - Shares the exact same roof coordinate rail as `ComposerMascotRoofStage`, registering its
- *   anchor (`DEFAULT_PROP_ANCHOR_X_RATIO = 0.84`) into `seasonalSceneBridge` so an installed
- *   pet plugin can autonomously trot over and interact with the Christmas tree, lantern,
- *   pumpkin, mooncake, snowman, etc.!
+ * Composer roof-mounted Seasonal & Festival Stage with 1:1 HiDPI 3-depth ambient particles
+ * (112px tall with soft top mask, <= 22 particles, 30fps cap, strict 0-FPS idle suspension).
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SeasonalParticleKind, SeasonalSceneSnapshot } from "@prismux/appearance";
+import { observeResize } from "~/lib/observeResize";
 import { SeasonalPropArtwork } from "./SeasonalPropArtworks";
+import { emitRoofParticleLanding } from "./seasonalPhysicsEngine";
 import {
-  computeSeasonalBuildupLevel,
   getSeasonalBridgeState,
   registerSeasonalRoofProp,
   subscribeSeasonalBridge,
@@ -23,6 +16,11 @@ import {
 } from "./seasonalSceneBridge";
 
 export const DEFAULT_ROOF_PROP_ANCHOR_X_RATIO = 0.84;
+export const AMBIENT_CANVAS_HEIGHT_PX = 112;
+export const MAX_AMBIENT_PARTICLES = 22;
+export const AMBIENT_DEPTH_LAYERS = 3;
+const AMBIENT_FRAME_INTERVAL_MS = 33; // ~30fps upper bound
+const STAMP_PX = 48;
 
 function isHostLowPowerOrOccluded(): boolean {
   if (typeof document === "undefined") return true;
@@ -48,56 +46,811 @@ function isHostLowPowerOrOccluded(): boolean {
   return false;
 }
 
+function isDocumentDarkTheme(): boolean {
+  if (typeof document === "undefined") return true;
+  return document.documentElement.classList.contains("dark");
+}
+
+type DepthLayer = 0 | 1 | 2;
+
+interface DepthLayerProfile {
+  readonly scaleMin: number;
+  readonly scaleMax: number;
+  readonly speedMul: number;
+  readonly alphaMin: number;
+  readonly alphaMax: number;
+  readonly swayAmp: number;
+  readonly softFocus: boolean;
+}
+
+const DEPTH_PROFILES: readonly [DepthLayerProfile, DepthLayerProfile, DepthLayerProfile] = [
+  // Layer 0: far background (small, slow, soft-focus atmospheric depth)
+  {
+    scaleMin: 0.56,
+    scaleMax: 0.72,
+    speedMul: 0.52,
+    alphaMin: 0.42,
+    alphaMax: 0.58,
+    swayAmp: 0.16,
+    softFocus: true,
+  },
+  // Layer 1: mid-ground (standard clarity & velocity)
+  {
+    scaleMin: 0.88,
+    scaleMax: 1.08,
+    speedMul: 0.96,
+    alphaMin: 0.72,
+    alphaMax: 0.88,
+    swayAmp: 0.32,
+    softFocus: false,
+  },
+  // Layer 2: near foreground (slightly larger, brisk parallax)
+  {
+    scaleMin: 1.18,
+    scaleMax: 1.42,
+    speedMul: 1.32,
+    alphaMin: 0.85,
+    alphaMax: 0.98,
+    swayAmp: 0.48,
+    softFocus: false,
+  },
+];
+
 interface AmbientParticle {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  size: number;
+  layer: DepthLayer;
+  scale: number;
+  drawSize: number;
   rot: number;
   vrot: number;
   phase: number;
-  color: string;
+  vphase: number;
+  flutterPhase: number;
+  alpha: number;
+  variantIdx: number;
 }
 
 const PARTICLE_PALETTES: Readonly<Record<SeasonalParticleKind, readonly string[]>> = {
-  sakura: ["#fbcfe8", "#f9a8d4", "#fdf2f8"],
-  fireflies: ["#fef08a", "#7dd3fc", "#fde047"],
-  "maple-leaves": ["#ef4444", "#f97316", "#f59e0b", "#eab308"],
-  snow: ["#ffffff", "#e0f2fe", "#bae6fd"],
+  sakura: ["#fbcfe8", "#f9a8d4", "#ffe4e6", "#f472b6"],
+  fireflies: ["#fef08a", "#fde047", "#7dd3fc", "#bef264"],
+  "maple-leaves": ["#dc2626", "#ea580c", "#f59e0b", "#b91c1c"],
+  snow: ["#ffffff", "#f0f9ff", "#e0f2fe"],
   fireworks: ["#ef4444", "#fbbf24", "#fde047", "#f472b6"],
-  "lantern-sparks": ["#fb923c", "#fde047", "#fef3c7"],
-  "willow-rain": ["#6ee7b7", "#a7f3d0", "#bae6fd"],
-  "river-petals": ["#34d399", "#fbbf24", "#7dd3fc"],
-  starlight: ["#c4b5fd", "#f472b6", "#fef08a"],
-  osmanthus: ["#fde047", "#fbbf24", "#fef9c3"],
-  chrysanthemum: ["#facc15", "#f59e0b", "#fde68a"],
+  "lantern-sparks": ["#fb923c", "#fde047", "#fef3c7", "#f97316"],
+  "willow-rain": ["#6ee7b7", "#a7f3d0", "#bae6fd", "#34d399"],
+  "river-petals": ["#34d399", "#fbbf24", "#7dd3fc", "#6ee7b7"],
+  starlight: ["#c4b5fd", "#f472b6", "#fef08a", "#93c5fd"],
+  osmanthus: ["#fde047", "#fbbf24", "#fef9c3", "#f59e0b"],
+  chrysanthemum: ["#facc15", "#f59e0b", "#fde68a", "#fb923c"],
   confetti: ["#facc15", "#38bdf8", "#f472b6", "#34d399"],
-  hearts: ["#fb7185", "#f43f5e", "#fda4af"],
+  hearts: ["#fb7185", "#f43f5e", "#fda4af", "#e11d48"],
   "pastel-sparkles": ["#c084fc", "#6ee7b7", "#fbcfe8", "#fde047"],
-  "spooky-bats": ["#f97316", "#a855f7", "#fde047"],
+  "spooky-bats": ["#f97316", "#a855f7", "#fde047", "#c084fc"],
 };
+
+function isRisingParticleKind(kind: SeasonalParticleKind): boolean {
+  return (
+    kind === "fireflies" || kind === "lantern-sparks" || kind === "hearts" || kind === "starlight"
+  );
+}
+
+function usesFlutterScale(kind: SeasonalParticleKind): boolean {
+  return (
+    kind === "maple-leaves" ||
+    kind === "sakura" ||
+    kind === "confetti" ||
+    kind === "chrysanthemum" ||
+    kind === "osmanthus"
+  );
+}
+
+function baseDrawSizeForKind(kind: SeasonalParticleKind): number {
+  switch (kind) {
+    case "maple-leaves":
+      return 14.5;
+    case "sakura":
+      return 12;
+    case "snow":
+      // Refined multi-scale bokeh powder snow (2.5px..8px across 3 depth layers, like AGY)
+      return 6.2;
+    case "fireflies":
+    case "lantern-sparks":
+      return 14;
+    case "willow-rain":
+      return 15.5;
+    case "fireworks":
+    case "starlight":
+    case "pastel-sparkles":
+      return 13.5;
+    case "spooky-bats":
+      return 15.5;
+    case "osmanthus":
+      return 10.5;
+    default:
+      return 12;
+  }
+}
+
+function renderStampArtwork(
+  ctx: CanvasRenderingContext2D,
+  kind: SeasonalParticleKind,
+  color: string,
+  variantIdx: number,
+  isDark: boolean,
+): void {
+  const half = STAMP_PX / 2;
+  ctx.save();
+  ctx.translate(half, half);
+
+  switch (kind) {
+    case "snow": {
+      // Photorealistic multi-scale bokeh powder snow particles (crisp pinpoints + soft powder puffs + delicate crystal flecks)
+      const tintCore = isDark ? color : "#ffffff";
+      const tintEdge = isDark ? "rgba(219, 234, 254, 0.52)" : "rgba(56, 189, 248, 0.48)";
+      if (variantIdx % 3 === 0) {
+        // Soft atmospheric radial bokeh snow puff
+        const g = ctx.createRadialGradient(0, 0, 1.5, 0, 0, 18);
+        g.addColorStop(0, tintCore);
+        g.addColorStop(0.42, isDark ? "rgba(241, 248, 255, 0.88)" : "rgba(224, 242, 254, 0.92)");
+        g.addColorStop(0.76, tintEdge);
+        g.addColorStop(1, "rgba(224, 242, 254, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (variantIdx % 3 === 1) {
+        // Crisp distant crystalline powder speck
+        const g = ctx.createRadialGradient(0, 0, 0.5, 0, 0, 11.5);
+        g.addColorStop(0, "#ffffff");
+        g.addColorStop(0.55, isDark ? "rgba(232, 244, 255, 0.92)" : "rgba(186, 230, 253, 0.88)");
+        g.addColorStop(1, "rgba(224, 242, 254, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 11.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Ultra-fine translucent 6-point ice crystal star glint
+        const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 15);
+        halo.addColorStop(0, "rgba(255, 255, 255, 0.9)");
+        halo.addColorStop(0.45, tintEdge);
+        halo.addColorStop(1, "rgba(224, 242, 254, 0)");
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 0, 15, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.88)" : "rgba(56, 189, 248, 0.72)";
+        ctx.lineWidth = 1.6;
+        ctx.lineCap = "round";
+        for (let arm = 0; arm < 6; arm += 1) {
+          ctx.save();
+          ctx.rotate((arm * Math.PI) / 3);
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(0, -13.5);
+          ctx.moveTo(-3.2, -9.5);
+          ctx.lineTo(0, -6.8);
+          ctx.lineTo(3.2, -9.5);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      break;
+    }
+
+    case "maple-leaves": {
+      // Serrated 5-lobe red/amber maple leaf with central palmate veins
+      const grad = ctx.createLinearGradient(0, -17, 0, 14);
+      grad.addColorStop(0, variantIdx % 2 === 0 ? "#fb7185" : "#fbbf24");
+      grad.addColorStop(0.42, color);
+      grad.addColorStop(1, "#7f1d1d");
+
+      ctx.beginPath();
+      ctx.moveTo(0, -17.5);
+      ctx.lineTo(2.6, -11.4);
+      ctx.lineTo(5.6, -13.0);
+      ctx.lineTo(4.4, -7.2);
+      ctx.lineTo(13.6, -10.8);
+      ctx.lineTo(11.0, -5.2);
+      ctx.lineTo(16.6, -3.2);
+      ctx.lineTo(10.0, 1.4);
+      ctx.lineTo(12.2, 5.4);
+      ctx.lineTo(5.4, 4.6);
+      ctx.lineTo(6.6, 10.6);
+      ctx.lineTo(1.4, 7.6);
+      ctx.lineTo(0, 9.2);
+      ctx.lineTo(-1.4, 7.6);
+      ctx.lineTo(-6.6, 10.6);
+      ctx.lineTo(-5.4, 4.6);
+      ctx.lineTo(-12.2, 5.4);
+      ctx.lineTo(-10.0, 1.4);
+      ctx.lineTo(-16.6, -3.2);
+      ctx.lineTo(-11.0, -5.2);
+      ctx.lineTo(-13.6, -10.8);
+      ctx.lineTo(-4.4, -7.2);
+      ctx.lineTo(-5.6, -13.0);
+      ctx.lineTo(-2.6, -11.4);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(124, 45, 18, 0.48)";
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+
+      // Delicate palmate veins & petiole stem
+      ctx.strokeStyle = "rgba(254, 243, 199, 0.56)";
+      ctx.lineWidth = 0.9;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(0, 8.5);
+      ctx.lineTo(0, -13.5);
+      ctx.moveTo(0, 2);
+      ctx.lineTo(10.8, -6.4);
+      ctx.moveTo(0, 2);
+      ctx.lineTo(-10.8, -6.4);
+      ctx.moveTo(0, 5.2);
+      ctx.lineTo(8.4, 2.2);
+      ctx.moveTo(0, 5.2);
+      ctx.lineTo(-8.4, 2.2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#78350f";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 8.4);
+      ctx.quadraticCurveTo(1.2, 13.5, 0.4, 17.5);
+      ctx.stroke();
+      break;
+    }
+
+    case "sakura": {
+      // Cherry blossom petal with signature apical V-notch & blush gradient
+      const grad = ctx.createRadialGradient(0, 6, 1, 0, -2, 17);
+      grad.addColorStop(0, "#ffffff");
+      grad.addColorStop(0.45, color);
+      grad.addColorStop(1, "#f472b6");
+
+      ctx.beginPath();
+      ctx.moveTo(0, 14.5);
+      ctx.bezierCurveTo(11.5, 8.5, 13.8, -5.8, 5.4, -14.8);
+      // Apical cherry blossom cleft notch
+      ctx.lineTo(0, -9.8);
+      ctx.lineTo(-5.4, -14.8);
+      ctx.bezierCurveTo(-13.8, -5.8, -11.5, 8.5, 0, 14.5);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = isDark ? "rgba(255, 241, 242, 0.42)" : "rgba(219, 39, 119, 0.25)";
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+
+      // Delicate central crease
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.52)";
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(0, 11);
+      ctx.quadraticCurveTo(0.8, 1, 0, -8.2);
+      ctx.stroke();
+      break;
+    }
+
+    case "fireflies": {
+      // Soft glowing firefly bokeh halo + luminous core + gossamer wings
+      const halo = ctx.createRadialGradient(0, 0, 0.5, 0, 0, 18);
+      halo.addColorStop(0, "#ffffff");
+      halo.addColorStop(0.22, color);
+      halo.addColorStop(0.55, isDark ? "rgba(253, 224, 71, 0.28)" : "rgba(234, 179, 8, 0.34)");
+      halo.addColorStop(1, "rgba(253, 224, 71, 0)");
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny translucent gossamer wings
+      ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.38)" : "rgba(186, 230, 253, 0.52)";
+      ctx.beginPath();
+      ctx.ellipse(-4.2, -3.6, 4.4, 1.9, -0.55, 0, Math.PI * 2);
+      ctx.ellipse(4.2, -3.6, 4.4, 1.9, 0.55, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp incandescent core
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(0, 0.6, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case "willow-rain": {
+      if (variantIdx % 2 === 0) {
+        // Qingming slanted silver-jade fine spring rain silk thread
+        ctx.rotate(0.26);
+        const grad = ctx.createLinearGradient(0, -17, 0, 17);
+        grad.addColorStop(0, "rgba(186, 230, 253, 0)");
+        grad.addColorStop(0.45, isDark ? "rgba(186, 230, 253, 0.84)" : "rgba(14, 116, 144, 0.58)");
+        grad.addColorStop(1, "rgba(110, 231, 183, 0.08)");
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 2.0;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(0, -16.5);
+        ctx.lineTo(0, 16.5);
+        ctx.stroke();
+      } else {
+        // Tender slender Qingming willow leaf
+        ctx.rotate(-0.22);
+        const grad = ctx.createLinearGradient(0, -16, 0, 16);
+        grad.addColorStop(0, "#a7f3d0");
+        grad.addColorStop(0.5, color);
+        grad.addColorStop(1, "#059669");
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.quadraticCurveTo(6.2, -2, 0, 16);
+        ctx.quadraticCurveTo(-6.2, -2, 0, -16);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(236, 253, 245, 0.5)";
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(0, -13);
+        ctx.lineTo(0, 13);
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case "fireworks":
+    case "starlight":
+    case "pastel-sparkles": {
+      // Radiant 4/8-point starburst + soft colored bokeh aura
+      const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 17);
+      halo.addColorStop(0, "#ffffff");
+      halo.addColorStop(0.32, color);
+      halo.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 17, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, -16);
+      ctx.quadraticCurveTo(1.8, -1.8, 16, 0);
+      ctx.quadraticCurveTo(1.8, 1.8, 0, 16);
+      ctx.quadraticCurveTo(-1.8, 1.8, -16, 0);
+      ctx.quadraticCurveTo(-1.8, -1.8, 0, -16);
+      ctx.closePath();
+      ctx.fill();
+
+      if (kind === "fireworks") {
+        ctx.strokeStyle = "#fef9c3";
+        ctx.lineWidth = 1.4;
+        ctx.lineCap = "round";
+        for (let i = 0; i < 4; i += 1) {
+          const a = Math.PI / 4 + (i * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * 3, Math.sin(a) * 3);
+          ctx.lineTo(Math.cos(a) * 11.5, Math.sin(a) * 11.5);
+          ctx.stroke();
+        }
+      }
+
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case "lantern-sparks": {
+      const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 16);
+      halo.addColorStop(0, "#fffbeb");
+      halo.addColorStop(0.35, color);
+      halo.addColorStop(1, "rgba(251, 146, 60, 0)");
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fffbeb";
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(4.2, 0);
+      ctx.lineTo(0, 10);
+      ctx.lineTo(-4.2, 0);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case "osmanthus": {
+      // Unmistakable 4-petal tiny golden osmanthus cross-floret
+      for (let i = 0; i < 4; i += 1) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 2);
+        ctx.beginPath();
+        ctx.ellipse(0, -7.2, 4.4, 6.2, 0, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = "#d97706";
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case "chrysanthemum": {
+      const grad = ctx.createLinearGradient(0, -15, 0, 15);
+      grad.addColorStop(0, "#fef9c3");
+      grad.addColorStop(0.5, color);
+      grad.addColorStop(1, "#d97706");
+      ctx.beginPath();
+      ctx.moveTo(0, -15.5);
+      ctx.bezierCurveTo(5.6, -11, 5.2, 8, 0, 15.5);
+      ctx.bezierCurveTo(-5.2, 8, -5.6, -11, 0, -15.5);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      break;
+    }
+
+    case "river-petals": {
+      if (variantIdx % 2 === 0) {
+        ctx.rotate(0.35);
+        ctx.beginPath();
+        ctx.moveTo(0, -15);
+        ctx.quadraticCurveTo(6.5, -1, 0, 15);
+        ctx.quadraticCurveTo(-6.5, -1, 0, -15);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+      } else {
+        const halo = ctx.createRadialGradient(0, 0, 0.5, 0, 0, 14);
+        halo.addColorStop(0, "#ffffff");
+        halo.addColorStop(0.4, color);
+        halo.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case "hearts": {
+      const grad = ctx.createLinearGradient(-10, -12, 10, 14);
+      grad.addColorStop(0, "#ffe4e6");
+      grad.addColorStop(0.38, color);
+      grad.addColorStop(1, "#be123c");
+      ctx.beginPath();
+      ctx.moveTo(0, 12.5);
+      ctx.bezierCurveTo(-16.5, 1.5, -13.5, -15.5, 0, -5.2);
+      ctx.bezierCurveTo(13.5, -15.5, 16.5, 1.5, 0, 12.5);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+      ctx.beginPath();
+      ctx.ellipse(-4.6, -4.6, 2.4, 1.4, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case "confetti": {
+      ctx.rotate(0.28);
+      const grad = ctx.createLinearGradient(-12, -5, 12, 5);
+      grad.addColorStop(0, "#ffffff");
+      grad.addColorStop(0.25, color);
+      grad.addColorStop(1, color);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(-12, -5.2, 24, 10.4, 2.5);
+      ctx.fill();
+      break;
+    }
+
+    case "spooky-bats": {
+      if (variantIdx % 2 === 0) {
+        // Scalloped-wing mini Halloween bat silhouette
+        ctx.fillStyle = isDark ? "#c084fc" : "#581c87";
+        ctx.beginPath();
+        ctx.moveTo(0, -4);
+        ctx.lineTo(3, -8.5);
+        ctx.lineTo(4.6, -3.6);
+        ctx.quadraticCurveTo(11, -11, 18.5, -4);
+        ctx.quadraticCurveTo(13.5, 1, 11.2, 5.6);
+        ctx.quadraticCurveTo(7.4, 1.8, 4.4, 5.2);
+        ctx.lineTo(0, 8.5);
+        ctx.lineTo(-4.4, 5.2);
+        ctx.quadraticCurveTo(-7.4, 1.8, -11.2, 5.6);
+        ctx.quadraticCurveTo(-13.5, 1, -18.5, -4);
+        ctx.quadraticCurveTo(-11, -11, -4.6, -3.6);
+        ctx.lineTo(-3, -8.5);
+        ctx.closePath();
+        ctx.fill();
+        // Tiny glowing amber eyes
+        ctx.fillStyle = "#fde047";
+        ctx.beginPath();
+        ctx.arc(-2, -1.6, 1.1, 0, Math.PI * 2);
+        ctx.arc(2, -1.6, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 14);
+        halo.addColorStop(0, "#fef08a");
+        halo.addColorStop(0.42, color);
+        halo.addColorStop(1, "rgba(249, 115, 22, 0)");
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+interface StampSet {
+  readonly crisp: readonly HTMLCanvasElement[];
+  readonly soft: readonly HTMLCanvasElement[];
+}
+
+function buildStampSet(kind: SeasonalParticleKind, isDark: boolean): StampSet | null {
+  if (typeof document === "undefined") return null;
+  const palette = PARTICLE_PALETTES[kind] ?? PARTICLE_PALETTES.snow;
+  const crisp: HTMLCanvasElement[] = [];
+  const soft: HTMLCanvasElement[] = [];
+
+  for (let i = 0; i < palette.length; i += 1) {
+    const color = palette[i] ?? "#ffffff";
+    const sharpCanvas = document.createElement("canvas");
+    sharpCanvas.width = STAMP_PX;
+    sharpCanvas.height = STAMP_PX;
+    const sharpCtx = sharpCanvas.getContext("2d");
+    if (sharpCtx) {
+      renderStampArtwork(sharpCtx, kind, color, i, isDark);
+    }
+    crisp.push(sharpCanvas);
+
+    // Pre-bake far-depth soft-focus stamp once (zero per-frame filter cost!)
+    const blurCanvas = document.createElement("canvas");
+    blurCanvas.width = STAMP_PX;
+    blurCanvas.height = STAMP_PX;
+    const blurCtx = blurCanvas.getContext("2d");
+    if (blurCtx) {
+      blurCtx.save();
+      if ("filter" in blurCtx) {
+        blurCtx.filter = "blur(1.25px)";
+      }
+      blurCtx.globalAlpha = 0.88;
+      blurCtx.drawImage(sharpCanvas, 0, 0);
+      blurCtx.restore();
+    }
+    soft.push(blurCanvas);
+  }
+  return { crisp, soft };
+}
+
+function pickDepthLayer(index: number, total: number): DepthLayer {
+  const frac = index / Math.max(1, total);
+  if (frac < 0.36) return 0;
+  if (frac < 0.77) return 1;
+  return 2;
+}
 
 function spawnParticle(
   width: number,
   height: number,
   kind: SeasonalParticleKind,
+  layer: DepthLayer,
   randomY: boolean,
 ): AmbientParticle {
+  const profile = DEPTH_PROFILES[layer];
   const palette = PARTICLE_PALETTES[kind] ?? PARTICLE_PALETTES.snow;
-  const color = palette[Math.floor(Math.random() * palette.length)]!;
-  const isRising =
-    kind === "fireflies" || kind === "lantern-sparks" || kind === "hearts" || kind === "starlight";
+  const isRising = isRisingParticleKind(kind);
+  const scale = profile.scaleMin + Math.random() * (profile.scaleMax - profile.scaleMin);
+  const drawSize = baseDrawSizeForKind(kind) * scale;
+  const baseVy =
+    kind === "willow-rain"
+      ? 1.15 + Math.random() * 0.75
+      : isRising
+        ? -(0.22 + Math.random() * 0.34)
+        : 0.3 + Math.random() * 0.48;
+  const baseVx =
+    kind === "willow-rain" ? -(0.28 + Math.random() * 0.2) : (Math.random() - 0.5) * 0.42;
+
   return {
     x: Math.random() * width,
-    y: randomY ? Math.random() * height : isRising ? height + 6 : -6,
-    vx: (Math.random() - 0.5) * 0.45,
-    vy: isRising ? -(0.22 + Math.random() * 0.35) : 0.32 + Math.random() * 0.55,
-    size: kind === "snow" ? 1.8 + Math.random() * 2.2 : 2.4 + Math.random() * 2.4,
-    rot: Math.random() * Math.PI * 2,
-    vrot: (Math.random() - 0.5) * 0.04,
+    y: randomY ? Math.random() * height : isRising ? height + drawSize : -drawSize,
+    vx: baseVx * profile.speedMul,
+    vy: baseVy * profile.speedMul,
+    layer,
+    scale,
+    drawSize,
+    rot: kind === "willow-rain" ? 0 : Math.random() * Math.PI * 2,
+    vrot:
+      kind === "willow-rain" || kind === "fireflies"
+        ? 0
+        : (Math.random() - 0.5) * 0.036 * profile.speedMul,
     phase: Math.random() * Math.PI * 2,
-    color,
+    vphase: 0.032 + Math.random() * 0.028,
+    flutterPhase: Math.random() * Math.PI * 2,
+    alpha: profile.alphaMin + Math.random() * (profile.alphaMax - profile.alphaMin),
+    variantIdx: Math.floor(Math.random() * palette.length),
+  };
+}
+
+function mountAmbientCanvasLoop(canvas: HTMLCanvasElement, kind: SeasonalParticleKind): () => void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return () => {};
+
+  let cssWidth = Math.max(180, Math.round(canvas.getBoundingClientRect().width || 480));
+  const cssHeight = AMBIENT_CANVAS_HEIGHT_PX;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  let isDark = isDocumentDarkTheme();
+  let stamps = buildStampSet(kind, isDark);
+
+  const applyCanvasSize = (nextWidth: number) => {
+    const clampedWidth = Math.max(180, Math.round(nextWidth));
+    dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    cssWidth = clampedWidth;
+    const targetW = Math.round(cssWidth * dpr);
+    const targetH = Math.round(cssHeight * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+
+  applyCanvasSize(cssWidth);
+
+  const desiredCount = (w: number) =>
+    Math.min(MAX_AMBIENT_PARTICLES, Math.max(12, Math.round(w / 38)));
+
+  const particles: AmbientParticle[] = [];
+  const syncParticleCount = (w: number) => {
+    const target = desiredCount(w);
+    if (particles.length === 0) {
+      for (let i = 0; i < target; i += 1) {
+        particles.push(spawnParticle(w, cssHeight, kind, pickDepthLayer(i, target), true));
+      }
+    } else if (particles.length < target) {
+      while (particles.length < target) {
+        const idx = particles.length;
+        particles.push(spawnParticle(w, cssHeight, kind, pickDepthLayer(idx, target), true));
+      }
+    } else if (particles.length > target) {
+      particles.length = target;
+    }
+    particles.sort((a, b) => a.layer - b.layer);
+    for (const p of particles) {
+      if (p.x > w + 16) p.x = Math.random() * w;
+    }
+  };
+
+  syncParticleCount(cssWidth);
+
+  const unobserveResize = observeResize(canvas, (entries) => {
+    const entry = entries[0];
+    if (!entry) return;
+    const measuredW = entry.contentRect.width;
+    if (measuredW > 20 && Math.abs(measuredW - cssWidth) >= 2) {
+      applyCanvasSize(measuredW);
+      syncParticleCount(cssWidth);
+    }
+  });
+
+  const themeObserver =
+    typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+          const nextDark = isDocumentDarkTheme();
+          if (nextDark !== isDark) {
+            isDark = nextDark;
+            stamps = buildStampSet(kind, isDark);
+          }
+        })
+      : null;
+  themeObserver?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+
+  let rafId = 0;
+  let lastTs = 0;
+  const isRising = isRisingParticleKind(kind);
+  const flutter = usesFlutterScale(kind);
+
+  const tick = (ts: number) => {
+    if (isHostLowPowerOrOccluded()) {
+      ctx.clearRect(0, 0, cssWidth, cssHeight);
+      rafId = 0;
+      return;
+    }
+
+    if (ts - lastTs >= AMBIENT_FRAME_INTERVAL_MS) {
+      const dt = lastTs === 0 ? 1 : Math.min(2.2, (ts - lastTs) / AMBIENT_FRAME_INTERVAL_MS);
+      lastTs = ts;
+
+      const currentDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      if (Math.abs(currentDpr - dpr) > 0.01) {
+        applyCanvasSize(cssWidth);
+      }
+
+      ctx.clearRect(0, 0, cssWidth, cssHeight);
+
+      for (let i = 0; i < particles.length; i += 1) {
+        const p = particles[i];
+        if (!p) continue;
+        const profile = DEPTH_PROFILES[p.layer];
+        p.phase += p.vphase * dt;
+        p.flutterPhase += 0.065 * dt;
+        const sway = kind === "willow-rain" ? 0 : Math.sin(p.phase) * profile.swayAmp;
+        p.x += (p.vx + sway) * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+
+        const margin = p.drawSize + 10;
+        // Real-time roof collision deposition: when falling snow/leaves/petals hit the eaves,
+        // physically deposit material onto the 1D roof heightfield before recycling the particle.
+        if (!isRising && p.y >= cssHeight - 2) {
+          if (p.x >= 0 && p.x <= cssWidth) {
+            const targetAcc =
+              kind === "snow"
+                ? "winter-snow"
+                : kind === "maple-leaves" || kind === "osmanthus" || kind === "chrysanthemum"
+                  ? "autumn-leaves"
+                  : kind === "sakura" || kind === "willow-rain"
+                    ? "sakura-petals"
+                    : null;
+            if (targetAcc) {
+              emitRoofParticleLanding({
+                xNorm: p.x / Math.max(1, cssWidth),
+                weight: 0.14 + p.layer * 0.08,
+                kind: targetAcc,
+              });
+            }
+          }
+          particles[i] = spawnParticle(cssWidth, cssHeight, kind, p.layer, false);
+          continue;
+        }
+        if ((isRising && p.y < -margin) || p.x < -margin - 8 || p.x > cssWidth + margin + 8) {
+          particles[i] = spawnParticle(cssWidth, cssHeight, kind, p.layer, false);
+          continue;
+        }
+
+        const bank = profile.softFocus ? stamps?.soft : stamps?.crisp;
+        const stamp = bank?.[p.variantIdx % Math.max(1, bank.length)];
+        if (!stamp) continue;
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        if (flutter) {
+          const flipX = 0.48 + 0.52 * Math.abs(Math.cos(p.flutterPhase));
+          ctx.scale(flipX, 1);
+        }
+        const pulse = isRising ? 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(p.phase * 1.6)) : 1;
+        ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha * pulse));
+        const halfDraw = p.drawSize / 2;
+        ctx.drawImage(stamp, -halfDraw, -halfDraw, p.drawSize, p.drawSize);
+        ctx.restore();
+      }
+    }
+    rafId = window.requestAnimationFrame(tick);
+  };
+
+  rafId = window.requestAnimationFrame(tick);
+  return () => {
+    if (rafId) window.cancelAnimationFrame(rafId);
+    unobserveResize();
+    themeObserver?.disconnect();
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
   };
 }
 
@@ -110,96 +863,11 @@ function AmbientSeasonalCanvas({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives HiDPI Canvas2D 3-depth ambient particle RAF loop, ResizeObserver sizing, and theme-change stamp baking
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || suspended) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const width = 420;
-    const height = 84;
-    canvas.width = width;
-    canvas.height = height;
-
-    const particles: AmbientParticle[] = Array.from({ length: 14 }, () =>
-      spawnParticle(width, height, kind, true),
-    );
-    let rafId = 0;
-    let lastTs = 0;
-
-    const tick = (ts: number) => {
-      if (isHostLowPowerOrOccluded()) {
-        ctx.clearRect(0, 0, width, height);
-        return;
-      }
-      // Cap particle redraw to ~30fps for negligible CPU/GPU overhead
-      if (ts - lastTs >= 32) {
-        lastTs = ts;
-        ctx.clearRect(0, 0, width, height);
-        const isRising =
-          kind === "fireflies" ||
-          kind === "lantern-sparks" ||
-          kind === "hearts" ||
-          kind === "starlight";
-
-        for (let i = 0; i < particles.length; i += 1) {
-          const p = particles[i]!;
-          p.phase += 0.05;
-          p.x += p.vx + Math.sin(p.phase) * 0.32;
-          p.y += p.vy;
-          p.rot += p.vrot;
-
-          if (
-            (!isRising && p.y > height + 8) ||
-            (isRising && p.y < -8) ||
-            p.x < -12 ||
-            p.x > width + 12
-          ) {
-            particles[i] = spawnParticle(width, height, kind, false);
-            continue;
-          }
-
-          ctx.save();
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.rot);
-          ctx.fillStyle = p.color;
-          const pulse = isRising ? 0.45 + 0.5 * Math.abs(Math.sin(p.phase * 1.4)) : 0.78;
-          ctx.globalAlpha = pulse;
-
-          if (kind === "hearts") {
-            const s = p.size * 0.55;
-            ctx.beginPath();
-            ctx.moveTo(0, s);
-            ctx.bezierCurveTo(-s * 1.5, -s * 0.6, -s * 0.6, -s * 1.8, 0, -s * 0.6);
-            ctx.bezierCurveTo(s * 0.6, -s * 1.8, s * 1.5, -s * 0.6, 0, s);
-            ctx.fill();
-          } else if (
-            kind === "sakura" ||
-            kind === "maple-leaves" ||
-            kind === "osmanthus" ||
-            kind === "chrysanthemum"
-          ) {
-            ctx.beginPath();
-            ctx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2);
-            ctx.fill();
-          } else if (kind === "confetti") {
-            ctx.fillRect(-p.size, -p.size * 0.45, p.size * 2, p.size * 0.9);
-          } else {
-            ctx.beginPath();
-            ctx.arc(0, 0, p.size * 0.68, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.restore();
-        }
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      ctx.clearRect(0, 0, width, height);
-    };
+    return mountAmbientCanvasLoop(canvas, kind);
   }, [kind, suspended]);
 
   if (suspended) return null;
@@ -207,7 +875,16 @@ function AmbientSeasonalCanvas({
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-[84px] w-full opacity-90"
+      data-pmx-ambient-canvas="1"
+      data-pmx-ambient-kind={kind}
+      data-pmx-ambient-layers={String(AMBIENT_DEPTH_LAYERS)}
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-[112px] w-full"
+      style={{
+        maskImage:
+          "linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.55) 20%, #000 42%, #000 100%)",
+        WebkitMaskImage:
+          "linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.55) 20%, #000 42%, #000 100%)",
+      }}
     />
   );
 }
@@ -226,7 +903,6 @@ export function ComposerSeasonalPropStage({
   hidden = false,
   hasTopDrawerOverlap = false,
   snapshotOverride,
-  contextRatioOverride,
   bubbleOverride,
   burstingOverride = false,
 }: ComposerSeasonalPropStageProps) {
@@ -236,17 +912,15 @@ export function ComposerSeasonalPropStage({
     getSeasonalBridgeState,
   );
   const [suspended, setSuspended] = useState<boolean>(() => isHostLowPowerOrOccluded());
-  const [bursting, setBursting] = useState(false);
-  const [bubbleText, setBubbleText] = useState<string | null>(null);
-  const bubbleTimerRef = useRef<number | null>(null);
-  const burstTimerRef = useRef<number | null>(null);
+  const [dismissedBurstSeq, setDismissedBurstSeq] = useState(0);
+  const [dismissedBubbleSeq, setDismissedBubbleSeq] = useState(0);
 
   const snapshot = snapshotOverride ?? bridge.snapshot;
   const intensity = bridge.config.intensity;
   const shouldRender =
     !hidden && !hasTopDrawerOverlap && snapshot.active && intensity !== "badge-only";
 
-  // Watch host low-power / occlusion attributes so particles immediately hit 0 FPS at idle
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- observes host low-power, occlusion, focus, visibility, and reduced-motion signals so ambient particles drop to 0 FPS immediately
   useEffect(() => {
     if (typeof document === "undefined" || typeof window === "undefined") return;
     const sync = () => setSuspended(isHostLowPowerOrOccluded());
@@ -262,18 +936,24 @@ export function ComposerSeasonalPropStage({
         "data-pmx-reduced-motion",
       ],
     });
+    const mediaQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    mediaQuery?.addEventListener?.("change", sync);
     document.addEventListener("visibilitychange", sync);
     window.addEventListener("focus", sync);
     window.addEventListener("blur", sync);
     return () => {
       observer?.disconnect();
+      mediaQuery?.removeEventListener?.("change", sync);
       document.removeEventListener("visibilitychange", sync);
       window.removeEventListener("focus", sync);
       window.removeEventListener("blur", sync);
     };
   }, []);
 
-  // Register active roof prop into seasonal bridge so pet plugin knows exact coordinates
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- registers the mounted roof prop anchor into the external seasonal bridge registry for pet plugin coordination
   useEffect(() => {
     if (snapshotOverride) return;
     if (!shouldRender) {
@@ -292,34 +972,28 @@ export function ComposerSeasonalPropStage({
     };
   }, [shouldRender, snapshot.propKind, snapshot.propNameEn, snapshot.propNameZh, snapshotOverride]);
 
-  // React to both direct user clicks AND pet-plugin triggered interactions
   const lastSeq = bridge.lastInteraction?.seq ?? 0;
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- schedules ephemeral burst and speech-bubble auto-dismiss timers in response to external user/pet interaction events
   useEffect(() => {
-    if (!bridge.lastInteraction || lastSeq === 0 || snapshotOverride) return;
-    setBursting(true);
-    setBubbleText(bridge.lastInteraction.messageZh);
-    if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
-    if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
-    burstTimerRef.current = window.setTimeout(() => setBursting(false), 1_500);
-    bubbleTimerRef.current = window.setTimeout(() => setBubbleText(null), 4_200);
-  }, [bridge.lastInteraction, lastSeq, snapshotOverride]);
-
-  useEffect(() => {
+    if (lastSeq === 0 || snapshotOverride) return;
+    const burstTimer = window.setTimeout(() => setDismissedBurstSeq(lastSeq), 1_500);
+    const bubbleTimer = window.setTimeout(() => setDismissedBubbleSeq(lastSeq), 4_200);
     return () => {
-      if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
-      if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
+      window.clearTimeout(burstTimer);
+      window.clearTimeout(bubbleTimer);
     };
-  }, []);
+  }, [lastSeq, snapshotOverride]);
 
   if (!shouldRender) return null;
 
-  const isBursting = burstingOverride || bursting;
-  const activeBubble = bubbleOverride !== undefined ? bubbleOverride : bubbleText;
-  const ratio =
-    typeof contextRatioOverride === "number"
-      ? Math.max(0, Math.min(1, contextRatioOverride))
-      : bridge.contextBuildup.ratio;
-  const buildupLevel = computeSeasonalBuildupLevel(ratio);
+  const isBursting =
+    burstingOverride || (!snapshotOverride && lastSeq > 0 && dismissedBurstSeq !== lastSeq);
+  const activeBubble =
+    bubbleOverride !== undefined
+      ? bubbleOverride
+      : !snapshotOverride && lastSeq > 0 && dismissedBubbleSeq !== lastSeq
+        ? (bridge.lastInteraction?.messageZh ?? null)
+        : null;
   const showAmbientParticles = intensity === "full" && !snapshotOverride;
 
   return (
@@ -327,22 +1001,8 @@ export function ComposerSeasonalPropStage({
       data-pmx-seasonal-roof-stage="1"
       data-pmx-seasonal-prop={snapshot.propKind}
       data-pmx-seasonal-festival={snapshot.festival?.id ?? "none"}
-      className="pointer-events-none absolute inset-x-0 bottom-full z-[19] h-[72px] select-none"
+      className="pointer-events-none absolute inset-x-0 bottom-full z-[19] h-[72px] overflow-visible select-none"
     >
-      {/* Subtle roof-edge snow/petal frosting strip synced with context ratio */}
-      {snapshot.accumulationKind === "winter-snow" && intensity === "full" ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-4 bottom-0 h-[6px] rounded-t-full opacity-80 transition-transform duration-500"
-          style={{
-            background:
-              "linear-gradient(90deg, transparent 0%, rgba(224,242,254,0.75) 14%, rgba(255,255,255,0.92) 48%, rgba(224,242,254,0.85) 84%, transparent 100%)",
-            transformOrigin: "bottom center",
-            transform: `scaleY(${(0.35 + buildupLevel * 0.75).toFixed(2)})`,
-          }}
-        />
-      ) : null}
-
       {showAmbientParticles ? (
         <AmbientSeasonalCanvas kind={snapshot.particleKind} suspended={suspended} />
       ) : null}
@@ -356,7 +1016,7 @@ export function ComposerSeasonalPropStage({
           <div
             role="status"
             data-pmx-seasonal-bubble="1"
-            className="pointer-events-none absolute right-0 bottom-full z-30 mb-1.5 max-w-[240px] whitespace-normal rounded-xl border border-border/80 bg-popover/95 px-2.5 py-1.5 text-[11px] leading-snug font-medium text-popover-foreground shadow-lg backdrop-blur-md"
+            className="pointer-events-none absolute right-0 bottom-full z-30 mb-1.5 max-w-[240px] whitespace-normal rounded-xl border border-border/80 bg-popover/95 px-2.5 py-1.5 text-2xs leading-snug font-medium text-popover-foreground shadow-lg backdrop-blur-md"
           >
             {activeBubble}
           </div>
@@ -365,6 +1025,7 @@ export function ComposerSeasonalPropStage({
         <button
           type="button"
           data-pmx-seasonal-prop-button={snapshot.propKind}
+          // oxlint-disable-next-line prismux/no-native-title-tooltip -- roof easter egg button provides compact hover hint without mounting a tooltip portal over the composer
           title={`${snapshot.propNameZh} · ${snapshot.propHintZh}`}
           aria-label={`${snapshot.propNameZh}：${snapshot.propHintZh}`}
           onClick={() =>
@@ -374,9 +1035,9 @@ export function ComposerSeasonalPropStage({
               action: "click",
             })
           }
-          className="group relative flex cursor-pointer items-end justify-center rounded-lg bg-transparent p-0.5 transition-transform duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="group relative flex cursor-pointer items-end justify-center rounded-lg bg-transparent p-0.5 transition-transform duration-150 hover:scale-105 active:scale-95 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         >
-          <SeasonalPropArtwork kind={snapshot.propKind} bursting={isBursting} sizePx={56} />
+          <SeasonalPropArtwork kind={snapshot.propKind} bursting={isBursting} sizePx={60} />
         </button>
       </div>
     </div>

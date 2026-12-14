@@ -1,10 +1,10 @@
 {
-  "schemaVersion": "1.1.0",
-  "defaultHarnessId": "claude-code",
+  "schemaVersion": "2.1.0",
+  "defaultHarnessId": "claude",
   "atlasSpec": {
     "frameWidth": 80,
     "frameHeight": 80,
-    "cols": 4,
+    "cols": 6,
     "rows": 9,
     "defaultMode": "peek-first",
     "rowsByState": {
@@ -19,60 +19,115 @@
       "pet": 8
     }
   },
+  "seasonalAtlasSpec": {
+    "frameWidth": 80,
+    "frameHeight": 80,
+    "cols": 6,
+    "rows": 17,
+    "rowsByActivity": {
+      "walk": 0,
+      "season:spring": 1,
+      "season:summer": 2,
+      "season:autumn": 3,
+      "season:winter": 4,
+      "festival:spring-festival": 5,
+      "festival:lantern-festival": 6,
+      "festival:qingming": 7,
+      "festival:dragon-boat": 8,
+      "festival:qixi": 9,
+      "festival:mid-autumn": 10,
+      "festival:double-ninth": 11,
+      "festival:new-year": 12,
+      "festival:valentines": 13,
+      "festival:easter": 14,
+      "festival:halloween": 15,
+      "festival:christmas": 16
+    }
+  },
   "mascots": [
     {
-      "harnessId": "claude-code",
+      "harnessId": "claude",
       "displayName": "Claude",
       "accentColor": "#D97757",
-      "atlasFile": "claude-code.png"
+      "atlasFile": "claude.png",
+      "seasonalAtlasFile": "seasonal/claude.png"
     },
     {
-      "harnessId": "antigravity",
+      "harnessId": "gemini",
       "displayName": "Gemini",
       "accentColor": "#5B8CFF",
-      "atlasFile": "antigravity.png"
+      "atlasFile": "gemini.png",
+      "seasonalAtlasFile": "seasonal/gemini.png"
     },
     {
-      "harnessId": "codex",
+      "harnessId": "gpt",
       "displayName": "GPT",
       "accentColor": "#10A37F",
-      "atlasFile": "codex.png"
+      "atlasFile": "gpt.png",
+      "seasonalAtlasFile": "seasonal/gpt.png"
     },
     {
-      "harnessId": "dsh",
+      "harnessId": "deepseek",
       "displayName": "DeepSeek",
       "accentColor": "#3B82F6",
-      "atlasFile": "dsh.png"
+      "atlasFile": "deepseek.png",
+      "seasonalAtlasFile": "seasonal/deepseek.png"
     },
     {
-      "harnessId": "pi",
-      "displayName": "Pi",
-      "accentColor": "#A855F7",
-      "atlasFile": "pi.png"
-    },
-    {
-      "harnessId": "zcode",
+      "harnessId": "glm",
       "displayName": "GLM",
       "accentColor": "#06B6D4",
-      "atlasFile": "zcode.png"
+      "atlasFile": "glm.png",
+      "seasonalAtlasFile": "seasonal/glm.png"
     },
     {
-      "harnessId": "qoder",
+      "harnessId": "qwen",
       "displayName": "Qwen",
       "accentColor": "#22C55E",
-      "atlasFile": "qoder.png"
+      "atlasFile": "qwen.png",
+      "seasonalAtlasFile": "seasonal/qwen.png"
     },
     {
-      "harnessId": "grokbuild",
+      "harnessId": "grok",
       "displayName": "Grok",
       "accentColor": "#F97316",
-      "atlasFile": "grokbuild.png"
+      "atlasFile": "grok.png",
+      "seasonalAtlasFile": "seasonal/grok.png"
     },
     {
       "harnessId": "minimax",
       "displayName": "MiniMax",
       "accentColor": "#F43F5E",
-      "atlasFile": "minimax.png"
+      "atlasFile": "minimax.png",
+      "seasonalAtlasFile": "seasonal/minimax.png"
+    },
+    {
+      "harnessId": "kimi",
+      "displayName": "Kimi",
+      "accentColor": "#6366F1",
+      "atlasFile": "kimi.png",
+      "seasonalAtlasFile": "seasonal/kimi.png"
+    },
+    {
+      "harnessId": "hunyuan",
+      "displayName": "Hunyuan",
+      "accentColor": "#0EA5E9",
+      "atlasFile": "hunyuan.png",
+      "seasonalAtlasFile": "seasonal/hunyuan.png"
+    },
+    {
+      "harnessId": "muse",
+      "displayName": "Muse",
+      "accentColor": "#3B82F6",
+      "atlasFile": "muse.png",
+      "seasonalAtlasFile": "seasonal/muse.png"
+    },
+    {
+      "harnessId": "mimo",
+      "displayName": "MiMo",
+      "accentColor": "#FF6900",
+      "atlasFile": "mimo.png",
+      "seasonalAtlasFile": "seasonal/mimo.png"
     }
   ]
 }

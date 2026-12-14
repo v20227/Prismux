@@ -1,6 +1,6 @@
 {
   "name": "@prismux/protocol",
-  "version": "0.6.0-rc.1",
+  "version": "0.6.0-rc.2",
   "private": true,
   "description": "Shared strong-typed RPC, lifecycle hook, memory, handoff, and plugin contracts for Prismux.",
   "type": "module",

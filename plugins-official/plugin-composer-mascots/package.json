@@ -1,8 +1,8 @@
 {
   "name": "@prismux/plugin-composer-mascots",
-  "version": "0.6.0-rc.1",
+  "version": "0.6.0-rc.2",
   "private": true,
-  "description": "Official Harness-aware pixel AI companion mascot pack for the Prismux Chat Composer roof slot (9/9 Harnesses, Peek-First FSM, right-click companion picker, 0 Token).",
+  "description": "Official model-aware pixel AI companion mascot pack for the Prismux Chat Composer roof slot (12 AI model companions, 6-frame native seasonal pixel animations, Peek-First FSM, right-click companion picker, 0 Token).",
   "license": "MIT",
   "files": [
     "dist",

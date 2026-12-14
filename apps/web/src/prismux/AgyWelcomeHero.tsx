@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 
@@ -539,6 +540,144 @@ export const DEFAULT_AGY_WELCOME_SUGGESTIONS_EN: readonly AgyWelcomeSuggestionIt
   },
 ];
 
+export type WelcomeFestivalMotif =
+  | "cloud"
+  | "willow"
+  | "botanical"
+  | "starlight"
+  | "petal"
+  | "arcane";
+
+export type WelcomeFestivalMotionMode = "luminous" | "serene" | "still" | "playful";
+
+export interface WelcomeFestivalTheme {
+  readonly accentHex: string;
+  readonly secondaryHex: string;
+  readonly glowRgba: string;
+  readonly motif: WelcomeFestivalMotif;
+  readonly motion: WelcomeFestivalMotionMode;
+}
+
+/**
+ * 12 个中西方节日高精度透明徽章贴图（256×256 WebP）的静态 URL 映射。
+ * 使用字面量 `new URL(..., import.meta.url).href`，确保 Vite/Rolldown 静态打包与测试环境均可稳定解析。
+ */
+export const WELCOME_FESTIVAL_EMBLEM_URLS: Readonly<Record<FestivalId, string>> = {
+  "spring-festival": new URL("./seasonal/assets/welcome/spring-festival.webp", import.meta.url)
+    .href,
+  "lantern-festival": new URL("./seasonal/assets/welcome/lantern-festival.webp", import.meta.url)
+    .href,
+  qingming: new URL("./seasonal/assets/welcome/qingming.webp", import.meta.url).href,
+  "dragon-boat": new URL("./seasonal/assets/welcome/dragon-boat.webp", import.meta.url).href,
+  qixi: new URL("./seasonal/assets/welcome/qixi.webp", import.meta.url).href,
+  "mid-autumn": new URL("./seasonal/assets/welcome/mid-autumn.webp", import.meta.url).href,
+  "double-ninth": new URL("./seasonal/assets/welcome/double-ninth.webp", import.meta.url).href,
+  "new-year": new URL("./seasonal/assets/welcome/new-year.webp", import.meta.url).href,
+  valentines: new URL("./seasonal/assets/welcome/valentines.webp", import.meta.url).href,
+  easter: new URL("./seasonal/assets/welcome/easter.webp", import.meta.url).href,
+  halloween: new URL("./seasonal/assets/welcome/halloween.webp", import.meta.url).href,
+  christmas: new URL("./seasonal/assets/welcome/christmas.webp", import.meta.url).href,
+};
+
+/**
+ * 面向欢迎页主图标光晕、细线刻纹与眉标的节日文化视觉谱系（兼顾明暗主题、壁纸与液态玻璃可读性）。
+ * 清明节（solemn）强制采用低饱和青瓷灰绿与静止态，严禁喜庆亮红或跳动动效。
+ */
+export const WELCOME_FESTIVAL_THEMES: Readonly<Record<FestivalId, WelcomeFestivalTheme>> = {
+  "spring-festival": {
+    accentHex: "#e85d56",
+    secondaryHex: "#f5c451",
+    glowRgba: "rgba(232, 93, 86, 0.30)",
+    motif: "cloud",
+    motion: "luminous",
+  },
+  "lantern-festival": {
+    accentHex: "#f2993f",
+    secondaryHex: "#fde06e",
+    glowRgba: "rgba(242, 153, 63, 0.30)",
+    motif: "cloud",
+    motion: "luminous",
+  },
+  qingming: {
+    accentHex: "#6c9a8b",
+    secondaryHex: "#9ab8ae",
+    glowRgba: "rgba(108, 154, 139, 0.16)",
+    motif: "willow",
+    motion: "still",
+  },
+  "dragon-boat": {
+    accentHex: "#2d9d78",
+    secondaryHex: "#e6bc5c",
+    glowRgba: "rgba(45, 157, 120, 0.24)",
+    motif: "botanical",
+    motion: "serene",
+  },
+  qixi: {
+    accentHex: "#9b8afb",
+    secondaryHex: "#f08ab8",
+    glowRgba: "rgba(155, 138, 251, 0.26)",
+    motif: "starlight",
+    motion: "serene",
+  },
+  "mid-autumn": {
+    accentHex: "#e5a632",
+    secondaryHex: "#fae39e",
+    glowRgba: "rgba(229, 166, 50, 0.28)",
+    motif: "cloud",
+    motion: "luminous",
+  },
+  "double-ninth": {
+    accentHex: "#d3972c",
+    secondaryHex: "#e38b4f",
+    glowRgba: "rgba(211, 151, 44, 0.24)",
+    motif: "botanical",
+    motion: "serene",
+  },
+  "new-year": {
+    accentHex: "#e5b63b",
+    secondaryHex: "#67bdf2",
+    glowRgba: "rgba(229, 182, 59, 0.28)",
+    motif: "starlight",
+    motion: "luminous",
+  },
+  valentines: {
+    accentHex: "#e86f88",
+    secondaryHex: "#f5a3b5",
+    glowRgba: "rgba(232, 111, 136, 0.25)",
+    motif: "petal",
+    motion: "serene",
+  },
+  easter: {
+    accentHex: "#b185f2",
+    secondaryHex: "#5ac6a0",
+    glowRgba: "rgba(177, 133, 242, 0.26)",
+    motif: "petal",
+    motion: "luminous",
+  },
+  halloween: {
+    accentHex: "#ef7f30",
+    secondaryHex: "#a46bf5",
+    glowRgba: "rgba(239, 127, 48, 0.28)",
+    motif: "arcane",
+    motion: "playful",
+  },
+  christmas: {
+    accentHex: "#34a86e",
+    secondaryHex: "#f2c65e",
+    glowRgba: "rgba(52, 168, 110, 0.28)",
+    motif: "starlight",
+    motion: "luminous",
+  },
+};
+
+export function getWelcomeFestivalEmblemUrl(festivalId: FestivalId): string {
+  return WELCOME_FESTIVAL_EMBLEM_URLS[festivalId];
+}
+
+export function getWelcomeFestivalTheme(festivalId: FestivalId): WelcomeFestivalTheme {
+  return WELCOME_FESTIVAL_THEMES[festivalId];
+}
+
 const WELCOME_HERO_STYLE_ID = "pmx-welcome-hero-styles";
 
 const WELCOME_HERO_ANIMATION_CSS = `
@@ -568,6 +707,35 @@ const WELCOME_HERO_ANIMATION_CSS = `
   }
 }
 
+@keyframes pmx-welcome-aura-breathe {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+
+@keyframes pmx-welcome-wreath-breathe {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.018);
+  }
+}
+
+@keyframes pmx-welcome-wreath-playful {
+  0%, 100% {
+    transform: scale(1) rotate(-1.4deg);
+  }
+  50% {
+    transform: scale(1.02) rotate(1.4deg);
+  }
+}
+
 .pmx-welcome-watermark-enter {
   animation: pmx-welcome-watermark-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -576,9 +744,70 @@ const WELCOME_HERO_ANIMATION_CSS = `
   animation: pmx-welcome-easter-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+[data-pmx-welcome-aura-motion='luminous'] {
+  animation: pmx-welcome-aura-breathe 5.2s ease-in-out infinite;
+}
+
+[data-pmx-welcome-aura-motion='serene'] {
+  animation: pmx-welcome-aura-breathe 6.8s ease-in-out infinite;
+}
+
+[data-pmx-welcome-aura-motion='playful'] {
+  animation: pmx-welcome-aura-breathe 4.2s ease-in-out infinite;
+}
+
+[data-pmx-welcome-wreath-motion='luminous'] {
+  animation: pmx-welcome-wreath-breathe 6s ease-in-out infinite;
+}
+
+[data-pmx-welcome-wreath-motion='playful'] {
+  animation: pmx-welcome-wreath-playful 4.6s ease-in-out infinite;
+}
+
+[data-pmx-welcome-eyebrow-text='1'] {
+  color: color-mix(in srgb, var(--pmx-festival-accent, currentColor) 76%, var(--foreground) 24%);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--pmx-festival-glow, transparent) 62%, transparent);
+}
+
+[data-pmx-welcome-eyebrow-text='1'][data-pmx-welcome-eyebrow-lang='zh'] {
+  letter-spacing: 0.22em;
+}
+
+[data-pmx-welcome-eyebrow-text='1'][data-pmx-welcome-eyebrow-lang='en'] {
+  letter-spacing: 0.16em;
+}
+
+[data-pmx-theme='light'] [data-pmx-welcome-eyebrow-text='1'] {
+  color: color-mix(in srgb, var(--pmx-festival-accent, currentColor) 62%, var(--foreground) 38%);
+  text-shadow: 0 1px 10px rgba(255, 255, 255, 0.72);
+}
+
+[data-pmx-glass='1'] [data-pmx-welcome-eyebrow-text='1'],
+[data-pmx-wallpaper='1'] [data-pmx-welcome-eyebrow-text='1'] {
+  text-shadow:
+    0 1px 12px rgba(0, 0, 0, 0.42),
+    0 0 16px color-mix(in srgb, var(--pmx-festival-glow, transparent) 65%, transparent);
+}
+
+[data-pmx-theme='light'][data-pmx-glass='1'] [data-pmx-welcome-eyebrow-text='1'] {
+  text-shadow: 0 1px 10px rgba(255, 255, 255, 0.78);
+}
+
+[data-pmx-welcome-festival-tone='solemn'] [data-pmx-welcome-eyebrow-text='1'] {
+  color: color-mix(in srgb, var(--pmx-festival-accent, var(--muted-foreground)) 46%, var(--muted-foreground) 54%);
+  text-shadow: none;
+}
+
+[data-pmx-gpu='0'] [data-pmx-welcome-aura-motion],
+[data-pmx-gpu='0'] [data-pmx-welcome-wreath-motion] {
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pmx-welcome-watermark-enter,
-  .pmx-welcome-easter-enter {
+  .pmx-welcome-easter-enter,
+  [data-pmx-welcome-aura-motion],
+  [data-pmx-welcome-wreath-motion] {
     animation: none !important;
     transition: none !important;
   }
@@ -587,11 +816,370 @@ const WELCOME_HERO_ANIMATION_CSS = `
 
 function ensureWelcomeHeroStyles(): void {
   if (typeof document === "undefined") return;
-  if (document.getElementById(WELCOME_HERO_STYLE_ID)) return;
+  const existing = document.getElementById(WELCOME_HERO_STYLE_ID);
+  if (existing) {
+    if (existing.textContent !== WELCOME_HERO_ANIMATION_CSS) {
+      existing.textContent = WELCOME_HERO_ANIMATION_CSS;
+    }
+    return;
+  }
   const style = document.createElement("style");
   style.id = WELCOME_HERO_STYLE_ID;
   style.textContent = WELCOME_HERO_ANIMATION_CSS;
   document.head.appendChild(style);
+}
+
+/**
+ * 贴图尚未加载完成或测试/离线环境降级时的极细回退光环，确保主图标始终有精致外环且无破图空白；
+ * 当 256×256 中空花环贴图渐入完成后自动淡出，避免与实景花环重叠抢镜。
+ */
+function FestivalLogoFallbackRing({
+  theme,
+  tone,
+  visible,
+}: {
+  readonly theme: WelcomeFestivalTheme;
+  readonly tone: FestivalAtmosphereTone;
+  readonly visible: boolean;
+}) {
+  const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const gradId = `pmx-fest-ring-${rawId}`;
+  const isSolemn = tone === "solemn";
+
+  return (
+    <svg
+      width={106}
+      height={106}
+      viewBox="0 0 106 106"
+      fill="none"
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300",
+        visible ? "opacity-100" : "opacity-0",
+      )}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="12" y1="94" x2="94" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.34 : 0.56} />
+          <stop offset="50%" stopColor={theme.secondaryHex} stopOpacity={isSolemn ? 0.24 : 0.44} />
+          <stop offset="100%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.3 : 0.52} />
+        </linearGradient>
+      </defs>
+      <circle
+        cx="53"
+        cy="53"
+        r="45.5"
+        stroke={`url(#${gradId})`}
+        strokeWidth={isSolemn ? 0.95 : 1.1}
+        strokeDasharray={theme.motif === "arcane" ? "3.5 3" : undefined}
+      />
+      <circle
+        cx="53"
+        cy="53"
+        r="40.5"
+        stroke={`url(#${gradId})`}
+        strokeWidth="0.65"
+        opacity={isSolemn ? 0.32 : 0.45}
+      />
+    </svg>
+  );
+}
+
+/**
+ * 正居中环绕 68px 主图标的 256×256 中空高精度透明节日花环/纹章（渲染尺寸 124×124，2x+ 超采样）：
+ * - 正中心留白精准契合 68px 主 Logo，与主图标融为一体；
+ * - 优雅淡入，加载失败时零破图并平滑保留极细回退光环；
+ * - 清明（solemn）严格静止素雅，不做轻浮跳动或旋转。
+ */
+function FestivalEmblemWreath({
+  festivalId,
+  emblemUrl,
+  theme,
+  tone,
+}: {
+  readonly festivalId: FestivalId;
+  readonly emblemUrl: string;
+  readonly theme: WelcomeFestivalTheme;
+  readonly tone: FestivalAtmosphereTone;
+}) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [loadState, setLoadState] = useState<"loading" | "loaded" | "error">("loading");
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- 同步浏览器内存缓存已解码完成的 <img> DOM 节点状态（组件按 emblemUrl 设 key 挂载）
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img) return;
+    if (img.complete) {
+      setLoadState(img.naturalWidth > 0 ? "loaded" : "error");
+    }
+  }, []);
+
+  const wreathMotion =
+    tone === "solemn"
+      ? undefined
+      : theme.motion === "playful"
+        ? "playful"
+        : theme.motion === "luminous"
+          ? "luminous"
+          : undefined;
+
+  return (
+    <span
+      aria-hidden="true"
+      data-pmx-welcome-festival-wreath={festivalId}
+      data-pmx-welcome-wreath-motion={wreathMotion}
+      className="pointer-events-none absolute inset-0 z-1 inline-flex size-31 items-center justify-center"
+    >
+      <FestivalLogoFallbackRing theme={theme} tone={tone} visible={loadState !== "loaded"} />
+
+      {loadState !== "error" ? (
+        <img
+          ref={imgRef}
+          src={emblemUrl}
+          alt=""
+          width={124}
+          height={124}
+          decoding="async"
+          draggable={false}
+          data-pmx-welcome-festival-emblem-img={festivalId}
+          data-emblem-loaded={loadState === "loaded" ? "1" : "0"}
+          onLoad={() => setLoadState("loaded")}
+          onError={() => setLoadState("error")}
+          className={cn(
+            "relative size-31 object-contain select-none transition-[opacity,transform] duration-300 ease-out",
+            loadState === "loaded" ? "scale-100 opacity-100" : "scale-95 opacity-0",
+          )}
+          style={{
+            filter:
+              tone === "solemn"
+                ? "drop-shadow(0 3px 10px rgba(15, 23, 42, 0.18))"
+                : `drop-shadow(0 4px 12px rgba(15, 23, 42, 0.24)) drop-shadow(0 0 10px ${theme.glowRgba})`,
+          }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * 节日眉标两侧的极细文化刻纹装饰线（零边框胶囊，纯渐变发丝线 + 文化意象微缀）。
+ */
+function FestivalEyebrowFlourish({
+  theme,
+  tone,
+  mirrored = false,
+}: {
+  readonly theme: WelcomeFestivalTheme;
+  readonly tone: FestivalAtmosphereTone;
+  readonly mirrored?: boolean;
+}) {
+  const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const gradId = `pmx-fest-line-${rawId}`;
+  const isSolemn = tone === "solemn";
+
+  return (
+    <svg
+      width={44}
+      height={12}
+      viewBox="0 0 44 12"
+      fill="none"
+      aria-hidden="true"
+      className={cn("shrink-0 overflow-visible", mirrored && "-scale-x-100")}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="6" x2="44" y2="6" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={theme.accentHex} stopOpacity="0" />
+          <stop offset="68%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.34 : 0.6} />
+          <stop offset="100%" stopColor={theme.secondaryHex} stopOpacity={isSolemn ? 0.48 : 0.85} />
+        </linearGradient>
+      </defs>
+
+      <line
+        x1="0"
+        y1="6"
+        x2="31"
+        y2="6"
+        stroke={`url(#${gradId})`}
+        strokeWidth="0.9"
+        strokeLinecap="round"
+        strokeDasharray={theme.motif === "arcane" ? "2 2.5" : undefined}
+      />
+
+      {theme.motif === "cloud" ? (
+        <g stroke={`url(#${gradId})`} fill="none" strokeLinecap="round">
+          <path
+            d="M 31 6 C 33.4 2.8, 36.8 3.2, 36.8 6 C 36.8 8.3, 39.2 8.8, 41.2 6"
+            strokeWidth="1"
+          />
+          <circle
+            cx="42.5"
+            cy="6"
+            r="1.15"
+            fill={theme.secondaryHex}
+            stroke="none"
+            opacity="0.88"
+          />
+        </g>
+      ) : null}
+
+      {theme.motif === "willow" ? (
+        <g opacity="0.65">
+          <path
+            d="M 31.5 6 Q 36.5 3.3 41.5 6 Q 36.5 8.7 31.5 6 Z"
+            fill={theme.secondaryHex}
+            fillOpacity="0.26"
+            stroke={theme.accentHex}
+            strokeWidth="0.8"
+          />
+        </g>
+      ) : null}
+
+      {theme.motif === "botanical" ? (
+        <g>
+          <path
+            d="M 31 6 Q 35.8 2.6 40.6 5.6 Q 36.2 8.2 31 6 Z"
+            fill={theme.secondaryHex}
+            fillOpacity="0.28"
+            stroke={`url(#${gradId})`}
+            strokeWidth="0.85"
+          />
+          <circle cx="42.4" cy="6" r="1" fill={theme.accentHex} opacity="0.78" />
+        </g>
+      ) : null}
+
+      {theme.motif === "starlight" ? (
+        <path
+          d="M 38.5 2 L 39.6 4.9 L 42.5 6 L 39.6 7.1 L 38.5 10 L 37.4 7.1 L 34.5 6 L 37.4 4.9 Z"
+          fill={theme.secondaryHex}
+          opacity="0.86"
+        />
+      ) : null}
+
+      {theme.motif === "petal" ? (
+        <g>
+          <path
+            d="M 33 6 C 35.2 3.2, 39 3.6, 40.2 6 C 39 8.4, 35.2 8.8, 33 6 Z"
+            fill={theme.secondaryHex}
+            fillOpacity="0.34"
+            stroke={`url(#${gradId})`}
+            strokeWidth="0.85"
+          />
+          <circle cx="42.4" cy="6" r="1" fill={theme.accentHex} opacity="0.72" />
+        </g>
+      ) : null}
+
+      {theme.motif === "arcane" ? (
+        <g>
+          <path
+            d="M 38.6 3 A 3.2 3.2 0 1 0 38.6 9 A 2.4 2.4 0 1 1 38.6 3 Z"
+            fill={theme.secondaryHex}
+            opacity="0.86"
+          />
+          <circle cx="42.2" cy="6" r="1" fill={theme.accentHex} opacity="0.86" />
+        </g>
+      ) : null}
+    </svg>
+  );
+}
+
+/**
+ * 标语两侧的克制微饰点缀与底部细线收束，衬托节日氛围而不喧宾夺主。
+ */
+function FestivalHeadlineSideAccent({
+  theme,
+  tone,
+  mirrored = false,
+}: {
+  readonly theme: WelcomeFestivalTheme;
+  readonly tone: FestivalAtmosphereTone;
+  readonly mirrored?: boolean;
+}) {
+  const isSolemn = tone === "solemn";
+  return (
+    <svg
+      width={12}
+      height={12}
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+      className={cn(
+        "hidden shrink-0 sm:inline-block",
+        isSolemn ? "opacity-45" : "opacity-68",
+        mirrored && "-scale-x-100",
+      )}
+    >
+      {theme.motif === "willow" ? (
+        <path
+          d="M 2.5 8.8 Q 6 3.2 9.5 3.2 Q 7.4 7.8 2.5 8.8 Z"
+          fill={theme.secondaryHex}
+          fillOpacity="0.32"
+          stroke={theme.accentHex}
+          strokeWidth="0.85"
+        />
+      ) : theme.motif === "cloud" ? (
+        <path
+          d="M 1.5 7.5 C 3.4 4.2, 6.4 4.2, 6.6 6.5 C 6.8 8.3, 9.2 8.2, 10.6 5.5"
+          stroke={theme.secondaryHex}
+          strokeWidth="1.05"
+          strokeLinecap="round"
+        />
+      ) : theme.motif === "arcane" ? (
+        <path d="M 6.8 2 A 4 4 0 1 0 6.8 10 A 3 3 0 1 1 6.8 2 Z" fill={theme.secondaryHex} />
+      ) : (
+        <path
+          d="M 6 1.5 L 7.1 4.9 L 10.5 6 L 7.1 7.1 L 6 10.5 L 4.9 7.1 L 1.5 6 L 4.9 4.9 Z"
+          fill={theme.secondaryHex}
+        />
+      )}
+    </svg>
+  );
+}
+
+function FestivalHeadlineUnderlineWhisper({
+  theme,
+  tone,
+}: {
+  readonly theme: WelcomeFestivalTheme;
+  readonly tone: FestivalAtmosphereTone;
+}) {
+  const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const gradId = `pmx-fest-ul-${rawId}`;
+  const isSolemn = tone === "solemn";
+
+  return (
+    <svg
+      width={116}
+      height={7}
+      viewBox="0 0 116 7"
+      fill="none"
+      aria-hidden="true"
+      className={cn("pointer-events-none mt-2 shrink-0", isSolemn ? "opacity-42" : "opacity-65")}
+    >
+      <defs>
+        <linearGradient
+          id={gradId}
+          x1="0"
+          y1="3.5"
+          x2="116"
+          y2="3.5"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor={theme.accentHex} stopOpacity="0" />
+          <stop offset="32%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.35 : 0.55} />
+          <stop offset="50%" stopColor={theme.secondaryHex} stopOpacity={isSolemn ? 0.5 : 0.85} />
+          <stop offset="68%" stopColor={theme.accentHex} stopOpacity={isSolemn ? 0.35 : 0.55} />
+          <stop offset="100%" stopColor={theme.accentHex} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <line x1="0" y1="3.5" x2="52" y2="3.5" stroke={`url(#${gradId})`} strokeWidth="0.85" />
+      <line x1="64" y1="3.5" x2="116" y2="3.5" stroke={`url(#${gradId})`} strokeWidth="0.85" />
+      {isSolemn ? (
+        <ellipse cx="58" cy="3.5" rx="3" ry="1.15" fill={theme.accentHex} fillOpacity="0.58" />
+      ) : (
+        <path d="M 58 1.2 L 60.3 3.5 L 58 5.8 L 55.7 3.5 Z" fill={theme.secondaryHex} />
+      )}
+    </svg>
+  );
 }
 
 function PrismuxPrismWatermarkSvg({ size }: { readonly size: number }) {
@@ -746,6 +1334,29 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
       ? "Prismux"
       : providerDisplayName?.trim() || formatAgentBrandName(watermarkBrand);
 
+  const showFestivalDecor = activeFestival !== null && !resolvedGreeting.isEasterEgg;
+  const festivalTheme = showFestivalDecor ? getWelcomeFestivalTheme(activeFestival.id) : null;
+  const festivalEmblemUrl = showFestivalDecor
+    ? getWelcomeFestivalEmblemUrl(activeFestival.id)
+    : null;
+
+  const festivalCssVars: CSSProperties | undefined = festivalTheme
+    ? ({
+        "--pmx-festival-accent": festivalTheme.accentHex,
+        "--pmx-festival-secondary": festivalTheme.secondaryHex,
+        "--pmx-festival-glow": festivalTheme.glowRgba,
+      } as CSSProperties)
+    : undefined;
+
+  const festivalAuraMotion =
+    showFestivalDecor && festivalTheme && activeFestival.tone !== "solemn"
+      ? festivalTheme.motion === "playful"
+        ? "playful"
+        : festivalTheme.motion === "serene"
+          ? "serene"
+          : "luminous"
+      : undefined;
+
   return (
     <div
       data-pmx-welcome-hero="1"
@@ -754,30 +1365,65 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
       data-pmx-welcome-easter-egg={resolvedGreeting.isEasterEgg ? "1" : "0"}
       data-pmx-welcome-festival={resolvedGreeting.festivalId ?? ""}
       data-pmx-welcome-festival-tone={resolvedGreeting.festivalTone ?? ""}
+      style={festivalCssVars}
       className={cn(
         "pointer-events-none mx-auto flex w-full max-w-4xl flex-col items-center justify-center px-5 text-center select-none",
         className,
       )}
     >
-      {/* Dynamic full-saturation Agent / Prismux brand logo (stealth 5-tap easter egg summoner) */}
+      {/* 主品牌图标（保留 5 连点杂鱼彩蛋触发器；节日态以 124×124 中空花环正居中环绕 68px 主图标） */}
       <button
         type="button"
         data-pmx-welcome-watermark="1"
         data-pmx-welcome-watermark-brand={watermarkBrand}
         data-pmx-welcome-watermark-trigger="1"
+        data-pmx-welcome-festival-emblem={showFestivalDecor ? activeFestival.id : undefined}
         aria-label={watermarkLabel}
         onClick={handleWatermarkClick}
         className={cn(
-          "pointer-events-auto relative mb-4 inline-flex size-[72px] cursor-default appearance-none items-center justify-center rounded-full border-0 bg-transparent p-0 text-foreground opacity-100 transition-[transform,filter] duration-200",
+          "pointer-events-auto relative inline-flex cursor-default appearance-none items-center justify-center overflow-visible rounded-full border-0 bg-transparent p-0 text-foreground opacity-100 transition-[transform,filter] duration-200",
+          showFestivalDecor ? "mb-3 size-31" : "mb-4 size-18",
           "hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
           "drop-shadow-[0_4px_14px_rgba(15,23,42,0.16)] dark:drop-shadow-[0_6px_20px_rgba(0,0,0,0.52)]",
           "[[data-pmx-glass='1']_&]:drop-shadow-[0_4px_18px_rgba(0,0,0,0.34)] [[data-pmx-wallpaper='1']_&]:drop-shadow-[0_4px_18px_rgba(0,0,0,0.36)]",
           "[[data-pmx-theme='light'][data-pmx-glass='1']_&]:drop-shadow-[0_3px_14px_rgba(15,23,42,0.24)]",
         )}
       >
+        {showFestivalDecor && festivalTheme ? (
+          /* 节日氛围柔和径向光晕层 */
+          <span
+            aria-hidden="true"
+            data-pmx-welcome-aura-motion={festivalAuraMotion}
+            className="pointer-events-none absolute -inset-2 rounded-full blur-lg"
+            style={{
+              background:
+                activeFestival.tone === "solemn"
+                  ? `radial-gradient(circle, ${festivalTheme.glowRgba} 0%, transparent 66%)`
+                  : `radial-gradient(circle, ${festivalTheme.glowRgba} 0%, color-mix(in srgb, ${festivalTheme.secondaryHex} 16%, transparent) 48%, transparent 74%)`,
+            }}
+          />
+        ) : null}
+
+        {showFestivalDecor && festivalTheme && festivalEmblemUrl ? (
+          <FestivalEmblemWreath
+            key={festivalEmblemUrl}
+            festivalId={activeFestival.id}
+            emblemUrl={festivalEmblemUrl}
+            theme={festivalTheme}
+            tone={activeFestival.tone}
+          />
+        ) : null}
+
         <span
           key={watermarkBrand}
-          className="pmx-welcome-watermark-enter inline-flex items-center justify-center"
+          className="pmx-welcome-watermark-enter relative z-2 inline-flex items-center justify-center"
+          style={
+            showFestivalDecor && festivalTheme && activeFestival.tone !== "solemn"
+              ? {
+                  filter: `drop-shadow(0 0 12px ${festivalTheme.glowRgba})`,
+                }
+              : undefined
+          }
         >
           {watermarkBrand === "prismux" ? (
             <PrismuxPrismWatermarkSvg size={68} />
@@ -793,56 +1439,78 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         </span>
       </button>
 
-      {activeFestival && !resolvedGreeting.isEasterEgg ? (
+      {/* 精致无边框节日文化眉标（细线刻纹 + 柔光文字，彻底摒弃简陋胶囊） */}
+      {showFestivalDecor && festivalTheme ? (
         <div
-          data-pmx-welcome-festival-pill="1"
-          className="mb-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tracking-wide"
-          style={
-            activeFestival.tone === "solemn"
-              ? {
-                  borderColor: "color-mix(in srgb, var(--foreground) 16%, transparent)",
-                  backgroundColor: "color-mix(in srgb, var(--background) 55%, transparent)",
-                  color: "var(--muted-foreground)",
-                }
-              : {
-                  borderColor: `${activeFestival.accentHex}55`,
-                  backgroundColor: `${activeFestival.accentHex}18`,
-                  color: activeFestival.accentHex,
-                }
-          }
+          data-pmx-welcome-festival-eyebrow={activeFestival.id}
+          className="mb-1.5 inline-flex items-center justify-center gap-2.5"
         >
+          <FestivalEyebrowFlourish theme={festivalTheme} tone={activeFestival.tone} />
           <span
-            aria-hidden="true"
-            className="size-1.5 rounded-full"
-            style={{
-              backgroundColor:
-                activeFestival.tone === "solemn" ? "#6ee7b7" : activeFestival.accentHex,
-            }}
-          />
-          <span>
+            data-pmx-welcome-eyebrow-text="1"
+            data-pmx-welcome-eyebrow-lang={language}
+            className={cn(
+              "font-medium leading-none",
+              language === "zh" ? "text-2xs" : "text-3xs uppercase",
+            )}
+          >
             {language === "zh"
               ? `${activeFestival.nameZh} · ${activeFestival.badgeZh}`
               : `${activeFestival.nameEn} · ${activeFestival.badgeEn}`}
           </span>
+          <FestivalEyebrowFlourish theme={festivalTheme} tone={activeFestival.tone} mirrored />
         </div>
       ) : null}
 
-      <h1
-        key={
-          resolvedGreeting.isEasterEgg
-            ? `easter-${easterPulseSeq}`
-            : (resolvedGreeting.festivalId ?? "normal")
-        }
-        data-pmx-welcome-headline="1"
-        className={cn(
-          "font-medium text-[clamp(1.05rem,1.55vw,1.375rem)] leading-snug tracking-[-0.015em] text-foreground",
-          resolvedGreeting.isEasterEgg && "pmx-welcome-easter-enter",
-          "[[data-pmx-glass='1']_&]:drop-shadow-[0_2px_14px_rgba(0,0,0,0.45)] [[data-pmx-wallpaper='1']_&]:drop-shadow-[0_2px_14px_rgba(0,0,0,0.38)]",
-          "[[data-pmx-theme='light'][data-pmx-glass='1']_&]:drop-shadow-[0_1px_10px_rgba(255,255,255,0.65)]",
-        )}
+      <div
+        data-pmx-welcome-festival-ornament={showFestivalDecor ? activeFestival.id : undefined}
+        className="relative inline-flex max-w-full flex-col items-center justify-center"
       >
-        {resolvedGreeting.text}
-      </h1>
+        {showFestivalDecor && festivalTheme ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-8 -inset-y-2.5 rounded-full blur-xl"
+            style={{
+              background:
+                activeFestival.tone === "solemn"
+                  ? `radial-gradient(ellipse at center, ${festivalTheme.glowRgba} 0%, transparent 70%)`
+                  : `radial-gradient(ellipse at center, color-mix(in srgb, ${festivalTheme.accentHex} 14%, transparent) 0%, color-mix(in srgb, ${festivalTheme.secondaryHex} 8%, transparent) 46%, transparent 74%)`,
+            }}
+          />
+        ) : null}
+
+        <div className="relative inline-flex max-w-full items-center justify-center gap-2.5">
+          {showFestivalDecor && festivalTheme ? (
+            <FestivalHeadlineSideAccent theme={festivalTheme} tone={activeFestival.tone} />
+          ) : null}
+
+          <h1
+            key={
+              resolvedGreeting.isEasterEgg
+                ? `easter-${easterPulseSeq}`
+                : (resolvedGreeting.festivalId ?? "normal")
+            }
+            data-pmx-welcome-headline="1"
+            className={cn(
+              "font-medium text-[clamp(1.05rem,1.55vw,1.375rem)] leading-snug tracking-[-0.015em] text-foreground",
+              resolvedGreeting.isEasterEgg && "pmx-welcome-easter-enter",
+              "[[data-pmx-glass='1']_&]:drop-shadow-[0_2px_14px_rgba(0,0,0,0.45)] [[data-pmx-wallpaper='1']_&]:drop-shadow-[0_2px_14px_rgba(0,0,0,0.38)]",
+              "[[data-pmx-theme='light'][data-pmx-glass='1']_&]:drop-shadow-[0_1px_10px_rgba(255,255,255,0.65)]",
+            )}
+          >
+            {resolvedGreeting.text}
+          </h1>
+
+          {showFestivalDecor && festivalTheme ? (
+            <FestivalHeadlineSideAccent theme={festivalTheme} tone={activeFestival.tone} mirrored />
+          ) : null}
+        </div>
+
+        {showFestivalDecor && festivalTheme ? (
+          <FestivalHeadlineUnderlineWhisper theme={festivalTheme} tone={activeFestival.tone} />
+        ) : null}
+      </div>
+
       {subtitle ? (
         <div className="pointer-events-auto mt-2.5 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
           {subtitle}

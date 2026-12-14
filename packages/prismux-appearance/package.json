@@ -1,6 +1,6 @@
 {
   "name": "@prismux/appearance",
-  "version": "0.6.0-rc.1",
+  "version": "0.6.0-rc.2",
   "private": true,
   "description": "Prismux celestial 3-state theme capsule, floating liquid-glass color popover, appearance cards, contrast-clamped glass engine, and Prismux Tailwind v4 token bridge.",
   "type": "module",

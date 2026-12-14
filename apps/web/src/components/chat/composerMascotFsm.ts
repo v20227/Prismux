@@ -1,3 +1,5 @@
+import type { FestivalId, SeasonId, SeasonalSceneSnapshot } from "@prismux/appearance";
+
 export type MascotFsmState =
   | "idle"
   | "typing"
@@ -6,7 +8,11 @@ export type MascotFsmState =
   | "celebrate"
   | "error"
   | "sleep"
-  | "pet";
+  | "pet"
+  | "walking"
+  | "seasonal_play";
+
+export type MascotAtlasPack = "base" | "seasonal";
 
 export type MascotDisplayMode = "peek-first" | "full";
 
@@ -20,10 +26,13 @@ export interface MascotFsmInputs {
   readonly petActive: boolean;
   readonly celebrateActive: boolean;
   readonly errorActive: boolean;
+  readonly walkingActive?: boolean;
+  readonly seasonalPlayActive?: boolean;
 }
 
 export interface MascotRenderSpec {
   readonly state: MascotFsmState;
+  readonly atlasPack: MascotAtlasPack;
   readonly row: number;
   readonly frameCount: number;
   readonly fps: number;
@@ -32,8 +41,19 @@ export interface MascotRenderSpec {
   readonly showSleepZzz: boolean;
 }
 
+export interface MascotRenderSpecOptions {
+  /** Whether the active mascot's native 17-row seasonal pixel atlas is loaded and ready. */
+  readonly hasSeasonalAtlas?: boolean;
+  /** Native seasonal activity row (`1..16`), typically from `resolveSeasonalAtlasActivityRow`. */
+  readonly seasonalRow?: number | null;
+  /** Optional explicit columns per row override (e.g. 4 for legacy 320px sheets, 6 for v2.1 480px sheets). */
+  readonly cols?: number;
+  /** Alias for `cols` when caller passes resolved frame count directly. */
+  readonly frameCount?: number;
+}
+
 /**
- * Standard 4-col x 9-row (320x720, 80x80 per frame) sprite atlas row layout.
+ * Standard 6-col x 9-row (480x720, 80x80 per frame; backward-compatible with 4-col 320x720) base atlas row layout.
  */
 export const MASCOT_ATLAS_ROWS = {
   idleStand: 0,
@@ -47,7 +67,34 @@ export const MASCOT_ATLAS_ROWS = {
   pet: 8,
 } as const;
 
-export const MASCOT_ATLAS_COLUMNS = 4;
+/**
+ * Standard 6-col x 17-row (480x1360, 80x80 per frame; backward-compatible with 4-col 320x1360) native seasonal atlas row layout.
+ * Mirrors `seasonalAtlasSpec.rowsByActivity` in `plugin-composer-mascots` schema v2.1.0.
+ */
+export const MASCOT_SEASONAL_ATLAS_ROWS = {
+  walk: 0,
+  "season:spring": 1,
+  "season:summer": 2,
+  "season:autumn": 3,
+  "season:winter": 4,
+  "festival:spring-festival": 5,
+  "festival:lantern-festival": 6,
+  "festival:qingming": 7,
+  "festival:dragon-boat": 8,
+  "festival:qixi": 9,
+  "festival:mid-autumn": 10,
+  "festival:double-ninth": 11,
+  "festival:new-year": 12,
+  "festival:valentines": 13,
+  "festival:easter": 14,
+  "festival:halloween": 15,
+  "festival:christmas": 16,
+} as const;
+
+export type MascotSeasonalAtlasActivityKey = keyof typeof MASCOT_SEASONAL_ATLAS_ROWS;
+export const MASCOT_SEASONAL_ATLAS_ROW_COUNT = 17;
+
+export const MASCOT_ATLAS_COLUMNS = 6;
 export const MASCOT_ATLAS_FRAME_PX = 80;
 export const MASCOT_SLEEP_IDLE_MS = 5 * 60 * 1000;
 export const MASCOT_TYPING_SETTLE_MS = 2_400;
@@ -55,6 +102,9 @@ export const MASCOT_PET_DURATION_MS = 2_200;
 export const MASCOT_CELEBRATE_DURATION_MS = 3_200;
 export const MASCOT_ERROR_DURATION_MS = 4_500;
 export const MASCOT_HARNESS_BADGE_MS = 2_000;
+export const MASCOT_SEASONAL_WALK_MS = 680;
+export const MASCOT_SEASONAL_PLAY_MS = 2_800;
+export const MASCOT_SEASONAL_IDLE_SHOWCASE_MS = 4_200;
 
 export const MASCOT_MIN_POSITION_RATIO = 0.04;
 export const MASCOT_MAX_POSITION_RATIO = 0.84;
@@ -65,10 +115,45 @@ export function clampMascotPositionRatio(ratio: number): number {
   return Math.min(MASCOT_MAX_POSITION_RATIO, Math.max(MASCOT_MIN_POSITION_RATIO, ratio));
 }
 
+export interface SeasonalAtlasSnapshotInput {
+  readonly active?: boolean;
+  readonly festival?: { readonly id: FestivalId } | null;
+  readonly season?: { readonly id: SeasonId } | null;
+}
+
+/**
+ * Resolves the native 17-row seasonal atlas row (`1..16`) for the active festival or season.
+ * Active festivals take precedence over base seasons; returns `null` when seasonal mode is inactive.
+ */
+export function resolveSeasonalAtlasActivityRow(
+  snapshot:
+    | SeasonalAtlasSnapshotInput
+    | Pick<SeasonalSceneSnapshot, "active" | "festival" | "season">
+    | null
+    | undefined,
+): number | null {
+  if (!snapshot || snapshot.active === false) {
+    return null;
+  }
+  if (snapshot.festival?.id) {
+    const festivalKey = `festival:${snapshot.festival.id}` as const;
+    if (Object.prototype.hasOwnProperty.call(MASCOT_SEASONAL_ATLAS_ROWS, festivalKey)) {
+      return MASCOT_SEASONAL_ATLAS_ROWS[festivalKey];
+    }
+  }
+  if (snapshot.season?.id) {
+    const seasonKey = `season:${snapshot.season.id}` as const;
+    if (Object.prototype.hasOwnProperty.call(MASCOT_SEASONAL_ATLAS_ROWS, seasonKey)) {
+      return MASCOT_SEASONAL_ATLAS_ROWS[seasonKey];
+    }
+  }
+  return null;
+}
+
 /**
  * Pure priority state machine for the Composer pixel mascot.
  *
- * Priority: pet > error > waiting > working > celebrate > typing > sleep > idle.
+ * Priority: pet > error > waiting > working > celebrate > walking > seasonal_play > typing > sleep > idle.
  */
 export function deriveMascotFsmState(inputs: MascotFsmInputs): MascotFsmState {
   if (inputs.petActive) return "pet";
@@ -76,29 +161,63 @@ export function deriveMascotFsmState(inputs: MascotFsmInputs): MascotFsmState {
   if (inputs.isWaiting) return "waiting";
   if (inputs.isWorking) return "working";
   if (inputs.celebrateActive) return "celebrate";
+  if (inputs.walkingActive) return "walking";
+  if (inputs.seasonalPlayActive) return "seasonal_play";
   if (inputs.isTyping) return "typing";
   if (inputs.isSleeping) return "sleep";
   return "idle";
 }
 
 /**
- * Maps FSM state and display mode into atlas row, discrete FPS, and roof posture.
+ * Derives valid column count per row from an atlas image's natural width so both
+ * 6-frame v2.1 sheets (480px) and legacy 4-frame sheets (320px) play without out-of-bounds blits.
+ */
+export function resolveMascotAtlasColumns(
+  imageNaturalWidth: number | null | undefined,
+  fallbackCols: number = MASCOT_ATLAS_COLUMNS,
+): number {
+  if (
+    typeof imageNaturalWidth === "number" &&
+    Number.isFinite(imageNaturalWidth) &&
+    imageNaturalWidth >= MASCOT_ATLAS_FRAME_PX
+  ) {
+    return Math.max(1, Math.floor(imageNaturalWidth / MASCOT_ATLAS_FRAME_PX));
+  }
+  const safeFallback =
+    typeof fallbackCols === "number" && Number.isFinite(fallbackCols) && fallbackCols >= 1
+      ? Math.floor(fallbackCols)
+      : MASCOT_ATLAS_COLUMNS;
+  return Math.max(1, safeFallback);
+}
+
+/**
+ * Maps FSM state and display mode into atlas pack, atlas row, discrete FPS, and roof posture.
  * `sleep` and `reducedMotion` strictly return `fps: 0` so no animation timers run.
+ * When `walking` or `seasonal_play` is active before the native seasonal atlas finishes loading,
+ * smoothly falls back to the base atlas `celebrate` row so rendering never blanks or crashes.
  */
 export function getMascotRenderSpec(
   state: MascotFsmState,
   mode: MascotDisplayMode,
   reducedMotion: boolean,
+  options?: MascotRenderSpecOptions,
 ): MascotRenderSpec {
   const peekFirst = mode === "peek-first";
+  const seasonalReady = options?.hasSeasonalAtlas === true;
+  const colsCandidate = options?.frameCount ?? options?.cols;
+  const frameCount =
+    typeof colsCandidate === "number" && Number.isFinite(colsCandidate) && colsCandidate >= 1
+      ? Math.floor(colsCandidate)
+      : MASCOT_ATLAS_COLUMNS;
 
   switch (state) {
     case "idle":
       return {
         state,
+        atlasPack: "base",
         row: peekFirst ? MASCOT_ATLAS_ROWS.peek : MASCOT_ATLAS_ROWS.idleStand,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 2.2,
+        frameCount,
+        fps: reducedMotion ? 0 : 3.4,
         posture: peekFirst ? "peek" : "stand",
         showTypingDots: false,
         showSleepZzz: false,
@@ -106,9 +225,10 @@ export function getMascotRenderSpec(
     case "typing":
       return {
         state,
+        atlasPack: "base",
         row: peekFirst ? MASCOT_ATLAS_ROWS.peek : MASCOT_ATLAS_ROWS.typingStand,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 3.4,
+        frameCount,
+        fps: reducedMotion ? 0 : 4.5,
         posture: peekFirst ? "peek" : "stand",
         showTypingDots: true,
         showSleepZzz: false,
@@ -116,9 +236,10 @@ export function getMascotRenderSpec(
     case "working":
       return {
         state,
+        atlasPack: "base",
         row: MASCOT_ATLAS_ROWS.working,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 5.5,
+        frameCount,
+        fps: reducedMotion ? 0 : 7.2,
         posture: "stand",
         showTypingDots: false,
         showSleepZzz: false,
@@ -126,9 +247,10 @@ export function getMascotRenderSpec(
     case "waiting":
       return {
         state,
+        atlasPack: "base",
         row: MASCOT_ATLAS_ROWS.waiting,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 3.0,
+        frameCount,
+        fps: reducedMotion ? 0 : 4.2,
         posture: "stand",
         showTypingDots: false,
         showSleepZzz: false,
@@ -136,9 +258,10 @@ export function getMascotRenderSpec(
     case "celebrate":
       return {
         state,
+        atlasPack: "base",
         row: MASCOT_ATLAS_ROWS.celebrate,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 5.5,
+        frameCount,
+        fps: reducedMotion ? 0 : 7.2,
         posture: "stand",
         showTypingDots: false,
         showSleepZzz: false,
@@ -146,9 +269,10 @@ export function getMascotRenderSpec(
     case "error":
       return {
         state,
+        atlasPack: "base",
         row: MASCOT_ATLAS_ROWS.error,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 4.0,
+        frameCount,
+        fps: reducedMotion ? 0 : 5.5,
         posture: "stand",
         showTypingDots: false,
         showSleepZzz: false,
@@ -156,8 +280,9 @@ export function getMascotRenderSpec(
     case "sleep":
       return {
         state,
+        atlasPack: "base",
         row: MASCOT_ATLAS_ROWS.sleep,
-        frameCount: MASCOT_ATLAS_COLUMNS,
+        frameCount,
         fps: 0,
         posture: "sleep",
         showTypingDots: false,
@@ -166,13 +291,68 @@ export function getMascotRenderSpec(
     case "pet":
       return {
         state,
+        atlasPack: "base",
         row: MASCOT_ATLAS_ROWS.pet,
-        frameCount: MASCOT_ATLAS_COLUMNS,
-        fps: reducedMotion ? 0 : 5.0,
+        frameCount,
+        fps: reducedMotion ? 0 : 6.5,
         posture: "stand",
         showTypingDots: false,
         showSleepZzz: false,
       };
+    case "walking":
+      if (seasonalReady) {
+        return {
+          state,
+          atlasPack: "seasonal",
+          row: MASCOT_SEASONAL_ATLAS_ROWS.walk,
+          frameCount,
+          fps: reducedMotion ? 0 : 8.5,
+          posture: "stand",
+          showTypingDots: false,
+          showSleepZzz: false,
+        };
+      }
+      return {
+        state,
+        atlasPack: "base",
+        row: MASCOT_ATLAS_ROWS.celebrate,
+        frameCount,
+        fps: reducedMotion ? 0 : 7.2,
+        posture: "stand",
+        showTypingDots: false,
+        showSleepZzz: false,
+      };
+    case "seasonal_play": {
+      const candidateRow = options?.seasonalRow;
+      if (
+        seasonalReady &&
+        typeof candidateRow === "number" &&
+        Number.isInteger(candidateRow) &&
+        candidateRow >= 1 &&
+        candidateRow < MASCOT_SEASONAL_ATLAS_ROW_COUNT
+      ) {
+        return {
+          state,
+          atlasPack: "seasonal",
+          row: candidateRow,
+          frameCount,
+          fps: reducedMotion ? 0 : 6.2,
+          posture: "stand",
+          showTypingDots: false,
+          showSleepZzz: false,
+        };
+      }
+      return {
+        state,
+        atlasPack: "base",
+        row: MASCOT_ATLAS_ROWS.celebrate,
+        frameCount,
+        fps: reducedMotion ? 0 : 7.2,
+        posture: "stand",
+        showTypingDots: false,
+        showSleepZzz: false,
+      };
+    }
   }
 }
 

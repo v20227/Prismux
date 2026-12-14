@@ -1,6 +1,6 @@
 {
   "name": "@prismux/daemon",
-  "version": "0.6.0-rc.1",
+  "version": "0.6.0-rc.2",
   "private": true,
   "description": "24h headless supervisor daemon hosting Prismux core server bridge, Chief Supervisor slot, hook bus, PTY pool, sandbox, and overnight factory.",
   "bin": {

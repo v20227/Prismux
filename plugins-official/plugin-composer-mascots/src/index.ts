@@ -5,6 +5,7 @@ import type { PluginContext, PluginManifest } from "@prismux/protocol";
 
 export type MascotDisplayMode = "peek-first" | "full";
 export type MascotPixelSize = 48 | 64 | 80;
+export type MascotAtlasPack = "base" | "seasonal";
 
 export interface MascotPluginConfig {
   readonly enabled: boolean;
@@ -12,7 +13,7 @@ export interface MascotPluginConfig {
   readonly sizePx: MascotPixelSize;
   readonly positionXRatio: number;
   readonly overrideHarnessId: string | null;
-  /** Enable seasonal/festival roof prop interactions & festive accessories via Prismux Seasonal Bridge. */
+  /** Enable native seasonal/festival pixel animations & roof prop interactions via Prismux Seasonal Bridge. */
   readonly seasonalInteractionEnabled: boolean;
 }
 
@@ -21,6 +22,7 @@ export interface MascotCatalogEntry {
   readonly displayName: string;
   readonly status: "ready" | "pending";
   readonly hasAtlas: boolean;
+  readonly hasSeasonalAtlas: boolean;
   readonly accentColor?: string;
 }
 
@@ -33,12 +35,22 @@ interface AtlasSpec {
   readonly rowsByState?: Readonly<Record<string, number>>;
 }
 
+export interface SeasonalAtlasSpec {
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly rowsByActivity: Readonly<Record<string, number>>;
+}
+
 interface LoadedCatalog {
   readonly schemaVersion: string;
   readonly defaultHarnessId: string;
   readonly atlasSpec: AtlasSpec;
+  readonly seasonalAtlasSpec: SeasonalAtlasSpec;
   readonly mascots: ReadonlyArray<MascotCatalogEntry>;
   readonly atlasFileByHarness: ReadonlyMap<string, string>;
+  readonly seasonalAtlasFileByHarness: ReadonlyMap<string, string>;
 }
 
 interface DeclarativePanelRegistrar {
@@ -64,6 +76,43 @@ const OVERRIDE_HARNESS_PATTERN = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MIN_POSITION_RATIO = 0.04;
 const MAX_POSITION_RATIO = 0.84;
 const DEFAULT_POSITION_RATIO = 0.14;
+
+export const CANONICAL_MODEL_MASCOT_IDS: ReadonlySet<string> = new Set([
+  "claude",
+  "gemini",
+  "gpt",
+  "deepseek",
+  "glm",
+  "qwen",
+  "grok",
+  "minimax",
+  "kimi",
+  "hunyuan",
+  "muse",
+  "mimo",
+]);
+
+/** Backward-compatible mapping from legacy agent/harness IDs to canonical model mascot IDs. */
+export const LEGACY_MASCOT_ID_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  "claude-code": "claude",
+  antigravity: "gemini",
+  agy: "gemini",
+  codex: "gpt",
+  openai: "gpt",
+  dsh: "deepseek",
+  zcode: "glm",
+  qoder: "qwen",
+  grokbuild: "grok",
+  "muse-code": "muse",
+  musecode: "muse",
+  "muse-spark": "muse",
+  llama: "muse",
+});
+
+export function normalizeMascotIdAlias(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  return LEGACY_MASCOT_ID_ALIASES[trimmed] ?? trimmed;
+}
 
 const DEFAULT_CONFIG: MascotPluginConfig = Object.freeze({
   enabled: true,
@@ -114,8 +163,9 @@ function normalizeOverrideHarnessId(value: unknown, fallback: string | null = nu
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim().toLowerCase();
   if (trimmed.length === 0 || trimmed === "auto") return null;
-  if (!OVERRIDE_HARNESS_PATTERN.test(trimmed)) return fallback;
-  return trimmed === "agy" ? "antigravity" : trimmed;
+  if (!OVERRIDE_HARNESS_PATTERN.test(trimmed)) return null;
+  const canonical = normalizeMascotIdAlias(trimmed);
+  return CANONICAL_MODEL_MASCOT_IDS.has(canonical) ? canonical : null;
 }
 
 export function normalizeConfig(
@@ -160,6 +210,68 @@ function isPathInsideDir(candidatePath: string, baseDir: string): boolean {
   return rel.length > 0 && !rel.startsWith("..") && !NodePath.isAbsolute(rel);
 }
 
+const DEFAULT_SEASONAL_ROWS_BY_ACTIVITY: Readonly<Record<string, number>> = Object.freeze({
+  walk: 0,
+  "season:spring": 1,
+  "season:summer": 2,
+  "season:autumn": 3,
+  "season:winter": 4,
+  "festival:spring-festival": 5,
+  "festival:lantern-festival": 6,
+  "festival:qingming": 7,
+  "festival:dragon-boat": 8,
+  "festival:qixi": 9,
+  "festival:mid-autumn": 10,
+  "festival:double-ninth": 11,
+  "festival:new-year": 12,
+  "festival:valentines": 13,
+  "festival:easter": 14,
+  "festival:halloween": 15,
+  "festival:christmas": 16,
+});
+
+function readPositiveInt(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function parseSeasonalAtlasSpec(raw: unknown): SeasonalAtlasSpec {
+  const rawSpec = isPlainRecord(raw) ? raw : null;
+  const frameWidth = readPositiveInt(rawSpec?.["frameWidth"], 80);
+  const frameHeight = readPositiveInt(rawSpec?.["frameHeight"], 80);
+  const cols = readPositiveInt(rawSpec?.["cols"], 6);
+  const rows = readPositiveInt(rawSpec?.["rows"], 17);
+
+  const parsedRowsByActivity: Record<string, number> = {};
+  const rawRowsByActivity = isPlainRecord(rawSpec?.["rowsByActivity"])
+    ? rawSpec["rowsByActivity"]
+    : null;
+  if (rawRowsByActivity) {
+    for (const [key, value] of Object.entries(rawRowsByActivity)) {
+      const normalizedKey = key.trim();
+      if (
+        normalizedKey.length > 0 &&
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= 0 &&
+        value < rows
+      ) {
+        parsedRowsByActivity[normalizedKey] = value;
+      }
+    }
+  }
+
+  return {
+    frameWidth,
+    frameHeight,
+    cols,
+    rows,
+    rowsByActivity:
+      Object.keys(parsedRowsByActivity).length > 0
+        ? parsedRowsByActivity
+        : { ...DEFAULT_SEASONAL_ROWS_BY_ACTIVITY },
+  };
+}
+
 function loadCatalog(pluginRootDir: string): LoadedCatalog {
   const catalogPath = NodePath.join(pluginRootDir, "assets", "catalog.json");
   const atlasesDir = NodePath.join(pluginRootDir, "assets", "atlases");
@@ -169,6 +281,7 @@ function loadCatalog(pluginRootDir: string): LoadedCatalog {
 
   const mascots: MascotCatalogEntry[] = [];
   const atlasFileByHarness = new Map<string, string>();
+  const seasonalAtlasFileByHarness = new Map<string, string>();
 
   for (const item of mascotsRaw) {
     if (!isPlainRecord(item) || typeof item["harnessId"] !== "string") continue;
@@ -188,11 +301,25 @@ function loadCatalog(pluginRootDir: string): LoadedCatalog {
       atlasFileByHarness.set(harnessId, candidatePath);
     }
 
+    const seasonalAtlasFile =
+      typeof item["seasonalAtlasFile"] === "string" && item["seasonalAtlasFile"].trim().length > 0
+        ? item["seasonalAtlasFile"].trim()
+        : `seasonal/${harnessId}.png`;
+    const seasonalCandidatePath = NodePath.join(atlasesDir, seasonalAtlasFile);
+    const hasSeasonalAtlas =
+      isPathInsideDir(seasonalCandidatePath, atlasesDir) &&
+      NodeFS.existsSync(seasonalCandidatePath);
+
+    if (hasSeasonalAtlas) {
+      seasonalAtlasFileByHarness.set(harnessId, seasonalCandidatePath);
+    }
+
     mascots.push({
       harnessId,
       displayName,
       status: hasAtlas ? "ready" : "pending",
       hasAtlas,
+      hasSeasonalAtlas,
       ...(typeof item["accentColor"] === "string" ? { accentColor: item["accentColor"] } : {}),
     });
   }
@@ -200,10 +327,10 @@ function loadCatalog(pluginRootDir: string): LoadedCatalog {
   const rawSpec = isPlainRecord(rawRecord["atlasSpec"]) ? rawRecord["atlasSpec"] : null;
   const atlasSpec: AtlasSpec = rawSpec
     ? {
-        frameWidth: typeof rawSpec["frameWidth"] === "number" ? rawSpec["frameWidth"] : 80,
-        frameHeight: typeof rawSpec["frameHeight"] === "number" ? rawSpec["frameHeight"] : 80,
-        cols: typeof rawSpec["cols"] === "number" ? rawSpec["cols"] : 4,
-        rows: typeof rawSpec["rows"] === "number" ? rawSpec["rows"] : 9,
+        frameWidth: readPositiveInt(rawSpec["frameWidth"], 80),
+        frameHeight: readPositiveInt(rawSpec["frameHeight"], 80),
+        cols: readPositiveInt(rawSpec["cols"], 6),
+        rows: readPositiveInt(rawSpec["rows"], 9),
         defaultMode:
           typeof rawSpec["defaultMode"] === "string" ? rawSpec["defaultMode"] : "peek-first",
         ...(isPlainRecord(rawSpec["rowsByState"])
@@ -213,22 +340,26 @@ function loadCatalog(pluginRootDir: string): LoadedCatalog {
     : {
         frameWidth: 80,
         frameHeight: 80,
-        cols: 4,
+        cols: 6,
         rows: 9,
         defaultMode: "peek-first",
       };
 
+  const seasonalAtlasSpec = parseSeasonalAtlasSpec(rawRecord["seasonalAtlasSpec"]);
+
   return {
     schemaVersion:
-      typeof rawRecord["schemaVersion"] === "string" ? rawRecord["schemaVersion"] : "1.1.0",
+      typeof rawRecord["schemaVersion"] === "string" ? rawRecord["schemaVersion"] : "2.1.0",
     defaultHarnessId:
       typeof rawRecord["defaultHarnessId"] === "string" &&
       rawRecord["defaultHarnessId"].trim().length > 0
-        ? rawRecord["defaultHarnessId"].trim().toLowerCase()
-        : "claude-code",
+        ? normalizeMascotIdAlias(rawRecord["defaultHarnessId"])
+        : "claude",
     atlasSpec,
+    seasonalAtlasSpec,
     mascots,
     atlasFileByHarness,
+    seasonalAtlasFileByHarness,
   };
 }
 
@@ -294,6 +425,9 @@ export function apply(ctx: PluginContext & DeclarativePanelRegistrar): void {
     const pendingHarnesses = catalog.mascots
       .filter((entry) => !entry.hasAtlas)
       .map((entry) => entry.harnessId);
+    const readySeasonalHarnesses = catalog.mascots
+      .filter((entry) => entry.hasSeasonalAtlas)
+      .map((entry) => entry.harnessId);
     return {
       ok: true,
       pluginId: PLUGIN_ID,
@@ -301,6 +435,7 @@ export function apply(ctx: PluginContext & DeclarativePanelRegistrar): void {
       config: { ...currentConfig },
       readyHarnesses,
       pendingHarnesses,
+      readySeasonalHarnesses,
     };
   });
 
@@ -311,6 +446,7 @@ export function apply(ctx: PluginContext & DeclarativePanelRegistrar): void {
     schemaVersion: catalog.schemaVersion,
     defaultHarnessId: catalog.defaultHarnessId,
     atlasSpec: catalog.atlasSpec,
+    seasonalAtlasSpec: catalog.seasonalAtlasSpec,
     mascots: catalog.mascots,
     config: { ...currentConfig },
   }));
@@ -321,35 +457,58 @@ export function apply(ctx: PluginContext & DeclarativePanelRegistrar): void {
     (_body: unknown, meta?: RouteRequestMeta) => {
       const rawHarnessId =
         typeof meta?.query?.["harnessId"] === "string" ? meta.query["harnessId"] : "";
-      const harnessId = rawHarnessId.trim().toLowerCase();
-      if (!OVERRIDE_HARNESS_PATTERN.test(harnessId)) {
+      const trimmedHarnessId = rawHarnessId.trim().toLowerCase();
+      if (!OVERRIDE_HARNESS_PATTERN.test(trimmedHarnessId)) {
         return {
           statusCode: 400,
           body: { ok: false, error: "Invalid harnessId parameter." },
         };
       }
+      const harnessId = normalizeMascotIdAlias(trimmedHarnessId);
 
-      const atlasPath = catalog.atlasFileByHarness.get(harnessId);
+      const rawPack = meta?.query?.["pack"];
+      const normalizedPack =
+        rawPack === undefined || rawPack === "" ? "base" : rawPack.trim().toLowerCase();
+      if (normalizedPack !== "base" && normalizedPack !== "seasonal") {
+        return {
+          statusCode: 400,
+          body: { ok: false, error: 'Invalid pack parameter. Expected "base" or "seasonal".' },
+        };
+      }
+      const pack: MascotAtlasPack = normalizedPack;
+
+      const atlasPath =
+        pack === "seasonal"
+          ? catalog.seasonalAtlasFileByHarness.get(harnessId)
+          : catalog.atlasFileByHarness.get(harnessId);
       if (!atlasPath) {
         return {
           statusCode: 404,
-          body: { ok: false, error: `No ready atlas bundled for Harness "${harnessId}".` },
+          body: {
+            ok: false,
+            error:
+              pack === "seasonal"
+                ? `No ready seasonal atlas bundled for Harness "${harnessId}".`
+                : `No ready atlas bundled for Harness "${harnessId}".`,
+          },
         };
       }
 
-      let cached = atlasDataUrlCache.get(harnessId);
+      const cacheKey = `${pack}:${harnessId}`;
+      let cached = atlasDataUrlCache.get(cacheKey);
       if (!cached) {
         const pngBytes = NodeFS.readFileSync(atlasPath);
         cached = {
           bytes: pngBytes.byteLength,
           dataUrl: `data:image/png;base64,${pngBytes.toString("base64")}`,
         };
-        atlasDataUrlCache.set(harnessId, cached);
+        atlasDataUrlCache.set(cacheKey, cached);
       }
 
       return {
         ok: true,
         harnessId,
+        pack,
         mimeType: "image/png",
         bytes: cached.bytes,
         dataUrl: cached.dataUrl,
@@ -506,6 +665,6 @@ export function apply(ctx: PluginContext & DeclarativePanelRegistrar): void {
   });
 
   ctx.logger?.info?.(
-    `Loaded ${catalog.atlasFileByHarness.size}/${catalog.mascots.length} Harness sprite atlases (modelVisible=false).`,
+    `Loaded ${catalog.atlasFileByHarness.size}/${catalog.mascots.length} base and ${catalog.seasonalAtlasFileByHarness.size}/${catalog.mascots.length} seasonal Harness sprite atlases (modelVisible=false).`,
   );
 }

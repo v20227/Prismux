@@ -496,7 +496,7 @@ export const SEASONS_CATALOG: Readonly<Record<SeasonId, SeasonDescriptor>> = {
     accentHex: "#93c5fd",
     softGlowRgba: "rgba(147, 197, 253, 0.26)",
     accumulationKind: "winter-snow",
-    accumulationLabelZh: "屋檐与任务栏积雪",
+    accumulationLabelZh: "输入框屋檐积雪",
     accumulationLabelEn: "Snowdrift buildup",
     particleKind: "snow",
     propKind: "winter-snowman",
@@ -507,7 +507,7 @@ export const SEASONS_CATALOG: Readonly<Record<SeasonId, SeasonDescriptor>> = {
     greetingEn: "Quiet snowfall gathers softly as context grows",
     clickMessagesZh: [
       "给小雪人戴好红围巾，暖洋洋哒～",
-      "上下文越满，任务栏上的雪就堆得越厚哟！",
+      "上下文越满，输入框屋檐上的雪就堆得越厚哟！",
       "轻轻一抖，簌簌飘起晶莹雪粒～",
     ],
     petMessagesZh: ["蹭蹭小雪人！雪花抖落了一身～", "本喵用上下文积雪堆了个迷你雪人！"],

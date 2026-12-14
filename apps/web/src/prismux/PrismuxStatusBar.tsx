@@ -35,10 +35,7 @@ import {
 } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
-import {
-  SeasonalStatusBarBadge,
-  SeasonalStatusBarBuildup,
-} from "./seasonal/SeasonalStatusBarBuildup";
+import { SeasonalStatusBarBadge } from "./seasonal/SeasonalStatusBarBuildup";
 import { ensureLocalApi } from "~/localApi";
 import {
   brandProviderInstanceEntries,
@@ -1338,7 +1335,6 @@ export function PrismuxStatusBar({ initialDaemonQuota = null }: PrismuxStatusBar
         "[@media(forced-colors:active)]:bg-[Canvas] [@media(forced-colors:active)]:text-[CanvasText]",
       )}
     >
-      <SeasonalStatusBarBuildup />
       <div
         ref={scrollStripRef}
         data-testid="prismux-status-bar-strip"
