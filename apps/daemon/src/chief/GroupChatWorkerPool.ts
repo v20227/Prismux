@@ -788,9 +788,8 @@ export class GroupChatWorkerPool {
       ...(publicProgressLines.length > 0
         ? ["【主人显式公开的脱敏进度（只读）】", ...publicProgressLines]
         : []),
-      ...(batchOwnerVerified && ownerMemoryHitsText.length > 0
-        ? ["【主人跨场景记忆（owner_chief · 仅对核验主人可见）】", ownerMemoryHitsText]
-        : []),
+      // Group chats only recall the group-isolated namespace; owner_chief memory is
+      // never injected here, even for a verified owner (see the security patch).
       ...(memoryHitsText.length > 0
         ? ["【当前群隔离记忆（social/qq-group）】", memoryHitsText]
         : []),
