@@ -72,12 +72,13 @@
   熔断，靠手动重跑）；Outbox 为单机设计，lease 回收解决的是卡死行阻塞
   同线程的问题，不提供跨进程接管语义之外的恢复保证。
 - R8（更新）：server 套件已实测全量（522 文件/9272 用例，本机 58 分钟）并
-  新增独立 macos-server-tests 作业（75 分钟超时）：53 个文件按原因排除
+  新增独立 macos-server-tests 作业（75 分钟超时）：51 个文件按原因排除
   （Playwright 二进制缺失、品牌更名夹具/git 版本/realpath/环境探针耦合、
-  信号终止分类竞态），其余 469 文件全绿入门禁；回放夹具簇（Claude/Pi/
+  信号终止分类竞态），其余 471 文件全绿入门禁；回放夹具簇（Claude/Pi/
   OpenCode2 编排/ThreadFork 等 7 文件）已修复并移出排除表——query.open
   子集匹配、subscribe 次序容忍、请求 ID 前缀双代兼容、夹具 t3-code→
-  prismux 更名、冻结指令与 context_injection 期望同步。残余：53 个
+  prismux 更名、冻结指令与 context_injection 期望同步；cli/app 的
+  `.t3` home 夹具与 DeviceService 的 agent 默认开启夹具同轮修复移出。残余：51 个
   排除文件待逐个修复后移出排除表；apps/web（777 文件）仍未入 CI；
   oxlint-plugin-prismux 未在本机新作业中运行，以既有 changed-files lint 为准。
 - R9（更新）：McpTimeoutBreaker 已补 open/half-open 状态机——连续失败达
