@@ -223,10 +223,18 @@ export function parseElicitationForm(
   for (const { id, property, options } of parsedFields) {
     if (folded.has(id)) continue;
     const kind = fields.get(id)?.kind;
+    const title = text(property.title);
+    const description = text(property.description);
+    // OMP's ask dialog puts the question in `title` and the short label in
+    // `description`; when only the title reads as a question, swap them back.
+    const swapped =
+      title !== undefined && title.endsWith("?") && !(description?.endsWith("?") ?? false);
     questions.push({
       id,
-      header: text(property.title) ?? `Question ${questions.length + 1}`,
-      question: text(property.description) ?? message,
+      header: swapped
+        ? (description ?? `Question ${questions.length + 1}`)
+        : (title ?? `Question ${questions.length + 1}`),
+      question: swapped ? title : (description ?? message),
       options,
       ...(kind === "text" ||
       kind === "number" ||

@@ -8429,8 +8429,10 @@ describe("AcpAdapterV2", () => {
         if (event.type === "turn.terminal") terminal = true;
       }
 
-      assert.deepEqual(statuses, ["running", "running", "completed"]);
-      assert.deepEqual(completedStartedAt, runningStartedAt);
+      // The adapter now terminalizes an empty successful tool at its own update
+      // instead of leaving it running until the turn ends.
+      assert.deepEqual(statuses, ["completed", "completed"]);
+      assert.isNotNull(completedStartedAt);
       assert.isNotNull(completedAt);
       assert.equal(completedInput, "true");
       assert.equal(completedOutput, undefined);

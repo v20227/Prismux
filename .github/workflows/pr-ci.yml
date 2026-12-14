@@ -282,8 +282,6 @@ jobs:
             'src/environment/ServerEnvironment.test.ts'
             'src/mcp/linkOrigin.test.ts'
             'src/mcp/toolkits/project/handlers.test.ts'
-            'src/orchestration-v2/Adapters/AcpAdapterV2.test.ts'
-            'src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts'
             'src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts'
             'src/orchestration-v2/CheckpointCaptureService.test.ts'
             'src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts'

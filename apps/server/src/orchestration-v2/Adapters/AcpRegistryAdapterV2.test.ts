@@ -1565,26 +1565,18 @@ describe("AcpRegistryAdapterV2", () => {
         };
         return { new: sent("session/new"), load: sent("session/load") };
       });
-      const plainHttp = (authorization: string) => [
-        {
-          type: "http",
-          name: "prismux",
-          url: endpoint,
-          headers: [{ name: "Authorization", value: authorization }],
-        },
-      ];
-      const http = (authorization: string) => [
+      const http = (authorization: string, exposure = "deferred") => [
         {
           type: "http",
           name: "prismux",
           url: endpoint,
           headers: [
             { name: "Authorization", value: authorization },
-            { name: "prismux-tool-exposure", value: "deferred" },
+            { name: "prismux-tool-exposure", value: exposure },
           ],
         },
       ];
-      const stdio = (authorization: string) => [
+      const stdio = (authorization: string, exposure = "deferred") => [
         {
           name: "prismux",
           command: selfInvocation.command,
@@ -1593,6 +1585,7 @@ describe("AcpRegistryAdapterV2", () => {
             { name: "ELECTRON_RUN_AS_NODE", value: "1" },
             { name: "PRISMUX_ACP_MCP_ENDPOINT", value: endpoint },
             { name: "PRISMUX_ACP_MCP_AUTHORIZATION", value: authorization },
+            { name: "PRISMUX_ACP_MCP_TOOL_EXPOSURE", value: exposure },
           ],
         },
       ];
@@ -1616,8 +1609,8 @@ describe("AcpRegistryAdapterV2", () => {
       assert.deepEqual(
         yield* sessionMcpServers({ agentId: "gemini" }, { PRISMUX_ACP_MCP_HTTP: "1" }),
         {
-          new: stdio("Bearer opened-token"),
-          load: stdio("Bearer rotated-token"),
+          new: http("Bearer opened-token", "gateway"),
+          load: http("Bearer rotated-token", "gateway"),
         },
       );
       // Command Code cannot start the stdio bridge on Windows: it spawns MCP commands through
@@ -1627,22 +1620,27 @@ describe("AcpRegistryAdapterV2", () => {
         commandPath: "C:\\tools\\cmdc.exe",
         commandArgs: ["acp"],
       };
-      // Command Code is not Copilot: no deferred tool-exposure header.
+      // Command Code is a static ACP client: gateway tool exposure. The transport
+      // follows the mock's advertised capability: HTTP when PRISMUX_ACP_MCP_HTTP=1,
+      // the stdio bridge otherwise — the same choice for new sessions and loads.
       assert.deepEqual(yield* sessionMcpServers(commandCode, { PRISMUX_ACP_MCP_HTTP: "1" }), {
-        new: plainHttp("Bearer opened-token"),
-        load: plainHttp("Bearer rotated-token"),
+        new: http("Bearer opened-token", "gateway"),
+        load: http("Bearer rotated-token", "gateway"),
       });
       assert.deepEqual(yield* sessionMcpServers(commandCode), {
-        new: stdio("Bearer opened-token"),
-        load: stdio("Bearer rotated-token"),
+        new: stdio("Bearer opened-token", "gateway"),
+        load: stdio("Bearer rotated-token", "gateway"),
       });
-      // Any other local agent keeps the stdio bridge.
+      // Any other local agent advertising native HTTP MCP connects over HTTP too.
       assert.deepEqual(
         yield* sessionMcpServers(
           { source: "local", commandPath: "C:\\tools\\node.exe", commandArgs: ["agent.mjs"] },
           { PRISMUX_ACP_MCP_HTTP: "1" },
         ),
-        { new: stdio("Bearer opened-token"), load: stdio("Bearer rotated-token") },
+        {
+          new: http("Bearer opened-token", "gateway"),
+          load: http("Bearer rotated-token", "gateway"),
+        },
       );
     }).pipe(Effect.provide(layerTest)),
   );
