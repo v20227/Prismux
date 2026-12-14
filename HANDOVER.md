@@ -6,12 +6,12 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 
 | 项             | 位置/状态                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `ecfbccffa` = v0.6.0-rc.1（仅 Windows 发布，macOS 通道预留未发布）            |
+| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `3c08d9c02` = v0.6.0-rc.2（仅 Windows 发布，macOS 通道预留未发布）            |
 | Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                     |
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                          |
-| 当前分支       | `local/dev-accumulated`，领先上游 **65**、落后 **1**（上游纯文档提交 `ecfbccffa` 未合），工作区干净                                  |
+| 当前分支       | `local/dev-accumulated`，领先上游 **73**、落后 **0**（已合上游至 v0.6.0-rc.2），工作区干净                                           |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                            |
-| DMG 备份       | `~/Downloads/Prismux-0.6.0-rc.1-mac-arm64.dmg`（218 MB，SHA-256 `2bf40ed398e28e481844b986444b0679c58398864c293c656ae580d3c1952c61`） |
+| DMG 备份       | `~/Downloads/Prismux-0.6.0-rc.2-mac-arm64.dmg`（219 MB，SHA-256 `3c679cce072a57b1d908c1b2b1a8373426c0909ef4994764ae4ada18775914b5`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                                    |
 
 ## 2. 硬约束（接手前必读）
@@ -57,7 +57,7 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 
 | 项                             | 结果                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| server 子集（CI 同款，1 排除） | **9214 过 / 30 跳过 / 0 败**（subset-parallel1，287.4 秒；`fileParallelism: true` 已启用）                                                                                           |
+| server 子集（CI 同款，1 排除） | **9214 过 / 30 跳过 / 0 败**（subset-parallel3 合并 rc.2 后复测 293.4 秒，计数不变；`fileParallelism: true` 已启用）                                                                 |
 | 入禁文件数                     | 521（总 522，仅排除 1 个，见第 5 节）                                                                                                                                                |
 | 类型检查                       | server、provider-acp 均 0 error / 0 warning                                                                                                                                          |
 | 测试并行与拆分                 | 7 个巨型测试文件拆为 38 个文件（Claude wake/ProviderSwitch/GitVcsDriverCore/GitManager/ClaudeReplay/RemoteDelegation/storageCleanup），逐文件计数与拆分前一致（提交 `7cd17d93a` 起） |
