@@ -303,7 +303,6 @@ jobs:
             'src/preview/ServerBrowser.test.ts'
             'src/preview/ServerBrowserContexts.test.ts'
             'src/preview/ServerBrowserPage.test.ts'
-            'src/project/AgentSessionScanner.test.ts'
             'src/project/ManagedProjectFolders.test.ts'
             'src/project/ProjectSetupScriptRunner.test.ts'
             'src/provider/AntigravityInstallation.test.ts'
@@ -319,7 +318,6 @@ jobs:
             'src/usage/UsageService.test.ts'
             'src/vcs/GitVcsDriver.test.ts'
             'src/vcs/GitVcsDriverCore.test.ts'
-            'src/workspace/TaskFolders.test.ts'
           )
           ARGS=()
           for f in "${EXCLUDES[@]}"; do ARGS+=(--exclude "**/$f"); done

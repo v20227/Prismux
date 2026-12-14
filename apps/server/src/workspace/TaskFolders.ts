@@ -45,7 +45,11 @@ import {
 import { resolveWorktreeCreationLocation } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
-import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
+import {
+  projectFolders,
+  parseGitmodulesPaths,
+  invalidateDiscoverFoldersCache,
+} from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
@@ -1209,10 +1213,20 @@ const make = Effect.gen(function* () {
             : yield* git.currentBranch(checkedOut).pipe(Effect.orElseSucceed(() => null))) ??
           recordedBranch;
         const project = yield* readProject("add-repository", taskFolder.projectId);
-        const repositoryPath = path.resolve(input.repositoryPath);
-        const folder = (yield* trackedFolders(project)).find(
-          (candidate) => path.resolve(candidate.path) === repositoryPath,
+        // The caller names this folder explicitly, often just created inside the
+        // project; do not let the discovery cache hide it behind a stale scan.
+        invalidateDiscoverFoldersCache(taskFolder.projectRoot);
+        // Callers may spell the same folder through a symlinked tmpdir; compare real paths.
+        const repositoryPath = yield* fileSystem
+          .realPath(path.resolve(input.repositoryPath))
+          .pipe(Effect.orElseSucceed(() => path.resolve(input.repositoryPath)));
+        const candidates = yield* trackedFolders(project);
+        const candidateRealPaths = yield* Effect.forEach(candidates, (candidate) =>
+          fileSystem
+            .realPath(candidate.path)
+            .pipe(Effect.orElseSucceed(() => path.resolve(candidate.path))),
         );
+        const folder = candidates[candidateRealPaths.indexOf(repositoryPath)];
         if (folder === undefined)
           return yield* refuse(`"${input.repositoryPath}" is not a tracked folder of the project.`);
         if (!(yield* isRepository(repositoryPath)))

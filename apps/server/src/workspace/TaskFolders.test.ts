@@ -715,7 +715,10 @@ it.live("removes what it created when one repository fails", () =>
       assert.include(String((error as { readonly detail?: string }).detail), "broken worktree");
       assert.equal(yield* worktreeCount(api), 1);
       assert.equal(yield* run(api, "branch", "--format=%(refname:short)"), "main");
-      assert.deepEqual(yield* fileSystem.readDirectory(path.join(config.worktreesDir, "shop")), []);
+      const shopEntries = (yield* fileSystem.exists(path.join(config.worktreesDir, "shop")))
+        ? yield* fileSystem.readDirectory(path.join(config.worktreesDir, "shop"))
+        : [];
+      assert.deepEqual(shopEntries, []);
       assert.deepEqual(yield* (yield* TaskFolderStore.TaskFolderStore).list, []);
       assert.isTrue(yield* fileSystem.exists(path.join(tmp, "shop", "AGENTS.md")));
     }),

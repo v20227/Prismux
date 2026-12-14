@@ -918,8 +918,12 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
-  const baseDir = path.resolve(serverConfig.baseDir);
-  const worktreesDir = path.resolve(serverConfig.worktreesDir);
+  // Canonicalize through symlinks (e.g. macOS tmpdir): candidate real paths
+  // are compared against these roots below.
+  const canonicalDir = (directory: string) =>
+    fileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => path.resolve(directory)));
+  const baseDir = yield* canonicalDir(path.resolve(serverConfig.baseDir));
+  const worktreesDir = yield* canonicalDir(path.resolve(serverConfig.worktreesDir));
   const platform = yield* HostProcess.Platform;
   const isWindows = platform === "win32";
   const foldWorktreeCase = isWindows;
