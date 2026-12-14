@@ -1943,407 +1943,429 @@ it.effect.each([false, true])("rejects thread.create for an existing id (deleted
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("starts, finishes and follows up a task without reading the parent's history", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const eventSink = yield* EventSink.EventSinkV2;
-    const sql = yield* SqlClient.SqlClient;
-    const parentThreadId = ThreadId.make("thread:long-parent");
-    const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-long-parent"),
-      threadId: parentThreadId,
-      projectId: ProjectId.make("project:long-parent"),
-      title: "Parent",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start-long-parent"),
-      threadId: parentThreadId,
-      messageId: MessageId.make("message:long-parent"),
-      text: "Delegate the work",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const parent = yield* projections.getThreadRecords(parentThreadId, [
-      "runs",
-      "attempts",
-      "providerThreads",
-    ]);
-    const parentRun = parent.runs[0]!;
-    const providerTurnId = ProviderTurnId.make("provider-turn:long-parent");
-    const nativeRef = (nativeId: string) => ({
-      driver: adapter.driver,
-      nativeId,
-      strength: "strong" as const,
-    });
-    for (const event of [
-      {
-        type: "provider-thread.updated",
-        payload: { ...parent.providerThreads[0]!, nativeThreadRef: nativeRef("native:parent") },
-      },
-      // A steered run: its attempt points at a provider turn that another attempt started.
-      {
+// Node 24.12's node:sqlite has no vmStep counter, so the read-count guards skip there.
+const supportsSqliteVmStep = (() => {
+  try {
+    const probe = new NodeSqlite.DatabaseSync(":memory:");
+    const statement = probe.prepare("select 1");
+    probe.close();
+    return typeof (statement as { stat?: unknown }).stat === "function";
+  } catch {
+    return false;
+  }
+})();
+
+it.effect.skipIf(!supportsSqliteVmStep)(
+  "starts, finishes and follows up a task without reading the parent's history",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const parentThreadId = ThreadId.make("thread:long-parent");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-long-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:long-parent"),
+        title: "Parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-long-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:long-parent"),
+        text: "Delegate the work",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parent = yield* projections.getThreadRecords(parentThreadId, [
+        "runs",
+        "attempts",
+        "providerThreads",
+      ]);
+      const parentRun = parent.runs[0]!;
+      const providerTurnId = ProviderTurnId.make("provider-turn:long-parent");
+      const nativeRef = (nativeId: string) => ({
+        driver: adapter.driver,
+        nativeId,
+        strength: "strong" as const,
+      });
+      for (const event of [
+        {
+          type: "provider-thread.updated",
+          payload: { ...parent.providerThreads[0]!, nativeThreadRef: nativeRef("native:parent") },
+        },
+        // A steered run: its attempt points at a provider turn that another attempt started.
+        {
+          type: "provider-turn.updated",
+          payload: {
+            id: providerTurnId,
+            providerThreadId: parentRun.providerThreadId!,
+            nodeId: parentRun.rootNodeId!,
+            runAttemptId: null,
+            nativeTurnRef: nativeRef("native:parent:turn"),
+            ordinal: 1,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        { type: "run-attempt.updated", payload: { ...parent.attempts[0]!, providerTurnId } },
+      ] as const) {
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`event:long-parent:${event.type}`),
+          threadId: parentThreadId,
+          runId: parentRun.id,
+          occurredAt: now,
+        });
+      }
+
+      // Keep the statements of the task start, finish and follow-up, not of the recovery around them.
+      const taskSpans = [
+        "orchestrationV2.dispatch.delegatedTaskRequest",
+        "Orchestrator.finalizeAppOwnedSubagent",
+        "test.followUp",
+      ];
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const recordStatements = Effect.provideService(
+        Statement.CurrentTransformer,
+        (statement, _make, _fiber, span) => {
+          for (
+            let parent = Option.some<Tracer.AnySpan>(span);
+            Option.isSome(parent) && parent.value._tag === "Span";
+            parent = parent.value.parent
+          ) {
+            if (taskSpans.includes(parent.value.name)) {
+              statements.push(statement.compile());
+              break;
+            }
+          }
+          return Effect.succeed(statement);
+        },
+      );
+      yield* orchestrator
+        .dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("delegate-long-parent"),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Do the work",
+          completionWake: "always",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(recordStatements);
+      const started = yield* projections.getThreadRecords(parentThreadId, [
+        "subagents",
+        "turnItems",
+      ]);
+      const task = started.subagents[0]!;
+      const childThreadId = task.childThreadId!;
+      assert.equal(
+        started.turnItems.find((item) => item.type === "subagent")?.providerTurnId,
+        providerTurnId,
+      );
+      const child = yield* projections.getThreadRecords(childThreadId, [
+        "runs",
+        "contextTransfers",
+      ]);
+      const spawnPoint = child.contextTransfers[0]?.sourcePoint;
+      assert.deepEqual(
+        [spawnPoint?.providerThreadRef, spawnPoint?.providerTurnRef],
+        [nativeRef("native:parent"), nativeRef("native:parent:turn")],
+      );
+
+      // The run listener skips reconcile commands, so the recovery below finishes the task here.
+      yield* eventSink.write({
+        commandId: CommandId.make("command:runtime-reconcile:long-parent"),
+        events: [
+          {
+            id: EventId.make("event:long-parent:child-completed"),
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: child.runs[0]!.id,
+            occurredAt: now,
+            payload: { ...child.runs[0]!, status: "completed", completedAt: now },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks.pipe(recordStatements);
+      const finished = yield* projections.getThreadRecords(parentThreadId, [
+        "subagents",
+        "nodes",
+        "turnItems",
+        "runs",
+      ]);
+      assert.deepEqual(
+        [
+          finished.subagents[0]?.status,
+          finished.subagents[0]?.completionDelivery?.state,
+          finished.nodes.find((node) => node.id === task.id)?.status,
+          finished.turnItems.find((item) => item.type === "subagent")?.status,
+          finished.runs[0]?.delegatedCompletion?.delivery?.taskIds,
+        ],
+        ["completed", "claimed", "completed", "completed", [task.id]],
+      );
+
+      // A person's follow-up to the finished child binds a new task to the parent's running run.
+      yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("follow-up-long-parent"),
+          threadId: childThreadId,
+          messageId: MessageId.make("message:long-parent:follow-up"),
+          text: "One more thing",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.withSpan("test.followUp"), recordStatements);
+      const followedUp = yield* projections.getThreadRecords(parentThreadId, [
+        "subagents",
+        "turnItems",
+      ]);
+      const followUp = followedUp.subagents.find((candidate) => candidate.id !== task.id);
+      assert.deepEqual(
+        [
+          followUp?.runId,
+          followedUp.turnItems.find(
+            (item) => item.type === "subagent" && item.subagentId === followUp?.id,
+          )?.providerTurnId,
+        ],
+        [parentRun.id, providerTurnId],
+      );
+
+      // Start, finish and follow-up read the task's own records and the run it binds to, so their VM
+      // steps, which are deterministic, must stay flat on a copy with a long parent history. Left out:
+      // the counts that number the task and its wake, which walk one index.
+      const copyPath = "file:/delegated-task-reads?vfs=memdb";
+      using copy = new NodeSqlite.DatabaseSync(copyPath);
+      yield* sql`VACUUM INTO ${copyPath}`;
+      const reads = statements.filter(
+        ([query]) => /^\s*(SELECT|WITH)\b/.test(query) && !query.includes("COUNT(*)"),
+      );
+      const readSteps = () =>
+        reads.reduce((steps, [query, params]) => {
+          const statement = copy.prepare(query);
+          statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
+          return steps + statement.stat("vmStep");
+        }, 0);
+      const shortSteps = readSteps();
+      assert.isAbove(shortSteps, 0);
+      const addHistory = (table: string, key: string, renamed: ReadonlyArray<string> = []) => {
+        const name = `orchestration_v2_projection_${table}`;
+        const columns = copy
+          .prepare(`SELECT name FROM pragma_table_info('${name}')`)
+          .all()
+          .map((column) => String(column.name));
+        const values = columns.map((column) =>
+          column === key || renamed.includes(column)
+            ? `CASE WHEN ${column} = '${parentThreadId}' THEN ${column} ELSE ${column} || ':history:' || history.n END`
+            : column === "ordinal"
+              ? "ordinal + history.n"
+              : column,
+        );
+        copy.exec(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 300)
+        INSERT INTO ${name} (${columns.join(", ")})
+        SELECT ${values.join(", ")} FROM ${name}, history
+        WHERE '${parentThreadId}' IN (${columns.filter((column) => column.endsWith("thread_id")).join(", ")})`);
+      };
+      addHistory("nodes", "node_id");
+      addHistory("turn_items", "turn_item_id", ["node_id"]);
+      addHistory("subagents", "subagent_id", ["child_thread_id"]);
+      addHistory("context_transfers", "context_transfer_id", [
+        "source_thread_id",
+        "target_thread_id",
+      ]);
+      addHistory("runs", "run_id");
+      // The history's runs have ended; only the parent's own run is still going.
+      copy.exec(`UPDATE orchestration_v2_projection_runs
+      SET status = 'completed', completed_at = requested_at WHERE run_id LIKE '%:history:%'`);
+      addHistory("run_attempts", "attempt_id", ["run_id"]);
+      addHistory("messages", "message_id");
+      addHistory("provider_turns", "provider_turn_id", ["run_attempt_id"]);
+      assert.isAtMost(readSteps(), shortSteps * 1.1);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!supportsSqliteVmStep)(
+  "records a secret and a link card without reading the thread's history",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:long-cards");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-long-cards"),
+        threadId,
+        projectId: ProjectId.make("project:long-cards"),
+        title: "Cards",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-long-cards"),
+        threadId,
+        messageId: MessageId.make("message:long-cards"),
+        text: "Ask for a token and a link",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+      const providerTurnId = ProviderTurnId.make("provider-turn:long-cards");
+      yield* projections.apply({
+        id: EventId.make("event:long-cards:provider-turn"),
         type: "provider-turn.updated",
+        threadId,
+        runId: run.id,
+        occurredAt: now,
         payload: {
           id: providerTurnId,
-          providerThreadId: parentRun.providerThreadId!,
-          nodeId: parentRun.rootNodeId!,
-          runAttemptId: null,
-          nativeTurnRef: nativeRef("native:parent:turn"),
+          providerThreadId: run.providerThreadId!,
+          nodeId: run.rootNodeId!,
+          runAttemptId: run.activeAttemptId,
+          nativeTurnRef: null,
           ordinal: 1,
           status: "running",
           startedAt: now,
           completedAt: null,
         },
-      },
-      { type: "run-attempt.updated", payload: { ...parent.attempts[0]!, providerTurnId } },
-    ] as const) {
-      yield* projections.apply({
-        ...event,
-        id: EventId.make(`event:long-parent:${event.type}`),
-        threadId: parentThreadId,
-        runId: parentRun.id,
-        occurredAt: now,
       });
-    }
 
-    // Keep the statements of the task start, finish and follow-up, not of the recovery around them.
-    const taskSpans = [
-      "orchestrationV2.dispatch.delegatedTaskRequest",
-      "Orchestrator.finalizeAppOwnedSubagent",
-      "test.followUp",
-    ];
-    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
-    const recordStatements = Effect.provideService(
-      Statement.CurrentTransformer,
-      (statement, _make, _fiber, span) => {
-        for (
-          let parent = Option.some<Tracer.AnySpan>(span);
-          Option.isSome(parent) && parent.value._tag === "Span";
-          parent = parent.value.parent
-        ) {
-          if (taskSpans.includes(parent.value.name)) {
-            statements.push(statement.compile());
-            break;
+      const cardSpans = [
+        "orchestrationV2.dispatch.secretRequestRecord",
+        "orchestrationV2.dispatch.linkRequestRecord",
+      ];
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const recordStatements = Effect.provideService(
+        Statement.CurrentTransformer,
+        (statement, _make, _fiber, span) => {
+          for (
+            let parent = Option.some<Tracer.AnySpan>(span);
+            Option.isSome(parent) && parent.value._tag === "Span";
+            parent = parent.value.parent
+          ) {
+            if (cardSpans.includes(parent.value.name)) {
+              statements.push(statement.compile());
+              break;
+            }
           }
-        }
-        return Effect.succeed(statement);
-      },
-    );
-    yield* orchestrator
-      .dispatch({
-        type: "delegated_task.request",
-        commandId: CommandId.make("delegate-long-parent"),
-        parentThreadId,
-        parentRunId: parentRun.id,
-        parentNodeId: parentRun.rootNodeId!,
-        task: "Do the work",
-        completionWake: "always",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        createdBy: "agent",
-        creationSource: "mcp",
-      })
-      .pipe(recordStatements);
-    const started = yield* projections.getThreadRecords(parentThreadId, ["subagents", "turnItems"]);
-    const task = started.subagents[0]!;
-    const childThreadId = task.childThreadId!;
-    assert.equal(
-      started.turnItems.find((item) => item.type === "subagent")?.providerTurnId,
-      providerTurnId,
-    );
-    const child = yield* projections.getThreadRecords(childThreadId, ["runs", "contextTransfers"]);
-    const spawnPoint = child.contextTransfers[0]?.sourcePoint;
-    assert.deepEqual(
-      [spawnPoint?.providerThreadRef, spawnPoint?.providerTurnRef],
-      [nativeRef("native:parent"), nativeRef("native:parent:turn")],
-    );
-
-    // The run listener skips reconcile commands, so the recovery below finishes the task here.
-    yield* eventSink.write({
-      commandId: CommandId.make("command:runtime-reconcile:long-parent"),
-      events: [
-        {
-          id: EventId.make("event:long-parent:child-completed"),
-          type: "run.updated",
-          threadId: childThreadId,
-          runId: child.runs[0]!.id,
-          occurredAt: now,
-          payload: { ...child.runs[0]!, status: "completed", completedAt: now },
+          return Effect.succeed(statement);
         },
-      ],
-    });
-    yield* orchestrator.recoverDelegatedTasks.pipe(recordStatements);
-    const finished = yield* projections.getThreadRecords(parentThreadId, [
-      "subagents",
-      "nodes",
-      "turnItems",
-      "runs",
-    ]);
-    assert.deepEqual(
-      [
-        finished.subagents[0]?.status,
-        finished.subagents[0]?.completionDelivery?.state,
-        finished.nodes.find((node) => node.id === task.id)?.status,
-        finished.turnItems.find((item) => item.type === "subagent")?.status,
-        finished.runs[0]?.delegatedCompletion?.delivery?.taskIds,
-      ],
-      ["completed", "claimed", "completed", "completed", [task.id]],
-    );
-
-    // A person's follow-up to the finished child binds a new task to the parent's running run.
-    yield* orchestrator
-      .dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("follow-up-long-parent"),
-        threadId: childThreadId,
-        messageId: MessageId.make("message:long-parent:follow-up"),
-        text: "One more thing",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      })
-      .pipe(Effect.withSpan("test.followUp"), recordStatements);
-    const followedUp = yield* projections.getThreadRecords(parentThreadId, [
-      "subagents",
-      "turnItems",
-    ]);
-    const followUp = followedUp.subagents.find((candidate) => candidate.id !== task.id);
-    assert.deepEqual(
-      [
-        followUp?.runId,
-        followedUp.turnItems.find(
-          (item) => item.type === "subagent" && item.subagentId === followUp?.id,
-        )?.providerTurnId,
-      ],
-      [parentRun.id, providerTurnId],
-    );
-
-    // Start, finish and follow-up read the task's own records and the run it binds to, so their VM
-    // steps, which are deterministic, must stay flat on a copy with a long parent history. Left out:
-    // the counts that number the task and its wake, which walk one index.
-    const copyPath = "file:/delegated-task-reads?vfs=memdb";
-    using copy = new NodeSqlite.DatabaseSync(copyPath);
-    yield* sql`VACUUM INTO ${copyPath}`;
-    const reads = statements.filter(
-      ([query]) => /^\s*(SELECT|WITH)\b/.test(query) && !query.includes("COUNT(*)"),
-    );
-    const readSteps = () =>
-      reads.reduce((steps, [query, params]) => {
-        const statement = copy.prepare(query);
-        statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-        return steps + statement.stat("vmStep");
-      }, 0);
-    const shortSteps = readSteps();
-    assert.isAbove(shortSteps, 0);
-    const addHistory = (table: string, key: string, renamed: ReadonlyArray<string> = []) => {
-      const name = `orchestration_v2_projection_${table}`;
-      const columns = copy
-        .prepare(`SELECT name FROM pragma_table_info('${name}')`)
-        .all()
-        .map((column) => String(column.name));
-      const values = columns.map((column) =>
-        column === key || renamed.includes(column)
-          ? `CASE WHEN ${column} = '${parentThreadId}' THEN ${column} ELSE ${column} || ':history:' || history.n END`
-          : column === "ordinal"
-            ? "ordinal + history.n"
-            : column,
       );
-      copy.exec(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 300)
-        INSERT INTO ${name} (${columns.join(", ")})
-        SELECT ${values.join(", ")} FROM ${name}, history
-        WHERE '${parentThreadId}' IN (${columns.filter((column) => column.endsWith("thread_id")).join(", ")})`);
-    };
-    addHistory("nodes", "node_id");
-    addHistory("turn_items", "turn_item_id", ["node_id"]);
-    addHistory("subagents", "subagent_id", ["child_thread_id"]);
-    addHistory("context_transfers", "context_transfer_id", [
-      "source_thread_id",
-      "target_thread_id",
-    ]);
-    addHistory("runs", "run_id");
-    // The history's runs have ended; only the parent's own run is still going.
-    copy.exec(`UPDATE orchestration_v2_projection_runs
-      SET status = 'completed', completed_at = requested_at WHERE run_id LIKE '%:history:%'`);
-    addHistory("run_attempts", "attempt_id", ["run_id"]);
-    addHistory("messages", "message_id");
-    addHistory("provider_turns", "provider_turn_id", ["run_attempt_id"]);
-    assert.isAtMost(readSteps(), shortSteps * 1.1);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("records a secret and a link card without reading the thread's history", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const sql = yield* SqlClient.SqlClient;
-    const threadId = ThreadId.make("thread:long-cards");
-    const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-long-cards"),
-      threadId,
-      projectId: ProjectId.make("project:long-cards"),
-      title: "Cards",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start-long-cards"),
-      threadId,
-      messageId: MessageId.make("message:long-cards"),
-      text: "Ask for a token and a link",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
-    const providerTurnId = ProviderTurnId.make("provider-turn:long-cards");
-    yield* projections.apply({
-      id: EventId.make("event:long-cards:provider-turn"),
-      type: "provider-turn.updated",
-      threadId,
-      runId: run.id,
-      occurredAt: now,
-      payload: {
-        id: providerTurnId,
-        providerThreadId: run.providerThreadId!,
+      const card = {
+        threadId,
+        runId: run.id,
         nodeId: run.rootNodeId!,
-        runAttemptId: run.activeAttemptId,
-        nativeTurnRef: null,
-        ordinal: 1,
-        status: "running",
-        startedAt: now,
-        completedAt: null,
-      },
-    });
-
-    const cardSpans = [
-      "orchestrationV2.dispatch.secretRequestRecord",
-      "orchestrationV2.dispatch.linkRequestRecord",
-    ];
-    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
-    const recordStatements = Effect.provideService(
-      Statement.CurrentTransformer,
-      (statement, _make, _fiber, span) => {
-        for (
-          let parent = Option.some<Tracer.AnySpan>(span);
-          Option.isSome(parent) && parent.value._tag === "Span";
-          parent = parent.value.parent
-        ) {
-          if (cardSpans.includes(parent.value.name)) {
-            statements.push(statement.compile());
-            break;
-          }
-        }
-        return Effect.succeed(statement);
-      },
-    );
-    const card = {
-      threadId,
-      runId: run.id,
-      nodeId: run.rootNodeId!,
-      reason: "Needed for the work",
-    };
-    yield* orchestrator
-      .dispatch({
-        ...card,
-        type: "secret_request.record",
-        commandId: CommandId.make("record-long-cards:secret"),
-        turnItemId: TurnItemId.make("item:long-cards:secret"),
-        label: "Token",
-        secretStatus: "pending",
-      })
-      .pipe(recordStatements);
-    yield* orchestrator
-      .dispatch({
-        ...card,
-        type: "link_request.record",
-        commandId: CommandId.make("record-long-cards:link"),
-        turnItemId: TurnItemId.make("item:long-cards:link"),
-        url: "https://example.test",
-        linkStatus: "pending",
-      })
-      .pipe(recordStatements);
-    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
-      turnItemTypes: ["secret_request", "link_request"],
-    });
-    assert.deepEqual(
-      turnItems.map((item) => [item.type, item.providerTurnId]),
-      [
-        ["secret_request", providerTurnId],
-        ["link_request", providerTurnId],
-      ],
-    );
-
-    // A card reads its own run, so the rows and VM steps of its reads, which are deterministic,
-    // must stay flat on a copy where the thread has thousands of older runs.
-    const copyPath = "file:/card-reads?vfs=memdb";
-    using copy = new NodeSqlite.DatabaseSync(copyPath);
-    yield* sql`VACUUM INTO ${copyPath}`;
-    const replay = () =>
-      statements
-        .filter(([query]) => /^\s*(SELECT|WITH)\b/.test(query))
-        .reduce(
-          (total, [query, params]) => {
-            const statement = copy.prepare(query);
-            const rows = statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
-            return {
-              rows: total.rows + rows.length,
-              steps: total.steps + statement.stat("vmStep"),
-            };
-          },
-          { rows: 0, steps: 0 },
-        );
-    const short = replay();
-    const history: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
-      ["runs", "run_id", []],
-      ["run_attempts", "attempt_id", ["run_id"]],
-      ["nodes", "node_id", ["run_id"]],
-      ["provider_turns", "provider_turn_id", ["run_attempt_id"]],
-    ];
-    for (const [table, key, renamed] of history) {
-      const name = `orchestration_v2_projection_${table}`;
-      const columns = copy
-        .prepare(`SELECT name FROM pragma_table_info('${name}')`)
-        .all()
-        .map((column) => String(column.name));
-      const values = columns.map((column) =>
-        column === key || renamed.includes(column)
-          ? `${column} || ':history:' || history.n`
-          : column === "ordinal"
-            ? "ordinal + history.n"
-            : column,
+        reason: "Needed for the work",
+      };
+      yield* orchestrator
+        .dispatch({
+          ...card,
+          type: "secret_request.record",
+          commandId: CommandId.make("record-long-cards:secret"),
+          turnItemId: TurnItemId.make("item:long-cards:secret"),
+          label: "Token",
+          secretStatus: "pending",
+        })
+        .pipe(recordStatements);
+      yield* orchestrator
+        .dispatch({
+          ...card,
+          type: "link_request.record",
+          commandId: CommandId.make("record-long-cards:link"),
+          turnItemId: TurnItemId.make("item:long-cards:link"),
+          url: "https://example.test",
+          linkStatus: "pending",
+        })
+        .pipe(recordStatements);
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["secret_request", "link_request"],
+      });
+      assert.deepEqual(
+        turnItems.map((item) => [item.type, item.providerTurnId]),
+        [
+          ["secret_request", providerTurnId],
+          ["link_request", providerTurnId],
+        ],
       );
-      copy.exec(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 2000)
+
+      // A card reads its own run, so the rows and VM steps of its reads, which are deterministic,
+      // must stay flat on a copy where the thread has thousands of older runs.
+      const copyPath = "file:/card-reads?vfs=memdb";
+      using copy = new NodeSqlite.DatabaseSync(copyPath);
+      yield* sql`VACUUM INTO ${copyPath}`;
+      const replay = () =>
+        statements
+          .filter(([query]) => /^\s*(SELECT|WITH)\b/.test(query))
+          .reduce(
+            (total, [query, params]) => {
+              const statement = copy.prepare(query);
+              const rows = statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
+              return {
+                rows: total.rows + rows.length,
+                steps: total.steps + statement.stat("vmStep"),
+              };
+            },
+            { rows: 0, steps: 0 },
+          );
+      const short = replay();
+      const history: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+        ["runs", "run_id", []],
+        ["run_attempts", "attempt_id", ["run_id"]],
+        ["nodes", "node_id", ["run_id"]],
+        ["provider_turns", "provider_turn_id", ["run_attempt_id"]],
+      ];
+      for (const [table, key, renamed] of history) {
+        const name = `orchestration_v2_projection_${table}`;
+        const columns = copy
+          .prepare(`SELECT name FROM pragma_table_info('${name}')`)
+          .all()
+          .map((column) => String(column.name));
+        const values = columns.map((column) =>
+          column === key || renamed.includes(column)
+            ? `${column} || ':history:' || history.n`
+            : column === "ordinal"
+              ? "ordinal + history.n"
+              : column,
+        );
+        copy.exec(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 2000)
         INSERT INTO ${name} (${columns.join(", ")})
         SELECT ${values.join(", ")} FROM ${name}, history WHERE thread_id = '${threadId}'`);
-    }
-    const long = replay();
-    assert.equal(long.rows, short.rows);
-    assert.isAtMost(long.steps, short.steps * 1.1);
-  }).pipe(Effect.provide(layerTest)),
+      }
+      const long = replay();
+      assert.equal(long.rows, short.rows);
+      assert.isAtMost(long.steps, short.steps * 1.1);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("replays a thread.create receipt without changing the thread", () =>

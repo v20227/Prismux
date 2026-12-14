@@ -1144,14 +1144,27 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
 
   const agentCommandStops = Effect.fn("PortDiscovery.agentCommandStops")(function* (
     leader: ProcessTableRow | undefined,
+    members: ReadonlyArray<number>,
   ) {
     const watchers = [...agentCommandStopWatchers];
     if (leader === undefined || watchers.length === 0) return [];
     const names = [...new Set(watchers.map((watcher) => watcher.variable))];
-    const commands = agentCommandsInGroup(
-      yield* readEnvironmentVariables([leader.pid, leader.ppid], names),
-      leader,
+    const variables = yield* readEnvironmentVariables(
+      [...new Set([leader.pid, leader.ppid, ...members])],
+      names,
     );
+    const commands = new Map(agentCommandsInGroup(variables, leader));
+    // A job shell may start its command with the variable set on that child only, so look at
+    // every member of the group that carries a value the leader does not have.
+    const leaderVariables = variables.get(leader.pid);
+    for (const name of names) {
+      if (commands.has(name)) continue;
+      const leaderValue = leaderVariables?.get(name);
+      const command = members
+        .map((pid) => variables.get(pid)?.get(name))
+        .find((value) => value !== undefined && value !== "" && value !== leaderValue);
+      if (command !== undefined) commands.set(name, command);
+    }
     return watchers.flatMap((watcher) => {
       const command = commands.get(watcher.variable);
       return command === undefined ? [] : [{ watcher, command }];
@@ -1219,7 +1232,10 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         }
       });
     // Told before the signal, since the CLI can report the exit before a later step runs.
-    const commandStops = yield* agentCommandStops(table.get(group));
+    const commandStops = yield* agentCommandStops(
+      table.get(group),
+      [...table.values()].filter((row) => row.pgid === group).map((row) => row.pid),
+    );
     yield* Effect.forEach(commandStops, ({ watcher, command }) => watcher.onStop(command), {
       discard: true,
     });

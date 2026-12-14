@@ -65,7 +65,7 @@ const runSnapshots = (provider: string) =>
     Effect.map((snapshots) =>
       snapshots.filter(
         (snapshot) =>
-          snapshot.id.startsWith("t3_run") && snapshot.attributes?.["provider"] === provider,
+          snapshot.id.startsWith("prismux_run") && snapshot.attributes?.["provider"] === provider,
       ),
     ),
   );

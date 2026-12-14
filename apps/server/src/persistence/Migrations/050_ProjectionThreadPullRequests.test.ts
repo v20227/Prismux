@@ -67,7 +67,7 @@ layer("050_ProjectionThreadPullRequests", (it) => {
             'project-1',
             'GitHub link',
             '{"instanceId":"codex","model":"gpt-5.4"}',
-            '{"projectId":"project-1","repository":"Fish-under-sea/Prismux","number":42,"url":"https://github.com/Fish-under-sea/Prismux/pull/42"}',
+            '{"projectId":"project-1","repository":"fish-under-sea/prismux","number":42,"url":"https://github.com/fish-under-sea/prismux/pull/42"}',
             '2026-03-01T00:00:01.000Z',
             '2026-03-02T00:00:00.000Z'
           ),
@@ -132,9 +132,9 @@ layer("050_ProjectionThreadPullRequests", (it) => {
         {
           threadId: "thread-github",
           host: "github.com",
-          repository: "Fish-under-sea/Prismux",
+          repository: "fish-under-sea/prismux",
           number: 42,
-          url: "https://github.com/Fish-under-sea/Prismux/pull/42",
+          url: "https://github.com/fish-under-sea/prismux/pull/42",
           source: "manual",
           linkedAt: "2026-03-02T00:00:00.000Z",
           snapshotJson: null,

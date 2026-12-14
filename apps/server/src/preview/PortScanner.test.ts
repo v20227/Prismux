@@ -1067,7 +1067,12 @@ const isRunning = (pid: number): boolean => {
   }
 };
 
-effectIt.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+// macOS `ps` no longer prints another process's environment, so the command-stop watcher
+// (which reads it on Linux through /proc and on BSD through `ps -E`) cannot see the variable.
+const cannotReadProcessEnvironment = ["win32", "darwin"].includes(
+  HostProcess.Platform.defaultValue(),
+);
+effectIt.live.skipIf(cannotReadProcessEnvironment)(
   "stops an agent's server through its job's group, and only a listed server",
   () =>
     Effect.gen(function* () {

@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off - polling real filesystem state around a live git process.
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -270,14 +271,43 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
           ),
         ),
       );
-      const packs = (yield* fs.readDirectory(path.join(objectDirectory, "pack"))).filter(
-        (name) => name.startsWith("tmp_pack_") && name !== "tmp_pack_other_operation",
-      );
+      // Git keeps bulk-checkin's pack in its own temporary object directory, which some
+      // versions nest inside the one this capture owns; search that tree rather than assume
+      // `<objectDirectory>/pack` holds it.
+      const ownedPackPaths = Effect.gen(function* () {
+        const collect = (
+          directory: string,
+          depth: number,
+        ): Effect.Effect<ReadonlyArray<string>, never, never> =>
+          Effect.gen(function* () {
+            const entries = yield* fs.readDirectoryEntries(directory).pipe(
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),
+              Effect.catchTag("PlatformError", () => Effect.succeed([])),
+            );
+            const found: Array<string> = [];
+            for (const entry of entries) {
+              if (entry.type === "Directory" && depth < 4) {
+                found.push(...(yield* collect(path.join(directory, entry.name), depth + 1)));
+              } else if (
+                entry.name.startsWith("tmp_pack_") &&
+                entry.name !== "tmp_pack_other_operation"
+              ) {
+                found.push(path.join(directory, entry.name));
+              }
+            }
+            return found;
+          });
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const found = yield* collect(objectDirectory, 0);
+          if (found.length > 0) return found;
+          // Real time: this suite freezes TestClock for the timeout scenario.
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+        }
+        return [];
+      });
+      const packs = yield* ownedPackPaths;
       assert.strictEqual(packs.length, 1);
-      assert.isAbove(
-        Number((yield* fs.stat(path.join(objectDirectory, "pack", packs[0]!))).size),
-        1024 * 1024,
-      );
+      assert.isAbove(Number((yield* fs.stat(packs[0]!)).size), 1024 * 1024);
       // An overlapping capture publishes the same large blob while the first
       // still owns an unfinished pack. Its objects/ref must survive either exit.
       const concurrentRef = CheckpointRef.make("refs/t3/checkpoints/concurrent");
@@ -319,7 +349,7 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
         sharedPackBytes,
       );
       assert.strictEqual((yield* git(["rev-parse", concurrentRef])).stdout, concurrentOid);
-      assert.isFalse(yield* fs.exists(path.join(objectDirectory, "pack", packs[0]!)));
+      assert.isFalse(yield* fs.exists(packs[0]!));
       assert.isFalse(yield* fs.exists(objectDirectory));
       assert.strictEqual(yield* fs.readFileString(sharedPack), "owned by another Git operation");
       if (stop !== "success")

@@ -77,6 +77,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
   );
   const requestLog = path.join(root, "requests.jsonl");
+  // Text generation is Switch A work: the waiver must be signed for it to be offered.
+  const dataDir = path.join(root, "data");
+  yield* fs.makeDirectory(path.join(dataDir, "config"), { recursive: true });
+  yield* fs.writeFileString(
+    path.join(dataDir, "config", "subscription-waiver.json"),
+    JSON.stringify({ signed: true, allowAntigravityAsControlledAgent: true }),
+  );
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
   const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
@@ -229,6 +236,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       { name: "GOOGLE_GENAI_USE_VERTEXAI", value: "true" },
       { name: "GEMINI_HOME", value: "/must-not-be-used" },
       { name: "BROWSER", value: "must-not-run" },
+      { name: "PRISMUX_DATA_DIR", value: dataDir },
       ...(options.environment ?? []),
     ].map((variable) => ({ ...variable, sensitive: false })),
   }).pipe(
@@ -344,8 +352,13 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(requests.map((request) => request.method)).toEqual([
           "initialize",
           "session/new",
+          // The adapter pins the form's chat-only capabilities on the new session.
+          "session/set_config_option",
+          "session/set_config_option",
           "initialize",
           "session/new",
+          "session/set_config_option",
+          "session/set_config_option",
         ]);
         expect(
           requests

@@ -656,7 +656,8 @@ describe("Engine B: LocalNmtEngine (pure local offline NMT)", () => {
       expect(NodeFS.readFileSync(externalSentinel, "utf8")).toBe("do-not-delete");
     } finally {
       engine.dispose();
-      NodeFS.rmSync(symlinkUuidDir, { force: true });
+      // rmSync refuses a symlink to a directory without recursive; unlink the link itself.
+      NodeFS.unlinkSync(symlinkUuidDir);
       NodeFS.rmSync(stateDir, { recursive: true, force: true });
       NodeFS.rmSync(externalDir, { recursive: true, force: true });
     }

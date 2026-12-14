@@ -82,8 +82,8 @@ describe("diagnoseLaunchFailure", () => {
       });
       expect(error).toBeInstanceOf(PreviewBrowserHost.PreviewBrowserRootError);
       expect(error?.message).toContain("Prismux server is running as root");
-      expect(error?.message).toContain("T3 server's environment and restart the server");
-      expect(error?.message).toContain("PRISMUX_SERVER_BROWSER_SANDBOX=0 t3 serve");
+      expect(error?.message).toContain("Prismux server's environment and restart the server");
+      expect(error?.message).toContain("PRISMUX_SERVER_BROWSER_SANDBOX=0 prismux serve");
       expect(error?.message).toContain("Environment=PRISMUX_SERVER_BROWSER_SANDBOX=0");
       expect(error?.message).toContain("this disables Chrome's sandbox");
       expect(commands).toEqual([]);

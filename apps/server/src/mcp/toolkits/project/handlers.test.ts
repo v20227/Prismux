@@ -338,7 +338,7 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
     const pi = ProviderInstanceId.make("pi");
     const launchPi = Effect.fn("test.launchPi")(function* (runtimeMode?: RuntimeMode) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-      const { projectId, dependencies } = clientLaunchHarness({
+      const harness = clientLaunchHarness({
         runtimeModeCeiling: "auto",
         launched,
         providers: [
@@ -358,6 +358,20 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
           },
         ],
       });
+      // Pi is a personal subscription agent; this test is about mode stepping, so sign the
+      // Switch B waiver that allows it in a swarm.
+      const dependencies = Layer.merge(
+        harness.dependencies,
+        Layer.succeed(DelegationSubscriptionGuardConfig, {
+          waiverOverride: {
+            signed: true,
+            waiverVersion: "2026-04-20-v1",
+            signedAt: "2026-11-26T00:00:00.000Z",
+            allowAntigravityAsControlledAgent: false,
+            allowExternalSubscriptionAgentsInSwarm: true,
+          },
+        }),
+      );
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
@@ -367,7 +381,7 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
       );
       const result = yield* toolkit
         .handle("prismux_thread_launch", {
-          projectId,
+          projectId: harness.projectId,
           title: "Fix",
           modelSelection: { instanceId: pi, model: "pi-model" },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
@@ -1148,6 +1162,7 @@ it.effect("deleting a project through MCP also discards its clone record", () =>
       harness.dependencies,
       Layer.mergeAll(
         Layer.mock(Project.ProjectService)({
+          getById: () => Effect.succeedNone,
           delete: (input) => Effect.succeed(deletedProject(input.projectId)),
         }),
         Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({

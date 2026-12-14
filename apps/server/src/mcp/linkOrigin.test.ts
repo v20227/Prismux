@@ -388,7 +388,12 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
 
       // Nor scheduled tasks, which belong to no thread.
       assert.equal(
-        failureCode(yield* call(laptop, "delete_scheduled_task", { scheduledTaskId: "any" })),
+        failureCode(
+          yield* call(laptop, "prismux_scheduled_task", {
+            action: "delete",
+            scheduledTaskId: "any",
+          }),
+        ),
         "capability_denied",
       );
 
@@ -415,12 +420,16 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         title: "Renamed from the desk",
       });
       assert.equal(renamed.isError, false, JSON.stringify(renamed.content));
-      for (const [name, args] of [
-        ["prismux_project_update", { projectId, title: "The desk's now" }],
-        ["prismux_project_create", { title: "prismux", workspaceRoot: "/p/prismux" }],
+      for (const [action, args] of [
+        ["update", { projectId, title: "The desk's now" }],
+        ["create", { title: "prismux", workspaceRoot: "/p/prismux" }],
       ] as const) {
-        const changed = yield* call(trusted, name, args);
-        assert.equal(changed.isError, false, `${name}: ${JSON.stringify(changed.content)}`);
+        const changed = yield* call(trusted, "prismux_project", { action, ...args });
+        assert.equal(
+          changed.isError,
+          false,
+          `prismux_project ${action}: ${JSON.stringify(changed.content)}`,
+        );
       }
     }),
   );

@@ -581,12 +581,14 @@ it.effect("brings a repository to a linked environment, only through full access
       const register = { title: "prismux", workspaceRoot: "/home/box/prismux" };
 
       yield* linkTo(a.links, b, "full-access");
-      const cloned = yield* a.call("thread:laptop-full", "prismux_project_clone", {
+      const cloned = yield* a.call("thread:laptop-full", "prismux_project", {
+        action: "clone",
         environmentId: box.environmentId,
         ...clone,
       });
       expect(cloned.structuredContent).toMatchObject({ cwd: clone.destinationPath });
-      const created = yield* a.call("thread:laptop-full", "prismux_project_create", {
+      const created = yield* a.call("thread:laptop-full", "prismux_project", {
+        action: "create",
         environmentId: box.environmentId,
         ...register,
       });
@@ -596,7 +598,8 @@ it.effect("brings a repository to a linked environment, only through full access
 
       // A plan-mode agent here may not, and nothing leaves.
       yield* Ref.set(b.bearers, []);
-      const planned = yield* a.call("thread:laptop-plan", "prismux_project_create", {
+      const planned = yield* a.call("thread:laptop-plan", "prismux_project", {
+        action: "create",
         environmentId: box.environmentId,
         ...register,
       });
@@ -606,8 +609,8 @@ it.effect("brings a repository to a linked environment, only through full access
       // Nor may a full-access agent through a link with less: the box holds it.
       yield* linkTo(a.links, b, "auto");
       for (const [name, args] of [
-        ["prismux_project_clone", clone],
-        ["prismux_project_create", register],
+        ["prismux_project", { action: "clone", ...clone }],
+        ["prismux_project", { action: "create", ...register }],
       ] as const) {
         const refused = yield* a.call("thread:laptop-full", name, {
           environmentId: box.environmentId,
@@ -692,7 +695,7 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       const previewOnly = new Set<McpInvocationContext.McpCapability>(["preview"]);
       for (const [name, args] of [
         ["prismux_environment_links", {}],
-        ["prismux_project_list", { environmentId: box.environmentId }],
+        ["prismux_project", { action: "list", environmentId: box.environmentId }],
         ["prismux_thread_list", { environmentId: box.environmentId, projectId: boxProject }],
         ["prismux_thread_read", { environmentId: box.environmentId, threadId: boxThread }],
         ["prismux_thread_wait", { environmentId: box.environmentId, threadId: boxThread }],

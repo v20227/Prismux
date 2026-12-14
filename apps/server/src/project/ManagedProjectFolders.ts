@@ -283,18 +283,22 @@ const make = Effect.gen(function* () {
     ),
     Effect.onInterrupt(() => invalidate),
   );
-  // A symlinked scratch folder lets the No project live at either the link or its target.
-  const scratchProjectRoot = (root: string) =>
-    fileSystem.realPath(root).pipe(
-      Effect.flatMap((target) =>
-        target === root
-          ? Effect.succeed(root)
-          : projects
-              .getByWorkspaceRoot(target)
-              .pipe(Effect.map((project) => (Option.isSome(project) ? target : root))),
-      ),
-      Effect.orElseSucceed(() => root),
-    );
+  // Compare workspace roots canonically: macOS `/var` and a symlinked Scratch can spell the same
+  // folder differently than the stored row does.
+  const canonicalPath = (value: string) =>
+    fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => path.resolve(value)));
+  const scratchProjectRoot = Effect.fn("ManagedProjectFolders.scratchProjectRoot")(function* (
+    root: string,
+  ) {
+    const target = yield* canonicalPath(root);
+    if (target === root) return root;
+    const snapshot = yield* projects.snapshot.pipe(Effect.orElseSucceed(() => undefined));
+    for (const project of snapshot?.projects ?? []) {
+      // Keep the spelling the project row uses: callers compare it to the folder they know.
+      if ((yield* canonicalPath(project.workspaceRoot)) === target) return project.workspaceRoot;
+    }
+    return root;
+  });
   const scratchRoot = scratchProbe.pipe(
     Effect.flatMap((probed) =>
       Result.isSuccess(probed)
@@ -313,6 +317,12 @@ const make = Effect.gen(function* () {
       const probedRoot = yield* scratchProbe.pipe(Effect.flatMap(Effect.fromResult));
       yield* makeScratchFolder(probedRoot);
       const workspaceRoot = yield* scratchProjectRoot(probedRoot);
+      // A Scratch folder reached through a symlink may already be a project's workspace root
+      // under its canonical path; reuse it instead of creating a second "No project".
+      const existing = yield* projects.snapshot.pipe(Effect.orElseSucceed(() => undefined));
+      for (const project of existing?.projects ?? []) {
+        if (yield* isScratchRoot(project.id, probedRoot)) return { projectId: project.id };
+      }
       const id = yield* random
         .uuidV4()
         .pipe(Effect.mapError((cause) => new ScratchProjectError({ workspaceRoot, cause })));
@@ -348,10 +358,26 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // A Scratch folder may be a symlink (or live under one on macOS): compare canonical paths so a
+  // project pointed at the link's target still counts as Scratch.
+  const projectMatchesScratchRoot = Effect.fn("ManagedProjectFolders.isScratchRoot")(function* (
+    project: { readonly workspaceRoot: string },
+    root: string,
+  ) {
+    if (path.resolve(project.workspaceRoot) === path.resolve(root)) return true;
+    const [projectRoot, scratchRoot] = yield* Effect.all(
+      [canonicalPath(project.workspaceRoot), canonicalPath(root)],
+      { concurrency: "unbounded" },
+    );
+    return projectRoot === scratchRoot;
+  });
   const isScratchRoot = (projectId: ProjectId, root: string) =>
     projects.getById(projectId).pipe(
-      Effect.map(
-        Option.exists((project) => path.resolve(project.workspaceRoot) === path.resolve(root)),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.succeed(false),
+          onSome: (project) => projectMatchesScratchRoot(project, root),
+        }),
       ),
       Effect.orElseSucceed(() => false),
     );

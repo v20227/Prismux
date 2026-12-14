@@ -18,6 +18,7 @@ import {
   EnvironmentAuthenticatedPrincipal,
   type EnvironmentSpeechModel,
   EnvironmentVoiceHttpApi,
+  type ServerSettings as ServerSettingsType,
 } from "@prismux/core-contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -36,6 +37,21 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { speechHttpApiLayer } from "./http.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
+
+// Cleanup only runs once a standalone text generator is configured; the real speech layer
+// otherwise fails before asking the generator at all.
+const cleanupTestSettings = {
+  ...DEFAULT_SERVER_SETTINGS,
+  speechPostProcessingModelSelection: { instanceId: "cleanup-gen", model: "m" },
+  textGenerators: {
+    "cleanup-gen": {
+      kind: "openaiCompatible",
+      baseUrl: "http://127.0.0.1:9/v1",
+      apiKey: "",
+      enabled: true,
+    },
+  },
+} as unknown as ServerSettingsType;
 
 const principal = (...scopes: AuthEnvironmentScope[]) =>
   Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
@@ -384,6 +400,9 @@ effectIt.effect("tells the client why transcript cleanup failed", () =>
     const detail = "OpenCode returned invalid structured output.";
     const failingCleanup = Layer.mergeAll(
       dependencies,
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed(cleanupTestSettings),
+      }),
       Layer.succeed(
         TextGeneration.TextGeneration,
         TextGeneration.TextGeneration.of({
