@@ -77,6 +77,17 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
     `ProjectionReducers.ts`（356 行，`applyToProjection` 与 10 个纯 reducer/可见项辅助）；
     保留 `applyToProjection` / `emptyProjection` 的 re-export 维持 Orchestrator 导入。
     验证：ProjectionStore.test 62 过 / 1 跳过，orchestration-v2 3304 过 / 3 跳过 / 0 败。
+- **大文件按域拆分（第三批）**：
+  - `packages/provider-acp/src/server/adapter.ts` 12,603 → 11,678 行：新增
+    `AcpUsage.ts`（603 行，16 个声明：usage 计数抽取/per-turn usage/live token usage/上下文注入用量）
+    与 `AcpToolProjection.ts`（418 行，23 个纯函数/类型：工具输出/文本、diff 预览、退出码、路径解析、
+    web 搜索投影、状态映射）；`selectPermissionOption*` 依赖会话态留在 adapter，
+    `stoppedToolStatus` 参数收窄为 `{ interrupted }` 解耦。
+    验证：provider-acp 116/116，server AcpAdapterV2 144/144，tsgo 0 error。
+  - `apps/daemon/src/server/OvernightRoutes.ts` 8,344 → 7,996 行：新增
+    `OvernightMailParsing.ts`（约 420 行，27 个声明：邮件预设表/ID 判定/ANSI 清洗/CLI 输出解析/邮箱抽取），
+    原导出名以 `.js` 后缀 re-export 维持测试导入。
+    验证：daemon 全量 290 项（281 过 / 0 败 / 9 跳），overnight-routes 17/17，tsgo 0 error。
 - **适配器共性**：`ProviderAdapterShared.ts` 合并两套适配器逐字节相同的
   `providerGoalsEqual` 与 `isProviderAdapterRuntimeRequestResponseError`；
   `isTerminalProviderTurn` 语义不同（Codex 要求 nativeTurnRef）保留各自版本。
