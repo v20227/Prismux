@@ -1,5 +1,9 @@
 import { pipe } from "effect/Function";
 import { CodexAppServerClientFactory } from "./CodexClientFactory.ts";
+import {
+  isProviderAdapterRuntimeRequestResponseError,
+  providerGoalsEqual,
+} from "./ProviderAdapterShared.ts";
 export { CodexAppServerClientFactory };
 import { sanitizeSensitiveText } from "@prismux/core-shared/observability";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -851,9 +855,6 @@ const decodeTurnReasoningEffort = Schema.decodeUnknownEffect(
 type CodexTurnStartParams = typeof CodexClient.V2TurnStartParams.Type;
 const decodeCodexTurnStartParams = Schema.decodeUnknownEffect(CodexClient.V2TurnStartParams);
 const isProviderMcpSignInError = Schema.is(ProviderMcpSignInError);
-const isProviderAdapterRuntimeRequestResponseError = Schema.is(
-  ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
-);
 
 function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
   readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval;
@@ -1222,8 +1223,6 @@ function providerGoalFromCodex(goal: CodexThreadGoal): OrchestrationV2ProviderGo
     timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
   };
 }
-
-const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
 
 function describeCodexGoal(goal: OrchestrationV2ProviderGoal): string {
   return `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;

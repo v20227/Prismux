@@ -4,6 +4,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ContextSourcePoint,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,

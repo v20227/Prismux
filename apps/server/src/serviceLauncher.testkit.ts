@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - shared fixtures read the fake unit file with node:fs
 import * as NodeFSP from "node:fs/promises";
 
 import * as Effect from "effect/Effect";
