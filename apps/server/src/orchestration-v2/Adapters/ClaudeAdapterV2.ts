@@ -2362,7 +2362,7 @@ export function makeClaudeQueryOptions(input: {
       append: [
         buildRuntimeInstructions({
           harness: "Claude Code",
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+          runtimePolicy: { cwd: input.cwd, workspace: input.workspace, interactionMode: "default" },
           ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
           ...(input.isSubagent !== undefined ? { isSubagent: input.isSubagent } : {}),
           ...(input.isGitProject !== undefined ? { isGitProject: input.isGitProject } : {}),

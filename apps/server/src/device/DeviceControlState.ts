@@ -199,7 +199,7 @@ export class DeviceControlRegistry {
     const record = this.getOrCreate(input.hostId, input.deviceId, input.nowIso);
     const targetThread = record.controllerThreadId ?? input.threadId;
     const nextOwner: DeviceControlOwner = targetThread ? "agent" : "unclaimed";
-    if (record.owner !== nextOwner || record.owner === "human") {
+    if (record.owner !== nextOwner) {
       record.owner = nextOwner;
       record.controllerThreadId = targetThread;
       record.generation += 1;

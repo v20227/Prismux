@@ -969,7 +969,7 @@ const handlers = {
                 deviceId: target.deviceId,
                 threadId: scope.thread.threadId,
               })
-              .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+              .pipe(Effect.catchCause(() => Effect.undefined))
           : undefined;
       let screenshot:
         | {

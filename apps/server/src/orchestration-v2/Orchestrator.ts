@@ -145,6 +145,7 @@ import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptSt
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
+  summarizeHandoffWorkspaceGitContext,
   readInheritedHandoffItems,
   visibleConversationItems,
   visibleDeltaRunOrdinals,
@@ -2552,7 +2553,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     coveredRuns.map((run) => run.id),
                   )),
                 ],
-                workspaceGitContext: ContextHandoffService.summarizeHandoffWorkspaceGitContext({
+                workspaceGitContext: summarizeHandoffWorkspaceGitContext({
                   branch: projection.thread.branch,
                   worktreePath: projection.thread.worktreePath,
                   checkpoints: projection.checkpoints,
@@ -5952,6 +5953,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | "providerTurns"
       | "subagents"
       | "attempts"
+      | "checkpoints"
       | "nodes"
       | "thread"
       | "turnItems"
@@ -6414,7 +6416,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .map((run) => run.id),
           ),
           runs: input.projection.runs,
-          workspaceGitContext: ContextHandoffService.summarizeHandoffWorkspaceGitContext({
+          workspaceGitContext: summarizeHandoffWorkspaceGitContext({
             branch: input.projection.thread.branch,
             worktreePath: input.projection.thread.worktreePath,
             checkpoints: input.projection.checkpoints,
@@ -8825,7 +8827,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : "delta_since_target_last_seen",
               items: providerSwitchItems,
               runs: projection.runs,
-              workspaceGitContext: ContextHandoffService.summarizeHandoffWorkspaceGitContext({
+              workspaceGitContext: summarizeHandoffWorkspaceGitContext({
                 branch: projection.thread.branch,
                 worktreePath: projection.thread.worktreePath,
                 checkpoints: projection.checkpoints,
@@ -11616,6 +11618,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         "turnItems",
         "runtimeRequests",
         "subagents",
+        "checkpoints",
       ],
       // User messages measure a restart's model switch. Steering reads root and live nodes only.
       { turnItemTypes: ["user_message"], messageRoles: ["user"], omitSettledLeafNodes: true },

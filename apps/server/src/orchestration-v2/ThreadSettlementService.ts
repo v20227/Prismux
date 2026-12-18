@@ -369,7 +369,7 @@ export function resolveSettledThreadAutoArchive(input: {
   if (thread.archivedAt !== null || thread.deletedAt !== null || thread.pinnedAt != null) {
     return false;
   }
-  if (thread.settledOverride === "open") return false;
+  if (thread.settledOverride === "active") return false;
   if (thread.settledOverride !== "settled" && thread.settledAt === null) return false;
   if (thread.pendingRuntimeRequest !== null || (thread.pendingGuestMessageCount ?? 0) > 0) {
     return false;
@@ -534,7 +534,7 @@ export const make = Effect.gen(function* () {
           thread.archivedAt === null &&
           thread.deletedAt === null &&
           thread.pinnedAt == null &&
-          thread.settledOverride !== "open" &&
+          thread.settledOverride !== "active" &&
           (thread.settledOverride === "settled" || thread.settledAt !== null),
       );
       if (settledThreads.length === 0) return;

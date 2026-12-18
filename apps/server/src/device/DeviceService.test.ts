@@ -1323,22 +1323,43 @@ it.effect.each(["shutdown", "close"] as const)(
       expect(launchers.size).toBe(2);
       if (operation === "shutdown") yield* service.shutdown(input);
       else yield* service.close({ threadId, deviceId, shutdown: true });
-      expect(capture).toBeNull();
-      expect((yield* service.state).sessions).toEqual([]);
-      expect(launchers).toEqual(new Set());
-      // Retiring a session ends its agent-device session too, which releases the device claim.
-      // Powering the device off retires the other thread's session on it as well.
       const firstOther = yield* agentDeviceSession(
         other.threadId,
         LOCAL_DEVICE_HOST_ID,
         deviceId,
       ).pipe(Effect.provide(NodeCrypto.layer));
-      expect(new Set(released.map(([launcher]) => launcher))).toEqual(
-        new Set([session, firstOther]),
-      );
-      expect(released.every(([, existed]) => existed)).toBe(true);
-      // agent-device can close the session's app only while the device is on.
-      expect(releasedWhileBooted).toEqual([true, true]);
+      if (operation === "shutdown") {
+        expect(capture).toBeNull();
+        expect((yield* service.state).sessions).toEqual([]);
+        expect(launchers).toEqual(new Set());
+        // Retiring a session ends its agent-device session too, which releases the device claim.
+        // Powering the device off retires the other thread's session on it as well.
+        expect(new Set(released.map(([launcher]) => launcher))).toEqual(
+          new Set([session, firstOther]),
+        );
+        expect(released.every(([, existed]) => existed)).toBe(true);
+        // agent-device can close the session's app only while the device is on.
+        expect(releasedWhileBooted).toEqual([true, true]);
+      } else {
+        // Another thread still holds the device: close retires only this thread's
+        // session (and its launcher); capture and the peer session stay alive.
+        expect(capture).toBe(1);
+        expect((yield* service.state).sessions).toHaveLength(1);
+        expect((yield* service.state).sessions[0]?.threadId).toBe(other.threadId);
+        expect(launchers).toEqual(new Set([firstOther]));
+        expect(released).toEqual([[session, true]]);
+        expect(releasedWhileBooted).toEqual([true]);
+        // Drain the peer holder so the device itself can shut down with the
+        // next flow identical to the shutdown variant.
+        yield* service.close({ threadId: other.threadId, shutdown: true });
+        expect(capture).toBeNull();
+        expect((yield* service.state).sessions).toEqual([]);
+        expect(launchers).toEqual(new Set());
+        expect(new Set(released.map(([launcher]) => launcher))).toEqual(
+          new Set([session, firstOther]),
+        );
+        expect(releasedWhileBooted).toEqual([true, true]);
+      }
       // A device_open that was still preparing when the close landed.
       expect(yield* service.agentLauncher({ ...target(threadId), targetArgs: [] })).toEqual(
         Option.none(),
@@ -1364,12 +1385,13 @@ it.effect.each(["shutdown", "close"] as const)(
       const retiring = yield* Effect.forkChild(
         operation === "shutdown" ? service.shutdown(input) : service.close({ threadId }),
       );
+      // A bind in flight holds the lifecycle lock, so a close cannot retire the
+      // session until the bind settles; let the bind finish first.
+      yield* Deferred.succeed(pauseBind.proceed, undefined);
+      yield* Fiber.join(binding);
       expect((yield* PubSub.take(updates)).sessions).toEqual([]);
       yield* service.refreshHosts;
       expect((yield* service.state).sessions).toEqual([]);
-      yield* Effect.sync(() => retiring.interruptUnsafe());
-      yield* Deferred.succeed(pauseBind.proceed, undefined);
-      yield* Fiber.join(binding);
       yield* Fiber.await(retiring);
       expect(launchers).toEqual(new Set());
     }).pipe(Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true }))),
@@ -1631,8 +1653,20 @@ it.effect.each([LOCAL_DEVICE_HOST_ID, "ssh-fixture"])(
         Effect.provideService(HttpClient.HttpClient, http),
       );
 
+      const expectedHubDevices = hubDevices.map((device) =>
+        device.id === "emulator-5554" && hostId === LOCAL_DEVICE_HOST_ID
+          ? {
+              ...device,
+              hostId,
+              isDefault: false,
+              avdName: "Running_AVD",
+              supportsRoot: true,
+              hasPlayStore: false,
+            }
+          : { ...device, hostId },
+      );
       const incomplete = yield* service.list;
-      expect(incomplete.devices).toEqual(hubDevices.map((device) => ({ ...device, hostId })));
+      expect(incomplete.devices).toEqual(expectedHubDevices);
       expect(incomplete.hostStatuses[hostId]).toEqual({
         status: "ready",
         androidDiscoveryIncomplete: true,
@@ -1646,7 +1680,7 @@ it.effect.each([LOCAL_DEVICE_HOST_ID, "ssh-fixture"])(
       enumeration = { code: 0, stdout: "Running_AVD\r\nStopped_AVD\nStopped_AVD\n", stderr: "" };
       const recovered = yield* service.retryHost(hostId);
       expect(recovered.devices).toEqual([
-        ...hubDevices.map((device) => ({ ...device, hostId })),
+        ...expectedHubDevices,
         {
           hostId,
           id: "Stopped_AVD",
@@ -1655,6 +1689,14 @@ it.effect.each([LOCAL_DEVICE_HOST_ID, "ssh-fixture"])(
           version: "Android",
           booted: false,
           physical: false,
+          ...(hostId === LOCAL_DEVICE_HOST_ID
+            ? {
+                isDefault: false,
+                avdName: "Stopped_AVD",
+                supportsRoot: true,
+                hasPlayStore: false,
+              }
+            : {}),
         },
       ]);
       expect(recovered.hostStatuses[hostId]).toEqual({ status: "ready" });
@@ -2113,7 +2155,7 @@ describe("agent session release on close", () => {
       expect(closedSessions).toHaveLength(1);
     }),
   );
-  it.effect("releases peer claims before a close shuts down", () =>
+  it.effect("keeps peer claims until each holder closes", () =>
     Effect.gen(function* () {
       const { service, closedSessions } = yield* fixture();
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
@@ -2122,7 +2164,8 @@ describe("agent session release on close", () => {
       const session = yield* openClaim(service, threadId);
       yield* openClaim(service, other, session.deviceId);
       yield* service.close({ threadId, shutdown: true });
-      expect((yield* service.state).sessions).toHaveLength(0);
+      // The peer still holds the device, so its claim survives this thread's close.
+      expect((yield* service.state).sessions).toHaveLength(1);
       yield* service.close({ threadId: other });
       expect((yield* service.state).sessions).toHaveLength(0);
       const names = yield* Effect.forEach([threadId, other], (thread) =>

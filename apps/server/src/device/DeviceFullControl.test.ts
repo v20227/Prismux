@@ -206,15 +206,16 @@ describe("DeviceFullControl", () => {
             tool: "device_shell",
             action: "exec",
             ok: true,
-            usedRoot: true,
+            root: true,
+            durationMs: 0,
             summary: "id",
           }),
         );
         const content = yield* Effect.promise(() =>
           NodeFSP.readFile(deviceAuditLogPath(tmp), "utf8"),
         );
-        const parsed = JSON.parse(content.trim()) as { tool: string; usedRoot: boolean };
-        expect(parsed).toMatchObject({ tool: "device_shell", usedRoot: true });
+        const parsed = JSON.parse(content.trim()) as { tool: string; root: boolean };
+        expect(parsed).toMatchObject({ tool: "device_shell", root: true });
       } finally {
         yield* Effect.promise(() =>
           NodeFSP.rm(tmp, { recursive: true, force: true }).catch(() => undefined),

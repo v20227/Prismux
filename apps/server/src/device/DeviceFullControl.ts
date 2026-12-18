@@ -79,7 +79,7 @@ const resolveLocalEmulatorGrpcEndpoint = Effect.fn(
   if (existing !== null) {
     return existing;
   }
-  const port = yield* Effect.tryPromise(() => pickFreeLoopbackPort()).pipe(
+  const port = yield* Effect.promise(() => pickFreeLoopbackPort()).pipe(
     Effect.catchCause(() => Effect.succeed(null)),
   );
   if (port === null) {
@@ -232,9 +232,11 @@ export const executeDeviceShell = Effect.fn("DeviceFullControl.executeDeviceShel
       }
       const jobAction = input.params.jobAction ?? "logs";
       if (jobAction === "stop") {
-        try {
-          job.child.kill("SIGTERM");
-        } catch {}
+        yield* Effect.sync(() => {
+          try {
+            job.child.kill("SIGTERM");
+          } catch {}
+        });
         job.running = false;
         backgroundJobs.delete(job.id);
       }
@@ -274,9 +276,11 @@ export const executeDeviceShell = Effect.fn("DeviceFullControl.executeDeviceShel
       if (backgroundJobs.size >= MAX_BG_JOBS) {
         const oldest = backgroundJobs.values().next().value;
         if (oldest) {
-          try {
-            oldest.child.kill("SIGTERM");
-          } catch {}
+          yield* Effect.sync(() => {
+            try {
+              oldest.child.kill("SIGTERM");
+            } catch {}
+          });
           backgroundJobs.delete(oldest.id);
         }
       }
@@ -382,6 +386,7 @@ async function resolveApkPath(apkPathOrUrl: string): Promise<{
   if (/^https?:\/\//iu.test(apkPathOrUrl)) {
     const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "prismux-apk-"));
     const targetPath = NodePath.join(tmpDir, "package.apk");
+    // @effect-diagnostics-next-line globalFetch:off -- APK download runs in a Promise helper outside the Effect runtime.
     const response = await fetch(apkPathOrUrl, { signal: AbortSignal.timeout(120_000) });
     if (!response.ok) {
       await NodeFSP.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);

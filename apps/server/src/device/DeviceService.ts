@@ -1209,7 +1209,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               yield* ready.releaseAgentSession(name, session.deviceId);
             }
           }
-          if (shutdownTargets.length > 0) yield* releaseLaunchers(ending);
+          yield* releaseLaunchers(ending);
           if (shutdownTargets.length > 0) {
             for (const session of shutdownTargets) {
               const ready = yield* currentReadiness(session.hostId);
@@ -1642,12 +1642,14 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         const nowIso = DateTime.formatIso(yield* DateTime.now);
         return controlRegistry.getState(input.hostId, input.deviceId, nowIso);
       }),
-      assertAgentControl: (input) => controlRegistry.assertAgentCanControl(input),
+      assertAgentControl: Effect.fn("DeviceService.assertAgentControl")((input) =>
+        controlRegistry.assertAgentCanControl(input),
+      ),
       recordAgentSnapshot: Effect.fn("DeviceService.recordAgentSnapshot")(function* (input) {
         const nowIso = DateTime.formatIso(yield* DateTime.now);
         return controlRegistry.recordSnapshot(input.hostId, input.deviceId, input.threadId, nowIso);
       }),
-      appendAudit: () => Effect.void,
+      appendAudit: Effect.fn("DeviceService.appendAudit")(() => Effect.void),
       getPrivilegedConfig: settings.getSettings.pipe(
         Effect.map((current) => ({
           allowRemoteDevicePrivilegedControl: current.allowRemoteDevicePrivilegedControl,

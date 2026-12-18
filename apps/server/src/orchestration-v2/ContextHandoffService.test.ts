@@ -322,7 +322,7 @@ it.effect("embeds thread workspace & Git checkpoint context into provider handof
         worktreePath: "/repo/wt-1",
         checkpoints: [
           {
-            files: [{ path: "src/app.ts", kind: "modified", additions: 400, deletions: 50 }],
+            files: [{ path: "src/app.ts", additions: 400, deletions: 50 }],
             filesTotal: { count: 14, additions: 10_500, deletions: 420 },
           },
         ],

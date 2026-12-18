@@ -2609,7 +2609,7 @@ describe("isSnoozed", () => {
         autoArchiveAfterDays: null,
       }),
     ).toBe(false);
-    // Pinned, forced-open, unsettled, and Chief Secretary threads must never auto-archive.
+    // Pinned, forced-active, unsettled, and Chief Secretary threads must never auto-archive.
     expect(
       ThreadSettlementService.resolveSettledThreadAutoArchive({
         thread: shell({ settledOverride: "settled", settledAt: at(-5 * DAY_MS), pinnedAt: at(-1) }),
@@ -2619,7 +2619,7 @@ describe("isSnoozed", () => {
     ).toBe(false);
     expect(
       ThreadSettlementService.resolveSettledThreadAutoArchive({
-        thread: shell({ settledOverride: "open", settledAt: at(-5 * DAY_MS) }),
+        thread: shell({ settledOverride: "active", settledAt: at(-5 * DAY_MS) }),
         nowMs: NOW_MS,
         autoArchiveAfterDays: 2,
       }),

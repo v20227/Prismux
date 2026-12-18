@@ -261,6 +261,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.deviceBootstrapInspect]: "device",
   [WS_METHODS.deviceSetControl]: "device",
   [WS_METHODS.deviceLogs]: "device",
+  [WS_METHODS.deviceManage]: "device",
   [WS_METHODS.subscribeDeviceState]: "device",
   [WS_METHODS.subscribeServerConfig]: "server",
   [WS_METHODS.subscribeServerLifecycle]: "server",
