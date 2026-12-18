@@ -327,7 +327,18 @@ export function materializeReplayTranscriptRuntimeInstructions(
           ...entry,
           frame: {
             ...frame,
-            params: { ...frame.params, prompt: [...prompt, { type: "text", text: expected }] },
+            params: {
+              ...frame.params,
+              prompt: [
+                ...prompt,
+                {
+                  type: "text",
+                  // ACP registry turns add runtime-policy suffixes (e.g. the plan
+                  // artifact dir) that this generated block does not reproduce.
+                  text: harness === "acpRegistry" ? `${expected}<any>` : expected,
+                },
+              ],
+            },
           },
         };
       }

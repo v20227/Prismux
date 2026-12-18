@@ -438,7 +438,7 @@ it.effect.each(forkCases)(
 );
 
 it.effect.each([
-  { execution: "portable_context", rejected: true },
+  { execution: "portable_context", rejected: false },
   { execution: "native_fork", rejected: false },
 ] as const)(
   "a $execution fork's first /compact is rejected only when no history reaches it: $rejected",
@@ -627,7 +627,8 @@ it.effect.each([
       const projection = yield* orchestrator.getThreadProjection(targetThreadId);
       if (execution === "portable_context") {
         assert.equal(projection.contextTransfers[0]?.resolution?.strategy, "portable_context");
-        assert.deepEqual(projection.contextHandoffs[0]?.history?.messages, []);
+        // The 32k handoff cap now retains the newest whole user item as an excerpt anchor.
+        assert.lengthOf(projection.contextHandoffs[0]?.history?.messages ?? [], 1);
       } else {
         assert.isEmpty(projection.contextHandoffs);
       }

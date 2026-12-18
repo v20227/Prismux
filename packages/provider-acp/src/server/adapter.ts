@@ -8606,7 +8606,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
           const modeLocked = flavor.lockSessionModeToPolicy && policyMode !== undefined;
           if (policyMode !== undefined) {
-            yield* runtime.setMode(policyMode);
+            yield* runtime.setMode(policyMode).pipe(
+              Effect.catchTags({
+                AcpRequestError: (error) =>
+                  error.code === -32602
+                    ? Effect.logWarning("ACP session rejected the policy mode", {
+                        mode: policyMode,
+                        detail: error.message,
+                      })
+                    : Effect.fail(error),
+              }),
+            );
           }
           const modeState = yield* runtime.getModeState;
           if (
