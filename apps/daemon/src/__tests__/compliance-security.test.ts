@@ -207,6 +207,8 @@ test("P1-5 DEFAULT_UPDATE_POLICY.autoCheckEnabled defaults to false and AppUpdat
   };
 
   const updater = new AppUpdater({
+    platform: "win32",
+    arch: "x64",
     currentVersion: "0.2.3-rc.2",
     dataDir: makeTempDir("prismux-p1-5-"),
     githubApiBase: mockServer.baseUrl,
@@ -439,6 +441,8 @@ test("P1-2 WallpaperMediaService enforces validated CORS allowlist (never *) acr
 test("P1-6 AppUpdater enforces HTTPS-only, customGhProxyPrefix HTTPS validation, redirect host allowlist, no downgrade, and cross-origin header stripping", async () => {
   const dataDir = makeTempDir("prismux-p1-6-net-");
   const prodUpdater = new AppUpdater({
+    platform: "win32",
+    arch: "x64",
     currentVersion: "0.2.3-rc.2",
     dataDir,
   });
@@ -762,6 +766,8 @@ test(
 
     // (a) Missing volume hash fails closed BEFORE any 7za invocation (even with bogus 7za path!)
     const updaterMissing = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.2.3-rc.2",
       dataDir: makeTempDir("prismux-p1-6-missingvol-"),
       sevenZipPath: sevenZip,
@@ -779,6 +785,8 @@ test(
 
     // (b) Tampered .7z.002 volume fails with UpdateIntegrityError BEFORE 7za runs & wipes workDir
     const updaterTamper = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.2.3-rc.2",
       dataDir: makeTempDir("prismux-p1-6-tampervol-"),
       sevenZipPath: sevenZip,
@@ -801,6 +809,8 @@ test(
 
     // (c) Multi-file 7z archive is rejected by `7za l -slt` precheck BEFORE extraction & wipes workDir
     const updaterMulti = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.2.3-rc.2",
       dataDir: makeTempDir("prismux-p1-6-multifile-"),
       sevenZipPath: sevenZip,

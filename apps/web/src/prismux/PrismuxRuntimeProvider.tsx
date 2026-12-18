@@ -1,7 +1,6 @@
 import {
   DEFAULT_APPEARANCE_CONFIG,
   DEFAULT_REASONING_SLIDER_CONFIG,
-  DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
   DEFAULT_THINKING_INDICATOR_CONFIG,
   THINKING_GIF_MAX_STORED_BYTES,
   applyPrismuxAppearanceToDocument,
@@ -24,7 +23,6 @@ import {
   refreshSeasonalClock,
   updateSeasonalAtmosphereConfig,
 } from "./seasonal/seasonalSceneBridge";
-import { SeasonalControlPanelDialog } from "./seasonal/SeasonalControlPanelDialog";
 import {
   createBlobUrlRegistry,
   createDefaultSettings,
@@ -1773,20 +1771,23 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
   );
 
   const navigateToSettings = useCallback(
-    (section: WallpaperSettingsTabId | "") => {
-      const targetPath = section === "appearance" ? "/settings/appearance" : "/settings/wallpaper";
-      const search = section && section !== "appearance" ? ({ tab: section } as never) : undefined;
+    (section: WallpaperSettingsTabId | "extensions" | "") => {
+      const isAppearanceTarget = section === "appearance" || section === "extensions";
+      const targetPath = isAppearanceTarget ? "/settings/appearance" : "/settings/wallpaper";
+      const hash = section === "extensions" ? "appearance-extensions" : undefined;
+      const search = section && !isAppearanceTarget ? ({ tab: section } as never) : undefined;
       if (router) {
         void router.navigate({
           to: targetPath as never,
           ...(search ? { search } : {}),
+          ...(hash ? { hash } : {}),
         });
         return;
       }
       if (typeof window !== "undefined") {
-        const query =
-          section && section !== "appearance" ? `?tab=${encodeURIComponent(section)}` : "";
-        window.location.hash = `#${targetPath}${query}`;
+        const query = section && !isAppearanceTarget ? `?tab=${encodeURIComponent(section)}` : "";
+        const hashSuffix = hash ? `#${hash}` : "";
+        window.location.hash = `#${targetPath}${query}${hashSuffix}`;
       }
     },
     [router],
@@ -2372,12 +2373,6 @@ export function PrismuxRuntimeProvider({ router, children }: PrismuxRuntimeProvi
                   mirror={telemetryMirror}
                 >
                   {children}
-                  <SeasonalControlPanelDialog
-                    config={appearance.seasonalAtmosphere ?? DEFAULT_SEASONAL_ATMOSPHERE_CONFIG}
-                    onChange={(seasonalAtmosphere) => {
-                      void setAppearance((prev) => ({ ...prev, seasonalAtmosphere }));
-                    }}
-                  />
                 </PrismuxTelemetryProvider>
               </PrismuxRuntimeContextBridge>
             </PrismuxChiefSlotContext.Provider>

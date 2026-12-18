@@ -15,7 +15,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import * as ThreadUndo from "@prismux/client-runtime/state/thread-undo";
 
-export const THREAD_UNDO_NOTICE_TTL_MS = 5_000;
+export const THREAD_UNDO_NOTICE_TTL_MS = 6_000;
 
 export type ThreadUndoNoticeAction = "Settled" | "Snoozed" | "Unpinned" | "Archived" | "Discarded";
 

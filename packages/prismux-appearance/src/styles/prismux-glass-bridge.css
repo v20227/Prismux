@@ -1941,14 +1941,16 @@ html.dark[data-pmx-glass="1"]
     [data-slot="select-popup"] > [data-pmx-glass-zone="overlays"],
     [data-slot="combobox-positioner"] > .dropdown-glass,
     [data-slot="autocomplete-positioner"] > .dropdown-glass,
-    [data-slot="menu-popup"]:not([data-pmx-overlay-shell])
+    [data-slot="menu-popup"]:not([data-pmx-overlay-shell]),
+    [data-slot="tooltip-popup"]:not([data-pmx-overlay-shell])
   ),
 html[data-pmx-theme="dark"][data-pmx-glass="1"]
   :is(
     [data-slot="select-popup"] > [data-pmx-glass-zone="overlays"],
     [data-slot="combobox-positioner"] > .dropdown-glass,
     [data-slot="autocomplete-positioner"] > .dropdown-glass,
-    [data-slot="menu-popup"]:not([data-pmx-overlay-shell])
+    [data-slot="menu-popup"]:not([data-pmx-overlay-shell]),
+    [data-slot="tooltip-popup"]:not([data-pmx-overlay-shell])
   ) {
   background: color-mix(
     in srgb,
@@ -1967,14 +1969,16 @@ html:not(.dark)[data-pmx-glass="1"]
     [data-slot="select-popup"] > [data-pmx-glass-zone="overlays"],
     [data-slot="combobox-positioner"] > .dropdown-glass,
     [data-slot="autocomplete-positioner"] > .dropdown-glass,
-    [data-slot="menu-popup"]:not([data-pmx-overlay-shell])
+    [data-slot="menu-popup"]:not([data-pmx-overlay-shell]),
+    [data-slot="tooltip-popup"]:not([data-pmx-overlay-shell])
   ),
 html[data-pmx-theme="light"][data-pmx-glass="1"]
   :is(
     [data-slot="select-popup"] > [data-pmx-glass-zone="overlays"],
     [data-slot="combobox-positioner"] > .dropdown-glass,
     [data-slot="autocomplete-positioner"] > .dropdown-glass,
-    [data-slot="menu-popup"]:not([data-pmx-overlay-shell])
+    [data-slot="menu-popup"]:not([data-pmx-overlay-shell]),
+    [data-slot="tooltip-popup"]:not([data-pmx-overlay-shell])
   ) {
   background: color-mix(
     in srgb,

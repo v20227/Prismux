@@ -12,7 +12,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { checkPiProviderStatus } from "./status.ts";
+import { buildInitialPiProviderSnapshot, checkPiProviderStatus } from "./status.ts";
 
 const encoder = new TextEncoder();
 const decodeRpcRequest = Schema.decodeSync(
@@ -555,5 +555,63 @@ describe("PiProvider", () => {
         ],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps Pi instance text generation available for API-key models when active default model is Google subscription",
+    () =>
+      Effect.gen(function* () {
+        const spawner = yield* piDiscoverySpawner(
+          {
+            models: [
+              { provider: "google-ai-ultra", id: "gemini-3.1-pro-preview" },
+              { provider: "anthropic", id: "claude-sonnet-4" },
+            ],
+          },
+          {
+            models: [
+              { provider: "google-ai-ultra", id: "gemini-3.1-pro-preview" },
+              { provider: "anthropic", id: "claude-sonnet-4" },
+            ],
+          },
+          Effect.void,
+          { state: { model: { provider: "google-ai-ultra", id: "gemini-3.1-pro-preview" } } },
+        );
+        const snapshot = yield* checkPiProviderStatus(settings, {}).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        assert.equal(snapshot.status, "ready");
+        assert.equal(snapshot.auth.status, "authenticated");
+        assert.equal(snapshot.supportsTextGeneration, undefined);
+        assert.deepEqual(
+          snapshot.models.map((model) => [model.slug, model.supportsTextGeneration]),
+          [
+            ["default", undefined],
+            ["google-ai-ultra/gemini-3.1-pro-preview", false],
+            ["anthropic/claude-sonnet-4", undefined],
+          ],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "advertises built-in Pi /compact in initial snapshot and when RPC discovery fails",
+    () =>
+      Effect.gen(function* () {
+        const initial = yield* buildInitialPiProviderSnapshot(settings);
+        assert.include(
+          initial.slashCommands.map((command) => command.name),
+          "compact",
+        );
+
+        const failingSpawner = yield* piDiscoverySpawner({ models: [{ provider: "invalid" }] });
+        const fallback = yield* checkPiProviderStatus(settings, {}).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner),
+        );
+        assert.include(
+          fallback.slashCommands.map((command) => command.name),
+          "compact",
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

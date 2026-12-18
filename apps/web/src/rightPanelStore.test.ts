@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@prismux/client-runtime/environment";
-import { EnvironmentId, RunId, ThreadId } from "@prismux/core-contracts";
+import { EnvironmentId, PlanId, RunId, ThreadId } from "@prismux/core-contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
@@ -772,7 +772,6 @@ describe("rightPanelStore", () => {
   });
 
   it.each([
-    { kind: "plan", isOpen: true },
     { kind: "agents", isOpen: true },
     { kind: "agents", isOpen: false },
   ])("drops $kind with isOpen=$isOpen and falls back", ({ kind, isOpen }) => {
@@ -805,6 +804,29 @@ describe("rightPanelStore", () => {
           isOpen,
           activeSurfaceId: "diff",
           surfaces: [{ id: "diff", kind: "diff" }],
+        },
+      },
+      threadPanelVisibilityByThreadKey: {},
+    });
+  });
+
+  it("preserves persisted plan surface when valid", () => {
+    expect(
+      migratePersistedRightPanelState({
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "plan",
+            surfaces: [{ id: "plan", kind: "plan" }],
+          },
+        },
+      }),
+    ).toEqual({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "plan",
+          surfaces: [{ id: "plan", kind: "plan" }],
         },
       },
       threadPanelVisibilityByThreadKey: {},
@@ -1739,5 +1761,45 @@ describe("rightPanelStore", () => {
     expect(reopenedA.activeSurfaceId).toBe("agent-aux");
     expect(reopenedA.agentAuxUserClosed).toBeUndefined();
     expect(reopenedA.dismissedAgentAuxEntityIds).toEqual(["acp-delegated:sub-persist-1"]);
+  });
+
+  it("auto-opens right-sidebar Plan panel once per planId, respects user dismissal, and allows manual reopen or new plan auto-open", () => {
+    const store = useRightPanelStore.getState();
+    const plan1 = PlanId.make("plan-1");
+    const plan2 = PlanId.make("plan-2");
+
+    expect(store.openPlan(refA, { planId: plan1, title: "Refactor Plan" }, true)).toBe(true);
+    let state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.isOpen).toBe(true);
+    expect(state.activeSurfaceId).toBe("plan");
+    expect(state.surfaces).toEqual([
+      { id: "plan", kind: "plan", planId: plan1, title: "Refactor Plan" },
+    ]);
+    expect(state.autoOpenedPlanIds).toEqual(["plan-1"]);
+
+    // Second automatic trigger for the same planId is ignored
+    expect(store.openPlan(refA, { planId: plan1, title: "Refactor Plan" }, true)).toBe(false);
+
+    // User closes the plan surface -> plan-1 is recorded in dismissedPlanIds
+    store.closeSurface(refA, "plan");
+    state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.isOpen).toBe(false);
+    expect(state.dismissedPlanIds).toEqual(["plan-1"]);
+    expect(store.openPlan(refA, { planId: plan1, title: "Refactor Plan" }, true)).toBe(false);
+
+    // Manual reopen clears dismissal for plan-1
+    expect(store.openPlan(refA, { planId: plan1, title: "Refactor Plan" }, false)).toBe(true);
+    state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.isOpen).toBe(true);
+    expect(state.activeSurfaceId).toBe("plan");
+
+    // A brand-new planId auto-opens and updates the plan tab cleanly
+    store.close(refA);
+    expect(store.openPlan(refA, { planId: plan2, title: "Second Plan" }, true)).toBe(true);
+    state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.isOpen).toBe(true);
+    expect(state.surfaces).toEqual([
+      { id: "plan", kind: "plan", planId: plan2, title: "Second Plan" },
+    ]);
   });
 });

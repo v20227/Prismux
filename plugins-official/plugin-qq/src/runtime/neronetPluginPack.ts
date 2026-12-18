@@ -25,6 +25,7 @@ import {
 import type { NeroNetRuntimeManager } from "./neronetManager.js";
 import { NERONET_ATTRIBUTION, NERONET_VERSION, type QqRuntimeMode } from "./types.js";
 import { buildWslWorkdirGuardLines, execWslBashScript } from "./wslExec.js";
+import { resolveLinuxNativeWorkdirPath } from "./linuxHostExec.js";
 
 export type NeroNetPanelPosition = "top" | "sidebar" | "bottom";
 
@@ -360,7 +361,8 @@ export function loadNeroNetPackConfig(
       lastDeployedMode:
         raw["lastDeployedMode"] === "win-local" ||
         raw["lastDeployedMode"] === "win-isolated" ||
-        raw["lastDeployedMode"] === "wsl-linux"
+        raw["lastDeployedMode"] === "wsl-linux" ||
+        raw["lastDeployedMode"] === "linux-native"
           ? raw["lastDeployedMode"]
           : null,
       lastDeployedTarget:
@@ -573,6 +575,10 @@ function resolveWindowsNeroNetDirs(options: {
   neronetWinDir?: string;
   isolatedDataDir?: string;
 }): { installDir: string; dataDir: string } {
+  if (options.mode === "linux-native") {
+    const installDir = join(resolveLinuxNativeWorkdirPath(".prismux-qq-linux"), "neronet");
+    return { installDir, dataDir: join(installDir, "data") };
+  }
   const runtimeDir = options.runtimeDataDir?.trim()
     ? resolve(options.runtimeDataDir.trim())
     : resolve(options.pluginDataDir, "runtime-data");

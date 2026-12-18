@@ -28,11 +28,15 @@ import {
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
+  type ServerProviderSkill,
+  type ServerProviderSlashCommand,
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
   RuntimeMode,
 } from "@prismux/core-contracts";
+import { evaluateSlashCommandSubmission } from "./slashCommandPolicy";
+import { parseCompactSlashCommand } from "./compaction.logic";
 import { deriveThreadTitleSeed } from "@prismux/client-runtime/operations";
 import { wasBootstrapThreadDeleted } from "@prismux/client-runtime/errors";
 import {
@@ -108,6 +112,7 @@ import {
   multipleModelSendBlock,
   referencedThreadContexts,
 } from "./composerSend.logic";
+import { parsePlanSlashCommand, resolveEffectiveTurnInteractionMode } from "./planReview.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
 import {
@@ -287,12 +292,16 @@ interface ComposerSendInput {
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
   readonly setKeepFullHistory: (threadKey: string, keep: boolean) => void;
   readonly anchorNewTurn: TimelineFollow["anchorNewTurn"];
-  readonly acknowledgeActiveThreadWoke: () => void;
   /** Resolves true once the side chat started and got the message. */
   readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
-  readonly onUndoLastTurn?: (() => boolean) | undefined;
+  readonly compactDisabled?: boolean | undefined;
+  readonly onCompactContext?: ((instructions?: string) => void) | undefined;
+  readonly onActivatePlanMode?: (() => void) | undefined;
+  readonly selectedProviderDisplayName?: string | undefined;
+  readonly selectedProviderSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | undefined;
+  readonly selectedProviderSkills?: ReadonlyArray<ServerProviderSkill> | undefined;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
@@ -380,10 +389,14 @@ export function useComposerSend(input: ComposerSendInput) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
-    acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
-    onUndoLastTurn,
+    compactDisabled = false,
+    onCompactContext,
+    onActivatePlanMode,
+    selectedProviderDisplayName,
+    selectedProviderSlashCommands = [],
+    selectedProviderSkills = [],
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -443,23 +456,6 @@ export function useComposerSend(input: ComposerSendInput) {
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
-    if (
-      !directAnnotation &&
-      !queuedRunEdit.isEditing &&
-      !draftHasNonPromptContent(composerDraftTarget) &&
-      countPreparingComposerImages(composerTargetKey(composerDraftTarget)) === 0 &&
-      onUndoLastTurn !== undefined &&
-      /^\/(?:undo|rewind)$/i.test(promptAtSend.trim())
-    ) {
-      if (onUndoLastTurn()) {
-        setComposerDraftPrompt(composerDraftTarget, "");
-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          promptRef.current = "";
-          composerRef.current?.resetCursorState();
-        }
-      }
-      return;
-    }
     if (
       usageLimitsOffered &&
       usageLimitsKey !== null &&
@@ -987,6 +983,68 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       return;
     }
+    const compactCommand =
+      composerHoldsOnlyText && multipleModelSelections === null
+        ? parseCompactSlashCommand(trimmed)
+        : null;
+    if (compactCommand !== null && onCompactContext) {
+      if (compactDisabled) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Nothing to compact yet")),
+            description: m(msg("Send a message first before compacting context with /compact.")),
+          }),
+        );
+        return;
+      }
+      clearComposerDraftContent(composerDraftTarget);
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      onCompactContext(compactCommand.instructions);
+      return;
+    }
+    const barePlanCommand =
+      composerHoldsOnlyText && multipleModelSelections === null
+        ? parsePlanSlashCommand(trimmed)
+        : null;
+    if (
+      barePlanCommand !== null &&
+      barePlanCommand.instructions.length === 0 &&
+      onActivatePlanMode !== undefined
+    ) {
+      clearComposerDraftContent(composerDraftTarget);
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
+      onActivatePlanMode();
+      return;
+    }
+    if (composerHoldsOnlyText && multipleModelSelections === null) {
+      const slashVerdict = evaluateSlashCommandSubmission({
+        text: trimmed,
+        driverKind: ctxSelectedProvider,
+        providerDisplayName: selectedProviderDisplayName,
+        advertisedSlashCommands: selectedProviderSlashCommands,
+        advertisedSkillNames: selectedProviderSkills.map((skill) => skill.name),
+        freshSessionAvailable,
+        compactAvailable: !compactDisabled,
+        resolve: m,
+      });
+      if (slashVerdict.blocked) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: slashVerdict.title,
+            description: slashVerdict.description,
+          }),
+        );
+        return;
+      }
+    }
     // Read once: an arm made while this send is in flight belongs to the next message.
     const freshArm = freshSessionAvailable ? readFreshSessionArm(routeThreadKey) : undefined;
     if (!hasSendableContent) {
@@ -1015,10 +1073,15 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
-    // Follow-up turns inside a BTW side-question tab remain strictly read-only (`approval-required`)
-    // and carry the invisible read-only BTW system guardrail while keeping `message.text` clean.
+    // Follow-up turns inside a BTW side-question tab inherit the active/parent permission ceiling
+    // and attach the invisible BTW context guardrail while keeping `message.text` clean.
     const isBtwThread = isBtwSideThread(activeThread);
     const effectiveRuntimeMode = isBtwThread ? resolveBtwRuntimeMode(runtimeMode) : runtimeMode;
+    const effectiveInteractionMode = resolveEffectiveTurnInteractionMode({
+      prompt: trimmed,
+      threadInteractionMode: activeThread.interactionMode,
+      isBtwThread,
+    });
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
       prompt: promptForSend,
@@ -1506,7 +1569,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode: effectiveRuntimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: effectiveInteractionMode,
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;
@@ -1563,7 +1626,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       title,
                       modelSelection: threadCreateModelSelection,
                       runtimeMode: effectiveRuntimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
+                      interactionMode: effectiveInteractionMode,
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
@@ -1599,7 +1662,7 @@ export function useComposerSend(input: ComposerSendInput) {
         boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
       );
       const btwWireContext = isBtwThread
-        ? attachBtwReadOnlyGuardrailContext(wireContext)
+        ? attachBtwReadOnlyGuardrailContext(wireContext, { runtimeMode: effectiveRuntimeMode })
         : wireContext;
       const sendCollaborators =
         sendCtx.collaborators ??
@@ -1628,7 +1691,7 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode: effectiveRuntimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: effectiveInteractionMode,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
@@ -1675,7 +1738,6 @@ export function useComposerSend(input: ComposerSendInput) {
         if (turnUsesAttachmentUploads) {
           releaseDraftAttachments(composerAttachmentsSnapshot);
         }
-        acknowledgeActiveThreadWoke();
         // A draft still on screen finalizes once its thread route takes over.
         if (sentDraftThreadRef) {
           if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
@@ -1747,8 +1809,6 @@ export function useComposerSend(input: ComposerSendInput) {
             description: hasText
               ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
               : m(msg("Your new draft was kept.")),
-            // The toast holds the only trace of the failed message, so it stays until dismissed.
-            timeout: 0,
             data: { hideCopyButton: true },
             ...(hasText
               ? {

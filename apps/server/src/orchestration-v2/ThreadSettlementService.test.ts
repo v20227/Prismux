@@ -2578,4 +2578,104 @@ describe("isSnoozed", () => {
       ]);
     }),
   );
+
+  it("evaluates resolveSettledThreadAutoArchive with default 2-day threshold and safety guards", () => {
+    const settledThreeDaysAgo = shell({
+      settledOverride: "settled",
+      settledAt: at(-3 * DAY_MS),
+    });
+    const settledOneDayAgo = shell({
+      settledOverride: "settled",
+      settledAt: at(-1 * DAY_MS),
+    });
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: settledThreeDaysAgo,
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: 2,
+      }),
+    ).toBe(true);
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: settledOneDayAgo,
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: 2,
+      }),
+    ).toBe(false);
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: settledThreeDaysAgo,
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: null,
+      }),
+    ).toBe(false);
+    // Pinned, forced-open, unsettled, and Chief Secretary threads must never auto-archive.
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: shell({ settledOverride: "settled", settledAt: at(-5 * DAY_MS), pinnedAt: at(-1) }),
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: 2,
+      }),
+    ).toBe(false);
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: shell({ settledOverride: "open", settledAt: at(-5 * DAY_MS) }),
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: 2,
+      }),
+    ).toBe(false);
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: shell({ settledOverride: null, settledAt: null }),
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: 2,
+      }),
+    ).toBe(false);
+    expect(
+      ThreadSettlementService.resolveSettledThreadAutoArchive({
+        thread: settledThreeDaysAgo,
+        isChiefWorkspace: true,
+        nowMs: NOW_MS,
+        autoArchiveAfterDays: 2,
+      }),
+    ).toBe(false);
+  });
+
+  it.effect(
+    "dispatches thread.archive for settled threads past sidebarAutoArchiveSettledAfterDays",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const oldSettledThread = makeThread("settled-thread-archive", {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe("2026-08-25T09:00:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-08-25T09:00:00.000Z"),
+          status: "completed",
+        });
+        const recentSettledThread = makeThread("settled-thread-keep", {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe("2026-08-27T18:00:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-08-27T18:00:00.000Z"),
+          status: "completed",
+        });
+        const harness = yield* makeHarness({
+          snapshot: makeSnapshot([oldSettledThread, recentSettledThread]),
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sidebarAutoArchiveSettledAfterDays: 2,
+          },
+        });
+        yield* Effect.gen(function* () {
+          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(reactor, harness.activation, harness.snapshotReads);
+        }).pipe(Effect.provide(harness.layer));
+        const dispatched = yield* Ref.get(harness.commands);
+        expect(dispatched).toEqual([
+          expect.objectContaining({
+            type: "thread.archive",
+            threadId: oldSettledThread.id,
+          }),
+        ]);
+      }),
+  );
 });

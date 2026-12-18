@@ -376,6 +376,7 @@ export function createQuestionHistoryProjector<
 export interface ChildThreadApproval {
   readonly thread: ScopedThreadRef;
   readonly title: string;
+  readonly sourceKind?: "side-chat" | "subagent" | undefined;
   readonly approval: ThreadPendingApproval;
 }
 
@@ -391,10 +392,13 @@ export function createChildThreadApprovalsAtom(input: {
       const next = get(input.childThreadInputsAtom(parseThreadKey(key))).flatMap((child) => {
         if (!child.hasPendingApprovals) return [];
         const thread = { environmentId: child.environmentId, threadId: child.id };
+        const sourceKind: "side-chat" | "subagent" =
+          child.lineage?.sideChat === true ? "side-chat" : "subagent";
         // Only children asking for approval need a detail subscription.
         return (get(input.pendingRequestsAtom(thread))?.approvals ?? []).map((approval) => ({
           thread,
           title: child.title,
+          sourceKind,
           approval,
         }));
       });

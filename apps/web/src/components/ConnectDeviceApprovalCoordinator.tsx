@@ -139,6 +139,7 @@ function ConnectDeviceRequestToasts({
           },
         },
         data: {
+          category: "approval",
           hideCopyButton: true,
           secondaryActionProps: {
             children: m(msg("Deny")),

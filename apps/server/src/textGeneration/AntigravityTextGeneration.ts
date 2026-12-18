@@ -61,7 +61,10 @@ type AntigravityTextRuntime = Pick<
 >;
 
 export const ANTIGRAVITY_WAIVER_REQUIRED_DETAIL =
-  "Antigravity automated text generation is locked by default (ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED). Sign the Subscription Risk Waiver and enable controlled Antigravity mode in Settings → Providers (/settings/providers#subscription-risk-waiver), or choose another text generation model." as const;
+  "Antigravity automated text generation is locked by default (ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED / ERR_TITLE_GEN_AGY_WAIVER_REQUIRED). Sign the Subscription Risk Waiver and enable controlled Antigravity mode in Settings → Providers (/settings/providers#subscription-risk-waiver), or choose another text generation model." as const;
+
+export const ANTIGRAVITY_PROFILE_HOOKS_OR_MCP_DETAIL =
+  "ERR_TITLE_GEN_AGY_PROFILE_HOOKS_OR_MCP: Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model." as const;
 
 export interface AntigravitySubscriptionWaiverLookupOptions {
   readonly waiverFilePath?: string;
@@ -254,8 +257,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
         if (!(yield* available)) {
           return yield* new TextGenerationError({
             operation,
-            detail:
-              "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model.",
+            detail: ANTIGRAVITY_PROFILE_HOOKS_OR_MCP_DETAIL,
           });
         }
 

@@ -14,6 +14,7 @@ import * as HostProcess from "@prismux/core-shared/HostProcess";
 import {
   applyPreferredCodexDefaultModel,
   buildCodexInitializeParams,
+  CODEX_NATIVE_SLASH_COMMANDS,
   codexAppServerEnvironment,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
@@ -490,4 +491,14 @@ it("identifies Codex app-server initialize handshake with native Codex CLI clien
   assert.strictEqual(params.clientInfo.title, "Codex CLI");
   assert.strictEqual(typeof params.clientInfo.version, "string");
   assert.ok(params.clientInfo.version.length > 0);
+});
+
+it("advertises Codex app-server native slash commands including /review", () => {
+  assert.deepStrictEqual(
+    CODEX_NATIVE_SLASH_COMMANDS.map((command) => command.name),
+    ["compact", "review", "goal", "feedback"],
+  );
+  const reviewCommand = CODEX_NATIVE_SLASH_COMMANDS.find((command) => command.name === "review");
+  assert.ok(reviewCommand?.description && reviewCommand.description.length > 0);
+  assert.ok(reviewCommand?.input?.hint && reviewCommand.input.hint.includes("--base"));
 });

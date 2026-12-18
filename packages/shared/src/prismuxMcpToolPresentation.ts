@@ -391,6 +391,21 @@ const PRISMUX_MCP_TOOLS: Readonly<Record<string, PrismuxMcpToolDefinition>> = {
     "device",
     "device",
   ),
+  device_inspect: tool(
+    ["Inspect", "Inspecting", "Inspected", "device UI, logs, or apps"],
+    "device",
+    "device",
+  ),
+  device_act: tool(
+    ["Control", "Controlling", "Controlled", "the mobile device"],
+    "device",
+    "device",
+  ),
+  device_record: tool(
+    ["Record", "Recording", "Recorded", "the mobile device screen"],
+    "device",
+    "device",
+  ),
   device_close: tool(["Close", "Closing", "Closed", "a device"], "device", "device"),
   run_scheduled_task_now: tool(
     ["Run", "Running", "Requested a run of", "a scheduled task"],

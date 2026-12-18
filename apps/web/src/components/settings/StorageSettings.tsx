@@ -1,5 +1,7 @@
 import {
+  resolveEffectiveArtifactLocationMode,
   resolveEffectiveWorktreeLocationMode,
+  type ArtifactLocationMode,
   type StorageCleanupReport,
   type StorageCleanupSettings,
   type WorktreeCleanupRules,
@@ -76,16 +78,16 @@ export function WorktreesDirectoryRow() {
     mixed || effectiveMode !== "project-sibling" || settings.worktreesDirectory !== "";
 
   const modeLabels: Record<WorktreeLocationMode, string> = {
-    "project-sibling": gt("Project sibling folder (Recommended)"),
+    "project-sibling": gt("Project sibling .prismux folder (Recommended)"),
     "project-inside": gt("Inside project folder (.prismux/worktrees)"),
-    "prismux-home": gt("Prismux home folder (~/.prismux/worktrees)"),
+    "prismux-home": gt("Prismux data directory (~/.prismux/worktrees)"),
     custom: gt("Custom fixed folder"),
   };
 
   const modeDescription =
     effectiveMode === "project-sibling"
       ? gt(
-          "Creates new worktrees in a .prismux-worktrees folder beside each project on the same drive. Existing worktrees stay where they are.",
+          "Creates new worktrees in a sibling .prismux/worktrees folder beside each project on the same drive (keeps C: clean). Existing worktrees stay intact.",
         )
       : effectiveMode === "project-inside"
         ? gt(
@@ -93,10 +95,10 @@ export function WorktreesDirectoryRow() {
           )
         : effectiveMode === "prismux-home"
           ? gt(
-              "Creates all new worktrees in the legacy Prismux home directory (~/.prismux/worktrees).",
+              "Stores all new worktrees inside the central Prismux data directory (~/.prismux/worktrees).",
             )
           : gt(
-              "Stores all new worktrees in one fixed absolute folder on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are.",
+              "Stores all new worktrees in one fixed absolute folder on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay intact.",
             );
 
   return (
@@ -176,6 +178,135 @@ export function WorktreesDirectoryRow() {
                   const value = event.target.value.trim();
                   if (edited.current && (mixed || value !== settings.worktreesDirectory))
                     updateSettings({ worktreeLocationMode: "custom", worktreesDirectory: value });
+                  edited.current = false;
+                }}
+              />
+            </div>
+          </div>
+        ) : null}
+      </AnimatedHeight>
+    </div>
+  );
+}
+
+export function ArtifactsDirectoryRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const { targets } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["artifactLocationMode", "artifactsDirectory"]);
+  const edited = useRef(false);
+  const draft = useRef("");
+  const scopeKey = targets.map((target) => target.environmentId).join(",");
+  const effectiveMode: ArtifactLocationMode = resolveEffectiveArtifactLocationMode(settings);
+  const showCustomInput = !mixed && effectiveMode === "custom";
+  const isModified =
+    mixed || effectiveMode !== "project-sibling" || settings.artifactsDirectory !== "";
+
+  const modeLabels: Record<ArtifactLocationMode, string> = {
+    "project-sibling": gt("Project sibling .prismux folder (Recommended)"),
+    "project-inside": gt("Inside project folder (.prismux/artifacts)"),
+    "prismux-home": gt("Prismux data directory (~/.prismux/artifacts)"),
+    custom: gt("Custom fixed folder"),
+  };
+
+  const modeDescription =
+    effectiveMode === "project-sibling"
+      ? gt(
+          "Saves Implementation Plans, Walkthroughs, browser/device recordings, screenshots, and pulled device files in a sibling .prismux/artifacts folder beside each project on the same drive (keeps C: and Git working tree clean).",
+        )
+      : effectiveMode === "project-inside"
+        ? gt(
+            "Saves Implementation Plans, Walkthroughs, recordings, screenshots, and pulled device files inside the project's .prismux/artifacts folder and automatically excludes it via .git/info/exclude.",
+          )
+        : effectiveMode === "prismux-home"
+          ? gt(
+              "Stores all Plans, Walkthroughs, recordings, screenshots, and pulled device files inside the central Prismux data directory (~/.prismux/artifacts).",
+            )
+          : gt(
+              "Stores all Plans, Walkthroughs, recordings, screenshots, and pulled device files in one fixed absolute folder on any drive, such as D:\\prismux-artifacts.",
+            );
+
+  return (
+    <div className="flex flex-col">
+      <SettingsRow
+        {...setting("storage-artifacts-location")}
+        description={modeDescription}
+        serverScoped
+        settingKeys={["artifactLocationMode", "artifactsDirectory"]}
+        resetAction={
+          isModified ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset plan and artifact location to default")}
+              onClick={() => updateSettings({ artifactLocationMode: null, artifactsDirectory: "" })}
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={mixed ? "" : effectiveMode}
+            onValueChange={(value) => {
+              if (
+                value !== "project-sibling" &&
+                value !== "project-inside" &&
+                value !== "prismux-home" &&
+                value !== "custom"
+              ) {
+                return;
+              }
+              if (value === "custom") {
+                updateSettings({ artifactLocationMode: "custom" });
+              } else {
+                updateSettings({ artifactLocationMode: value, artifactsDirectory: "" });
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-64"
+              aria-label={gt("Plan & artifact location mode")}
+            >
+              <SelectValue>{mixed ? gt("Mixed") : modeLabels[effectiveMode]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="project-sibling">{modeLabels["project-sibling"]}</SelectItem>
+              <SelectItem value="project-inside">{modeLabels["project-inside"]}</SelectItem>
+              <SelectItem value="prismux-home">{modeLabels["prismux-home"]}</SelectItem>
+              <SelectItem value="custom">{modeLabels.custom}</SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <AnimatedHeight>
+        {showCustomInput ? (
+          <div className="px-4 pb-3.5 pt-1">
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+              <span className="text-xs text-muted-foreground">
+                {gt(
+                  "Fixed folder path (all new plans, walkthroughs, recordings, and screenshots will be saved here)",
+                )}
+              </span>
+              <Input
+                key={`${scopeKey}:${mixed}:${settings.artifactsDirectory}`}
+                aria-label={gt("Plan & artifact location")}
+                className="w-full sm:w-72"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder={gt("e.g. D:\\prismux-artifacts or ~/prismux-artifacts")}
+                defaultValue={mixed ? "" : settings.artifactsDirectory}
+                onFocus={(event) => {
+                  draft.current = event.target.value;
+                }}
+                onChange={(event) => {
+                  edited.current = true;
+                  draft.current = resolvePastedPath(draft.current, event.target.value);
+                  event.target.value = draft.current;
+                }}
+                onBlur={(event) => {
+                  const value = event.target.value.trim();
+                  if (edited.current && (mixed || value !== settings.artifactsDirectory))
+                    updateSettings({ artifactLocationMode: "custom", artifactsDirectory: value });
                   edited.current = false;
                 }}
               />
@@ -834,6 +965,42 @@ export function WorktreeCleanupSection() {
                 />
               }
             />
+            {!isProjectScope ? (
+              <>
+                <SettingsRow
+                  title={gt("Delete session artifacts with deleted threads")}
+                  status={ruleStatus("artifactOnDelete")}
+                  description={gt(
+                    "Automatically remove saved plans, walkthroughs, recordings, screenshots, and pulled device files under .prismux/artifacts when their thread is deleted.",
+                  )}
+                  serverScoped
+                  control={
+                    <Switch
+                      aria-label={gt("Delete session artifacts with deleted threads")}
+                      checked={settings.artifactOnDelete}
+                      onCheckedChange={(artifactOnDelete) => update({ artifactOnDelete })}
+                    />
+                  }
+                />
+                <SettingsRow
+                  title={gt("Clean archived thread artifacts")}
+                  status={ruleStatus("artifactArchivedAfterDays")}
+                  description={gt(
+                    "Remove saved plans, walkthroughs, recordings, and screenshots for archived threads after this many days. Active threads are never touched.",
+                  )}
+                  serverScoped
+                  control={
+                    <RetentionControl
+                      label={gt("Clean archived thread artifacts")}
+                      value={settings.artifactArchivedAfterDays}
+                      onChange={(artifactArchivedAfterDays, onFailed) =>
+                        update({ artifactArchivedAfterDays }, { onFailed })
+                      }
+                    />
+                  }
+                />
+              </>
+            ) : null}
             <AdvancedSettings
               // The keep-when search result lands on this section, not its row.
               targetIds={["storage-worktrees", setting("storage-worktree-keep-when").id]}
@@ -1003,16 +1170,16 @@ export function StorageCleanupSections() {
       <SettingsSection id="storage-artifacts" title={gt("Artifacts and logs")}>
         <AnimatedHeight>
           <SettingsRow
-            title={gt("Delete old browser artifacts")}
+            title={gt("Delete old recordings, screenshots & captures")}
             status={artifactsStatus}
             managedPaths={["storageCleanup.browserArtifactsAfterDays"]}
             description={gt(
-              "Delete saved browser captures after this many days. Older capture links will no longer open.",
+              "Delete saved browser/device recordings, screenshots, and pulled device files after this many days while keeping Plans and Walkthroughs intact.",
             )}
             serverScoped
             control={
               <RetentionControl
-                label={gt("Delete old browser artifacts")}
+                label={gt("Delete old recordings, screenshots & captures")}
                 value={settings.browserArtifactsAfterDays}
                 onChange={(browserArtifactsAfterDays, onFailed) =>
                   update({ browserArtifactsAfterDays }, { onFailed })

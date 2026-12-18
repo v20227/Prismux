@@ -115,7 +115,11 @@ function summarizePluginStatus(raw: unknown, fallbackSubtitle: string): PluginLi
       ? "独立隔离"
       : rec.runtime?.activeMode === "wsl-linux"
         ? "WSL2"
-        : "本机 QQ";
+        : rec.runtime?.activeMode === "linux-native"
+          ? "Linux 托管"
+          : rec.runtime?.activeMode === "external-onebot"
+            ? "外部 OneBot"
+            : "本机 QQ";
   const phase = rec.runtime?.phase;
   if (phase === "ready" || rec.wsConnected === true) {
     return {

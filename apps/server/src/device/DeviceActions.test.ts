@@ -5,7 +5,13 @@ import * as Effect from "effect/Effect";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { readDeviceDetail, runDeviceAction } from "./DeviceActions.ts";
+import {
+  normalizeDeviceLocale,
+  parseAndroidActiveLocale,
+  parseAndroidNetworkDiagnostics,
+  readDeviceDetail,
+  runDeviceAction,
+} from "./DeviceActions.ts";
 import type { DeviceHostReady } from "./DeviceHost.ts";
 
 type Call = { command: string; args: ReadonlyArray<string>; stdin?: string };
@@ -223,7 +229,7 @@ describe("readDeviceDetail", () => {
         return { code: 1 };
       });
       const detail = yield* readDeviceDetail(ready, "android", "emulator-5554");
-      expect(detail.settings).toEqual({
+      expect(detail.settings).toMatchObject({
         appearance: "dark",
         textSize: "small",
         reduceMotion: true,
@@ -232,4 +238,138 @@ describe("readDeviceDetail", () => {
       expect(detail.foregroundApp).toEqual({ id: "com.example.app" });
     }),
   );
+
+  it.effect(
+    "reads Android locale, orientation, location, active IME, root, and mobile-data network diagnostics",
+    () =>
+      Effect.gen(function* () {
+        const { ready, calls } = makeReady((call) => {
+          const key = call.args.join(" ");
+          if (key.endsWith("wifi_on")) return { stdout: "0\n" };
+          if (key.endsWith("mobile_data")) return { stdout: "1\n" };
+          if (key.endsWith("airplane_mode_on")) return { stdout: "0\n" };
+          if (key.endsWith("http_proxy")) return { stdout: "10.0.2.2:7890\n" };
+          if (key.endsWith("dumpsys connectivity")) {
+            return {
+              stdout:
+                "Active default network: 101\nNetworkAgentInfo [MOBILE (LTE)] DNS: [8.8.8.8]\n",
+            };
+          }
+          if (key.endsWith("reverse --list")) return { stdout: "UsbFfs tcp:3000 tcp:3000\n" };
+          if (key.endsWith("persist.sys.locale")) return { stdout: "zh-CN\n" };
+          if (key.endsWith("default_input_method")) {
+            return { stdout: "com.callstack.agentdevice.imehelper/.TestInputMethodService\n" };
+          }
+          if (key.endsWith("ime list -s")) {
+            return {
+              stdout:
+                "com.callstack.agentdevice.imehelper/.TestInputMethodService\ncom.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME\n",
+            };
+          }
+          if (key.endsWith("id -u")) return { stdout: "0\n" };
+          if (key.endsWith("shell wm size")) return { stdout: "Physical size: 1080x2400\n" };
+          if (key.endsWith("dumpsys window")) {
+            return {
+              stdout:
+                "  mCurrentRotation=ROTATION_90\n  mCurrentFocus=Window{1 u0 com.demo/.Main}\n",
+            };
+          }
+          if (key.endsWith("dumpsys location")) {
+            return { stdout: "  last location=Location[gps 35.676200,139.650300 hAcc=5]\n" };
+          }
+          return { code: 0, stdout: "" };
+        });
+        const detail = yield* readDeviceDetail(ready, "android", "emulator-5554");
+        expect(detail.settings.networkEnabled).toBe(true);
+        expect(detail.settings.networkDiagnostics).toMatchObject({
+          activeNetwork: "mobile",
+          wifiEnabled: false,
+          mobileDataEnabled: true,
+          httpProxy: "10.0.2.2:7890",
+          reversePorts: ["UsbFfs tcp:3000 tcp:3000"],
+        });
+        expect(detail.settings.locale).toBe("zh-CN");
+        expect(detail.settings.orientation).toBe("landscape_left");
+        expect(detail.settings.location).toEqual({ latitude: 35.6762, longitude: 139.6503 });
+        expect(detail.settings.rootEnabled).toBe(true);
+        // Self-healed stuck agent-device imehelper back to LatinIME
+        expect(detail.settings.activeIme).toBe(
+          "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME",
+        );
+        expect(
+          calls.some((call) =>
+            call.args.join(" ").includes("ime set com.google.android.inputmethod.latin"),
+          ),
+        ).toBe(true);
+      }),
+  );
+
+  it.effect("restores original Android IME after non-ASCII inputText even on helper failure", () =>
+    Effect.gen(function* () {
+      const { ready, calls } = makeReady((call) => {
+        const key = call.args.join(" ");
+        if (key.endsWith("default_input_method")) {
+          return {
+            stdout: "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME\n",
+          };
+        }
+        if (key.endsWith("ime list -s")) {
+          return {
+            stdout:
+              "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME\ncom.callstack.agentdevice.imehelper/.TestInputMethodService\n",
+          };
+        }
+        if (key.includes("ACTION_INPUT_TEXT_B64")) {
+          return { code: 1, stderr: "broadcast failed" };
+        }
+        return { code: 0, stdout: "" };
+      });
+      const result = yield* Effect.flip(
+        runDeviceAction(ready, "android", {
+          type: "inputText",
+          deviceId: "emulator-5554",
+          text: "你好世界",
+        }),
+      );
+      expect(result._tag).toBe("DeviceOperationError");
+      // Guaranteed restore via Effect.ensuring
+      expect(
+        calls.some((call) =>
+          call.args
+            .join(" ")
+            .includes(
+              "ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME",
+            ),
+        ),
+      ).toBe(true);
+    }),
+  );
+
+  it("normalizes locales, parses am get-config active locale, and distinguishes connectivity", () => {
+    expect(normalizeDeviceLocale("zh")).toEqual({
+      bcp47: "zh-CN",
+      language: "zh",
+      country: "CN",
+      iosLocale: "zh_CN",
+    });
+    expect(parseAndroidActiveLocale("config: mcc310-mnc260-zh-rCN-ldltr-sw411dp-w411dp")).toBe(
+      "zh-CN",
+    );
+    expect(parseAndroidActiveLocale("config: mcc310-mnc260-en-rUS-ldltr-sw411dp")).toBe("en-US");
+    expect(parseAndroidActiveLocale("config: b+zh+Hans+CN-ldltr")).toBe("zh-CN");
+    expect(
+      parseAndroidNetworkDiagnostics({
+        wifiOn: "0",
+        mobileData: "1",
+        airplaneMode: "1",
+      }),
+    ).toMatchObject({ networkEnabled: false, diagnostics: { activeNetwork: "none" } });
+    expect(
+      parseAndroidNetworkDiagnostics({
+        wifiOn: "0",
+        mobileData: "1",
+        airplaneMode: "0",
+      }),
+    ).toMatchObject({ networkEnabled: true, diagnostics: { activeNetwork: "mobile" } });
+  });
 });

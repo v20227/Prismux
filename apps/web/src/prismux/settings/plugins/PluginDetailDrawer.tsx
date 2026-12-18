@@ -34,6 +34,7 @@ import {
   CATEGORY_LABELS,
   classifyPermission,
   formatBytes,
+  formatPluginPlatformBadge,
   type PluginCenterItem,
   type PluginRuntimeLogEntry,
 } from "./pluginCenterModel";
@@ -243,6 +244,11 @@ export function PluginDetailDrawer({
               <Badge variant={plugin.modelVisible ? "warning" : "outline"}>
                 {plugin.modelVisible ? "modelVisible: true · 模型可见" : "0 Token 宿主纯净"}
               </Badge>
+              {formatPluginPlatformBadge(plugin.platformSupport) ? (
+                <Badge variant="outline" data-plugin-detail-platform-badge={plugin.id}>
+                  {formatPluginPlatformBadge(plugin.platformSupport)}
+                </Badge>
+              ) : null}
               {plugin.installed ? (
                 <Badge variant={plugin.mounted ? "success" : "secondary"}>
                   {plugin.mounted ? "已挂载运行" : plugin.enabled ? "已安装" : "已停用"}

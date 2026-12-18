@@ -183,6 +183,7 @@ jobs:
           pnpm --filter @prismux/plugin-composer-mascots test
           pnpm --filter @prismux/core-contracts test
           pnpm --filter @prismux/daemon test
+          pnpm --filter @prismux/web exec vp test run --project unit src/reactCompilerCoverage.test.ts src/panelAnimations.test.tsx
 
   macos-build-and-guards:
     name: macOS Build & Guards

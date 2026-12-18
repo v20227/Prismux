@@ -508,3 +508,29 @@ export async function loadAllReasoningRunnerSprites(): Promise<
   );
   return Object.fromEntries(entries) as Record<ReasoningRunnerId, string>;
 }
+
+/** Preloads deduplicated runner sprites for multi-model preset tiers to prevent switch flashes. */
+export async function preloadReasoningRunnerSprites(
+  targets: readonly {
+    readonly modelId?: string | null | undefined;
+    readonly modelName?: string | null | undefined;
+    readonly provider?: string | null | undefined;
+  }[],
+  deepseekDefaultRunner?: DeepSeekDefaultRunner | undefined,
+): Promise<void> {
+  const normalizedDeepSeek = normalizeDeepSeekDefaultRunner(deepseekDefaultRunner);
+  const runnerIds = new Set<ReasoningRunnerId>();
+  for (const target of targets) {
+    const auto = detectReasoningModelAutoTarget(target.modelId, target.modelName, target.provider);
+    const appearance = resolveReasoningSliderAppearance(
+      "auto",
+      auto.family,
+      auto.runner,
+      normalizedDeepSeek,
+    );
+    if (appearance.runner) {
+      runnerIds.add(appearance.runner);
+    }
+  }
+  await Promise.all([...runnerIds].map((id) => loadReasoningRunnerSprite(id).catch(() => "")));
+}

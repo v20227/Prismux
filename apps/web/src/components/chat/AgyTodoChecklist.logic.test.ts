@@ -234,6 +234,9 @@ describe("AgyTodoChecklist.logic", () => {
     expect(html).toContain('data-agy-rgb-check="1"');
     expect(html).toContain('data-agy-step-indicator="pending"');
     expect(html).toContain("pmx-todo-disclosure");
+    expect(html).toContain("pmx-todo-preview-snippet");
+    // Avoid collapsed dead-space snap from outer `space-y-1.5` (spacing lives inside `.pmx-todo-disclosure-inner`).
+    expect(html).not.toContain("space-y-1.5");
     expect(html).toContain("[[data-pmx-glass=&#x27;1&#x27;]_&amp;]");
     expect(html).not.toContain("bg-black");
     expect(html).not.toContain("bg-white");

@@ -1335,4 +1335,76 @@ describe("ThreadTitleRegenerationService", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect(
+    "skips retries and propagates blockedReason on deterministic title generation blocks",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          generateTitle: () =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generateThreadTitle",
+                detail:
+                  "ERR_TITLE_GEN_AGY_PROFILE_HOOKS_OR_MCP: Antigravity global hooks or MCP detected.",
+              }),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+
+          // Case 1: Initial turn -> 0 retries (called exactly once), keeps Seed title,
+          // records unchanged outcome with structured blockedReason.
+          const initialThreadId = yield* createThread({
+            command: "command:title:block-initial:create",
+            thread: "thread:title:block-initial",
+          });
+          yield* dispatchUserMessage({
+            command: "command:title:block-initial:message",
+            threadId: initialThreadId,
+            text: "Hello from blocked AGY",
+          });
+          const initialReq = yield* armRegeneration({
+            command: "command:title:block-initial:arm",
+            threadId: initialThreadId,
+          });
+          yield* titleRegeneration.execute({
+            threadId: initialThreadId,
+            requestId: initialReq,
+            kind: {
+              type: "initial",
+              messageId: MessageId.make("command:title:block-initial:message:message"),
+            },
+          });
+          assert.equal(harness.generateThreadTitle.mock.calls.length, 1);
+          const initialProj = yield* threads.getThreadProjection(initialThreadId);
+          assert.equal(initialProj.thread.title, "Seed title");
+          assert.deepInclude(initialProj.thread.lastTitleRegeneration, {
+            requestId: initialReq,
+            status: "unchanged",
+            blockedReason: "antigravity_profile_hooks_or_mcp",
+          });
+
+          // Case 2: Manual regeneration -> 0 retries (total calls = 2), records failed outcome
+          // with structured blockedReason so the UI can show bilingual settings guidance.
+          const manualReq = yield* armRegeneration({
+            command: "command:title:block-manual:arm",
+            threadId: initialThreadId,
+          });
+          yield* titleRegeneration.execute({
+            threadId: initialThreadId,
+            requestId: manualReq,
+            kind: { type: "regenerate" },
+          });
+          assert.equal(harness.generateThreadTitle.mock.calls.length, 2);
+          const manualProj = yield* threads.getThreadProjection(initialThreadId);
+          assert.deepInclude(manualProj.thread.lastTitleRegeneration, {
+            requestId: manualReq,
+            status: "failed",
+            blockedReason: "antigravity_profile_hooks_or_mcp",
+          });
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

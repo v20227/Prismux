@@ -409,6 +409,13 @@ export function readThreadTurnItems(ref: ScopedThreadRef) {
   );
 }
 
+/** Full visible turn items including assistant text, read once on demand without subscribing. */
+export function readThreadVisibleTurnItems(
+  ref: ScopedThreadRef,
+): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
+  return appAtomRegistry.get(environmentThreadDetails.visibleTurnItemsAtom(ref));
+}
+
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
   return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
 }

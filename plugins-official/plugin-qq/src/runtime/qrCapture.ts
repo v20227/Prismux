@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { deflateSync, inflateSync } from "node:zlib";
 import type { QqVirtualScreenBounds } from "./types.js";
 import { execWslBashScript } from "./wslExec.js";
+import { execLinuxBashScript, type LinuxWorkdirName } from "./linuxHostExec.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -289,11 +290,14 @@ export function sanitizeWslDisplay(display?: string): string {
   return VALID_WSL_DISPLAY_RE.test(trimmed) ? trimmed : ":99";
 }
 
-function buildWslEffectiveDisplayLines(fallbackDisplay?: string): string[] {
+function buildWslEffectiveDisplayLines(
+  fallbackDisplay?: string,
+  workdirName: LinuxWorkdirName = ".prismux-qq-wsl",
+): string[] {
   const safeDisplay = sanitizeWslDisplay(fallbackDisplay);
   return [
     `export DISPLAY=${safeDisplay}`,
-    'WORKDIR="${HOME:-}/.prismux-qq-wsl"',
+    `WORKDIR="\${HOME:-}/${workdirName}"`,
     'if [ -n "${HOME:-}" ] && [ -f "${WORKDIR}/runtime/effective-display" ]; then',
     "  PMX_EFF_DISP=$(tr -d ' \\r\\n' < \"${WORKDIR}/runtime/effective-display\" 2>/dev/null || true)",
     '  case "$PMX_EFF_DISP" in',
@@ -303,9 +307,11 @@ function buildWslEffectiveDisplayLines(fallbackDisplay?: string): string[] {
   ];
 }
 
-export function buildWslXvfbBlankScreenDiagScript(): string {
+export function buildWslXvfbBlankScreenDiagScript(
+  workdirName: LinuxWorkdirName = ".prismux-qq-wsl",
+): string {
   return [
-    'WORKDIR="${HOME:-}/.prismux-qq-wsl"',
+    `WORKDIR="\${HOME:-}/${workdirName}"`,
     "EFF_DISP=''",
     'if [ -n "${HOME:-}" ] && [ -f "${WORKDIR}/runtime/effective-display" ]; then',
     "  EFF_DISP=$(tr -d ' \\r\\n' < \"${WORKDIR}/runtime/effective-display\" 2>/dev/null || true)",
@@ -466,9 +472,12 @@ if ($proc -and $proc.MainWindowHandle -ne 0) {
   }
 }
 
-export function buildWslXvfbQrCaptureScript(display = ":99"): string {
+export function buildWslXvfbQrCaptureScript(
+  display = ":99",
+  workdirName: LinuxWorkdirName = ".prismux-qq-wsl",
+): string {
   return [
-    ...buildWslEffectiveDisplayLines(display),
+    ...buildWslEffectiveDisplayLines(display, workdirName),
     "if command -v import >/dev/null 2>&1; then",
     "  import -window root png:- | base64 -w 0",
     "elif command -v scrot >/dev/null 2>&1; then",
@@ -578,9 +587,10 @@ export function buildWslXvfbInteractScript(options: {
   x?: number;
   y?: number;
   key?: string;
+  workdirName?: LinuxWorkdirName;
 }): string {
   const lines = [
-    ...buildWslEffectiveDisplayLines(options.display),
+    ...buildWslEffectiveDisplayLines(options.display, options.workdirName ?? ".prismux-qq-wsl"),
     "unset WAYLAND_DISPLAY",
     "if ! command -v xdotool >/dev/null 2>&1; then",
     "  echo 'NO_XDOTOOL' >&2",
@@ -681,4 +691,145 @@ export async function interactWslXvfbScreen(options: {
   // Wait briefly for Electron/Linux QQ to paint the click response before capturing.
   await new Promise((r) => setTimeout(r, 420));
   return captureWslXvfbQr(distro, display);
+}
+
+/**
+ * Captures the headless Xvfb virtual screen directly on a native Linux host (`linux-native` mode).
+ */
+export async function captureLinuxNativeXvfbQr(display = ":99"): Promise<QrCaptureResult> {
+  if (process.platform !== "linux") {
+    return {
+      ok: false,
+      imageDataUrl: null,
+      message: "原生 Linux 虚拟屏截图仅适用于 Linux 宿主机。",
+    };
+  }
+  const bashScript = buildWslXvfbQrCaptureScript(display, ".prismux-qq-linux");
+  try {
+    const { stdout } = await execLinuxBashScript({
+      transport: { kind: "native", workdirName: ".prismux-qq-linux" },
+      script: bashScript,
+      timeoutMs: 12_000,
+      maxBufferBytes: 12 * 1024 * 1024,
+    });
+    const trimmed = stdout.trim();
+    if (!trimmed || trimmed === "NO_CAPTURE_TOOL") {
+      return {
+        ok: false,
+        imageDataUrl: null,
+        message:
+          "本机未检测到 imagemagick (import) 或 scrot，请安装后刷新二维码（sudo apt install -y scrot 或 imagemagick）。",
+      };
+    }
+    const rawPng = Buffer.from(trimmed, "base64");
+    const analyzed = analyzeAndTrimXvfbPng(rawPng);
+    if (analyzed.isBlank) {
+      let diagMessage =
+        "Linux 虚拟屏当前为黑屏，正在等待 Linux QQ 绘制登录窗口，请稍候 3 秒或点击「刷新登录画面」。";
+      try {
+        const diagRes = await execLinuxBashScript({
+          transport: { kind: "native", workdirName: ".prismux-qq-linux" },
+          script: buildWslXvfbBlankScreenDiagScript(".prismux-qq-linux"),
+          timeoutMs: 6_000,
+        });
+        const line = diagRes.stdout.trim().split(/\r?\n/).pop() ?? "";
+        const [qqRunningRaw, missingLibsRaw, lastErrRaw, effDispRaw, xvfbRunningRaw] =
+          line.split("|");
+        const missingLibs = (missingLibsRaw ?? "").trim();
+        const lastErr = (lastErrRaw ?? "").trim();
+        const effDisp = (effDispRaw ?? "").trim();
+        if (xvfbRunningRaw === "0") {
+          diagMessage = lastErr
+            ? `Linux 虚拟屏 Xvfb 未在运行（${lastErr}），请查看日志或重新启动实例。`
+            : "Linux 虚拟屏 Xvfb 未在运行，请重新点击「启动实例」。";
+        } else if (missingLibs.length > 0) {
+          diagMessage = `Linux 虚拟屏暂无画面：Linux QQ 缺少系统共享库（${missingLibs}），请点击顶部「补齐当前模式依赖」后重启实例。`;
+        } else if (qqRunningRaw !== "1") {
+          const dispHint = effDisp ? `（DISPLAY=${effDisp}）` : "";
+          diagMessage = lastErr
+            ? `Linux 虚拟屏暂无画面${dispHint}：Linux QQ 尚未正常运行（${lastErr}），请查看下方日志或重新启动实例。`
+            : `Linux 虚拟屏暂无画面${dispHint}：Linux QQ 进程尚未就绪，请先点击「启动实例」或等待几秒后再刷新。`;
+        }
+      } catch {
+        // Keep friendly default waiting message
+      }
+      return { ok: false, imageDataUrl: null, message: diagMessage };
+    }
+    const finalB64 = analyzed.trimmed ? analyzed.pngBuffer.toString("base64") : trimmed;
+    const screenBounds: QqVirtualScreenBounds | null =
+      analyzed.supported && analyzed.width > 0 && analyzed.height > 0
+        ? {
+            fullWidth: analyzed.originalWidth,
+            fullHeight: analyzed.originalHeight,
+            cropLeft: analyzed.cropLeft,
+            cropTop: analyzed.cropTop,
+            width: analyzed.width,
+            height: analyzed.height,
+            trimmed: analyzed.trimmed,
+          }
+        : null;
+    return {
+      ok: true,
+      imageDataUrl: `data:image/png;base64,${finalB64}`,
+      message: "已同步 Linux Xvfb 虚拟屏幕，点击画面可放大并直接点击勾选「自动登录」或刷新二维码。",
+      screenBounds,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      imageDataUrl: null,
+      message: `捕获 Linux 虚拟屏幕失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * Dispatches a safe mouse click or key press inside the native Linux Xvfb virtual screen.
+ */
+export async function interactLinuxNativeXvfbScreen(options: {
+  display?: string;
+  action: "click" | "double_click" | "key";
+  x?: number;
+  y?: number;
+  key?: string;
+}): Promise<QrCaptureResult> {
+  if (process.platform !== "linux") {
+    return {
+      ok: false,
+      imageDataUrl: null,
+      message: "原生 Linux 虚拟屏交互仅适用于 Linux 宿主机。",
+    };
+  }
+  const display = options.display ?? ":99";
+  const script = buildWslXvfbInteractScript({
+    ...options,
+    workdirName: ".prismux-qq-linux",
+  });
+  try {
+    await execLinuxBashScript({
+      transport: { kind: "native", workdirName: ".prismux-qq-linux" },
+      script,
+      timeoutMs: 8_000,
+    });
+  } catch (err) {
+    const errText =
+      err && typeof err === "object"
+        ? `${(err as { stderr?: string }).stderr ?? ""} ${(err as { message?: string }).message ?? ""}`
+        : String(err);
+    if (errText.includes("NO_XDOTOOL")) {
+      return {
+        ok: false,
+        imageDataUrl: null,
+        message:
+          "本机尚未安装虚拟屏交互工具 xdotool，请执行 sudo apt install -y xdotool 或点击顶部「补齐当前模式依赖」。",
+      };
+    }
+    return {
+      ok: false,
+      imageDataUrl: null,
+      message: `Linux 虚拟屏点击交互失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  await new Promise((r) => setTimeout(r, 420));
+  return captureLinuxNativeXvfbQr(display);
 }

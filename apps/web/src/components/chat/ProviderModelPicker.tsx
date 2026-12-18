@@ -12,6 +12,7 @@ import { ChevronDownIcon } from "lucide-react";
 import {
   createContext,
   memo,
+  type CSSProperties,
   type ReactNode,
   useContext,
   useEffect,
@@ -25,11 +26,26 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import {
+  normalizeProviderAccentColor,
+  providerAccentForegroundColor,
+  providerInstanceInitials,
+} from "@prismux/client-runtime/state/provider-instance-display";
+import { AgentBrandLogo } from "../../prismux/agentBrand";
 import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import {
+  resolveModelRowBrandId,
   retainedModelWhileProviderLocked,
   shouldScopeModelPickerToActiveAgent,
 } from "./ProviderModelPicker.logic";
+import {
+  countConfiguredCustomEffortTiers,
+  setCustomEffortGroupActiveTier,
+  setCustomEffortGroupPersistentEnabled,
+  useCustomEffortGroupConfig,
+  type CustomEffortTierId,
+  type CustomEffortTierMapping,
+} from "./customEffortGroupStore";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ModelEsque, getDisplayModelName, getTriggerDisplayModelName } from "./providerIconUtils";
@@ -115,8 +131,28 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
   };
 }
 
-/** What a docked effort column needs from its picker: the model it serves. */
-export const DockedPickerContext = createContext<{ modelLabel: string }>({ modelLabel: "" });
+export type DockedPickerSliderMode = "preset" | "model";
+
+export interface DockedPickerContextValue {
+  readonly modelLabel: string;
+  readonly isUnifiedLayout?: boolean | undefined;
+  readonly customGroupViewOpen?: boolean | undefined;
+  readonly setCustomGroupViewOpen?: ((open: boolean) => void) | undefined;
+  readonly sliderMode?: DockedPickerSliderMode | undefined;
+  readonly setSliderMode?: ((mode: DockedPickerSliderMode) => void) | undefined;
+  readonly previewTierId?: CustomEffortTierId | null | undefined;
+  readonly setPreviewTierId?: ((tier: CustomEffortTierId | null) => void) | undefined;
+  readonly instanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
+  readonly modelOptionsByInstance?:
+    | ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>
+    | undefined;
+  readonly lockedProvider?: ProviderDriverKind | null | undefined;
+  readonly lockedContinuationGroupKey?: string | null | undefined;
+  readonly onActivateCustomTier?: ((tier: CustomEffortTierId) => void) | undefined;
+}
+
+/** Shared context linking the unified model list, custom 5-tier editor, and bottom effort bar. */
+export const DockedPickerContext = createContext<DockedPickerContextValue>({ modelLabel: "" });
 
 /**
  * Candidate composer card containers whose start edge the composer-owned model picker aligns to.
@@ -227,6 +263,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   getProviderComplianceBlock?: (entry: ProviderInstanceEntry) => ProviderComplianceBlock | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  /** Atomically applies a 5-tier custom preset slot (model + target model's designated effort). */
+  onApplyCustomEffortTier?: (tierId: CustomEffortTierId, mapping: CustomEffortTierMapping) => void;
   /** Shown after the model name inside the same trigger, such as the effort level. */
   triggerSuffix?: ReactNode;
   /** Names the suffix for the tooltip and screen readers. */
@@ -259,6 +297,30 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const composerFloatingLayerProps = useComposerMenuProps();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
+  const customEffortConfig = useCustomEffortGroupConfig();
+  const hasConfiguredCustomTier = countConfiguredCustomEffortTiers(customEffortConfig) > 0;
+  const isPresetActive = customEffortConfig.persistentEnabled && hasConfiguredCustomTier;
+  const [customGroupViewOpen, setCustomGroupViewOpen] = useState(false);
+  const [previewTierId, setPreviewTierId] = useState<CustomEffortTierId | null>(null);
+  const prevMenuOpenRef = useRef(false);
+
+  // Strict open-state routing: when 5-tier preset switch is ON, opening the picker directly
+  // expands Custom Effort Group; when OFF, opening defaults to the normal 8-row model list.
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- initializes transient popup view only on open/close transitions
+  useEffect(() => {
+    const wasOpen = prevMenuOpenRef.current;
+    prevMenuOpenRef.current = isMenuOpen;
+    if (isMenuOpen && !wasOpen) {
+      setCustomGroupViewOpen(isPresetActive);
+      setPreviewTierId(null);
+    } else if (!isMenuOpen && wasOpen) {
+      setCustomGroupViewOpen(false);
+      setPreviewTierId(null);
+    }
+  }, [isMenuOpen, isPresetActive]);
+
+  // Strict responsibility split: OFF always controls normal model effort; ON always controls 5-tier presets.
+  const effectiveSliderMode: DockedPickerSliderMode = isPresetActive ? "preset" : "model";
   const registry = useContext(RegistryContext);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -358,6 +420,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     : triggerTitle;
   const showInstanceBadge =
     activeEntry !== null && shouldShowInstanceBadge(activeEntry, props.instanceEntries);
+  const selectedModelBrandId = resolveModelRowBrandId({
+    slug: selectedModel?.slug ?? props.model,
+    name: selectedModel?.name,
+  });
+  const activeEntryAccentColor = activeEntry
+    ? normalizeProviderAccentColor(activeEntry.accentColor)
+    : undefined;
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -455,8 +524,47 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       setIsMenuOpen(false);
       return;
     }
+    // Picking a regular model cleanly exits 5-tier preset mode so bottom slider & badge stay 100% aligned.
+    if (customEffortConfig.persistentEnabled) {
+      setCustomEffortGroupPersistentEnabled(false);
+    }
     // The column renders the new model's levels on commit.
     window.requestAnimationFrame(() => focusEffort("levels"));
+  };
+
+  const handleActivateCustomTier = (tierId: CustomEffortTierId) => {
+    if (props.disabled) return;
+    const mapping = customEffortConfig.tiers[tierId];
+    if (!mapping) {
+      setCustomGroupViewOpen(true);
+      return;
+    }
+    const targetEntry = props.instanceEntries.find(
+      (entry) => entry.instanceId === mapping.instanceId,
+    );
+    if (!targetEntry) {
+      setCustomGroupViewOpen(true);
+      return;
+    }
+    const complianceBlock = props.getProviderComplianceBlock?.(targetEntry) ?? null;
+    if (complianceBlock) {
+      setIsMenuOpen(false);
+      complianceBlock.onOpenWaiver();
+      return;
+    }
+    if (
+      isAntigravityProviderInstance(targetEntry) &&
+      !allowThirdPartyAgyModels &&
+      isAntigravityThirdPartyModelSlug(mapping.model)
+    ) {
+      return;
+    }
+    setCustomEffortGroupActiveTier(tierId);
+    if (props.onApplyCustomEffortTier) {
+      props.onApplyCustomEffortTier(tierId, mapping);
+    } else {
+      props.onInstanceModelChange(mapping.instanceId, mapping.model);
+    }
   };
 
   const shortcutLabel = props.keybindings
@@ -474,6 +582,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     return {
       ...selection,
       entry,
+      brandId: resolveModelRowBrandId({
+        slug: model?.slug ?? selection.model,
+        name: model?.name,
+      }),
       label: model
         ? withUnavailable(
             props.displayFullModelName
@@ -569,7 +681,16 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       {...(docked
         ? {
             docked,
-            ...(hasUnifiedFooter ? { unifiedLayout: true } : {}),
+            ...(hasUnifiedFooter
+              ? {
+                  unifiedLayout: true,
+                  customGroupViewOpen,
+                  onToggleCustomGroupView: () => setCustomGroupViewOpen((open) => !open),
+                  onCloseCustomGroupView: () => setCustomGroupViewOpen(false),
+                  sliderMode: effectiveSliderMode,
+                  onActivateCustomTier: handleActivateCustomTier,
+                }
+              : {}),
             onFocusEffort: () => void focusEffort("any"),
             // Inside the fixed height, so switching to or from a ChatGPT plan never resizes it.
             ...(props.selectedModels === undefined
@@ -638,23 +759,34 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               className="flex shrink-0 items-center -space-x-1"
               aria-hidden="true"
             >
-              {selectedEntries
-                .slice(0, 3)
-                .map((selection) =>
-                  selection.entry ? (
-                    <ProviderInstanceIcon
-                      key={`${selection.instanceId}:${selection.model}`}
-                      driverKind={selection.entry.driverKind}
-                      displayName={selection.entry.displayName}
-                      instanceId={selection.entry.instanceId}
-                      accentColor={selection.entry.accentColor}
-                      acpRegistryAgentId={selection.entry.acpRegistryAgentId}
-                      acpRegistryIconUrl={selection.entry.acpRegistryIconUrl}
-                      className="size-4 rounded-full bg-(--chat-composer-glass-surface,var(--background)) ring-2 ring-(--chat-composer-glass-surface,var(--background))"
-                      iconClassName="size-4"
+              {selectedEntries.slice(0, 3).map((selection) =>
+                selection.brandId !== null ? (
+                  <span
+                    key={`${selection.instanceId}:${selection.model}`}
+                    data-model-trigger-brand={selection.brandId}
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-(--chat-composer-glass-surface,var(--background)) ring-2 ring-(--chat-composer-glass-surface,var(--background))"
+                  >
+                    <AgentBrandLogo
+                      provider={selection.brandId}
+                      size={16}
+                      className="size-4 shrink-0"
+                      iconClassName="size-4 text-foreground"
                     />
-                  ) : null,
-                )}
+                  </span>
+                ) : selection.entry ? (
+                  <ProviderInstanceIcon
+                    key={`${selection.instanceId}:${selection.model}`}
+                    driverKind={selection.entry.driverKind}
+                    displayName={selection.entry.displayName}
+                    instanceId={selection.entry.instanceId}
+                    accentColor={selection.entry.accentColor}
+                    acpRegistryAgentId={selection.entry.acpRegistryAgentId}
+                    acpRegistryIconUrl={selection.entry.acpRegistryIconUrl}
+                    className="size-4 rounded-full bg-(--chat-composer-glass-surface,var(--background)) ring-2 ring-(--chat-composer-glass-surface,var(--background))"
+                    iconClassName="size-4"
+                  />
+                ) : null,
+              )}
               {selectedEntries.length > 3 ? (
                 <span className="relative z-30 flex size-4 items-center justify-center rounded-full bg-(--chat-composer-glass-surface,var(--background)) text-3xs ring-2 ring-(--chat-composer-glass-surface,var(--background))">
                   +{selectedEntries.length - 3}
@@ -663,23 +795,64 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </span>
           ) : activeEntry && props.triggerLabel === undefined ? (
             // Narrow compacted composers hide the provider icon before truncating the name.
-            <span data-chat-provider-model-picker-icon className="contents">
-              <ProviderInstanceIcon
-                driverKind={activeEntry.driverKind}
-                displayName={activeEntry.displayName}
-                instanceId={activeEntry.instanceId}
-                accentColor={activeEntry.accentColor}
-                acpRegistryAgentId={activeEntry.acpRegistryAgentId}
-                acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
-                showBadge={showInstanceBadge}
-                className="size-4"
-                iconClassName={cn("size-4", props.activeProviderIconClassName)}
-                indicatorBackground={props.instanceIndicatorBackground ?? "var(--contrast-input)"}
-                badgeClassName={cn(
-                  "right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs",
-                  size === "xs" && "shadow-none",
-                )}
-              />
+            <span
+              data-chat-provider-model-picker-icon
+              data-model-trigger-brand={selectedModelBrandId ?? "provider"}
+              className="contents"
+            >
+              {selectedModelBrandId !== null ? (
+                <span className="relative isolate z-30 inline-flex size-4 shrink-0 items-center justify-center overflow-visible">
+                  <AgentBrandLogo
+                    provider={selectedModelBrandId}
+                    size={16}
+                    className="size-4 shrink-0"
+                    iconClassName={cn("size-4 text-foreground", props.activeProviderIconClassName)}
+                  />
+                  {showInstanceBadge ? (
+                    <span
+                      className={cn(
+                        "pointer-events-none absolute right-[-0.125rem] bottom-[-0.125rem] z-10 flex h-3 min-w-3 items-center justify-center rounded-full border px-0.5 text-5xs font-semibold leading-none shadow-sm",
+                        activeEntryAccentColor
+                          ? "bg-(--provider-accent) text-(--provider-accent-foreground)"
+                          : "bg-card text-muted-foreground",
+                        size === "xs" && "shadow-none",
+                      )}
+                      style={
+                        {
+                          borderColor: props.instanceIndicatorBackground ?? "var(--contrast-input)",
+                          ...(activeEntryAccentColor
+                            ? {
+                                "--provider-accent": activeEntryAccentColor,
+                                "--provider-accent-foreground":
+                                  providerAccentForegroundColor(activeEntryAccentColor),
+                              }
+                            : {}),
+                        } as CSSProperties
+                      }
+                      aria-hidden
+                    >
+                      {providerInstanceInitials(activeEntry.displayName)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : (
+                <ProviderInstanceIcon
+                  driverKind={activeEntry.driverKind}
+                  displayName={activeEntry.displayName}
+                  instanceId={activeEntry.instanceId}
+                  accentColor={activeEntry.accentColor}
+                  acpRegistryAgentId={activeEntry.acpRegistryAgentId}
+                  acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
+                  showBadge={showInstanceBadge}
+                  className="size-4"
+                  iconClassName={cn("size-4", props.activeProviderIconClassName)}
+                  indicatorBackground={props.instanceIndicatorBackground ?? "var(--contrast-input)"}
+                  badgeClassName={cn(
+                    "right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs",
+                    size === "xs" && "shadow-none",
+                  )}
+                />
+              )}
             </span>
           ) : null}
           {props.isComposerOwned ? (
@@ -708,6 +881,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       <PopoverPopup
         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
         ref={handlePopupRef}
+        data-model-picker-neutral="true"
         initialFocus={isCoarsePointer ? popupRef : searchInputRef}
         align={effectivePopupAlign}
         alignOffset={alignPopupToComposerCard ? computePopupAlignOffset : 0}
@@ -725,15 +899,30 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         touchBackdrop
       >
         {hasUnifiedFooter ? (
-          <DockedPickerContext value={{ modelLabel: triggerTitle }}>
+          <DockedPickerContext
+            value={{
+              modelLabel: triggerTitle,
+              isUnifiedLayout: true,
+              customGroupViewOpen,
+              setCustomGroupViewOpen,
+              sliderMode: effectiveSliderMode,
+              previewTierId,
+              setPreviewTierId,
+              instanceEntries: props.instanceEntries,
+              modelOptionsByInstance: effectiveModelOptionsByInstance,
+              lockedProvider: props.lockedProvider,
+              lockedContinuationGroupKey: props.lockedContinuationGroupKey ?? null,
+              onActivateCustomTier: handleActivateCustomTier,
+            }}
+          >
             <div
               data-model-picker-scoped={isAgentScoped ? "true" : undefined}
-              className="flex max-h-(--available-height) w-[min(26rem,calc(100vw-1rem))] min-w-[min(26rem,calc(100vw-1rem))] max-w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden"
+              className="flex max-h-(--available-height) w-[min(27.25rem,calc(100vw-1rem))] min-w-[min(27.25rem,calc(100vw-1rem))] max-w-[min(27.25rem,calc(100vw-1rem))] flex-col overflow-hidden"
             >
               {picker}
               <div
                 data-model-picker-effort
-                className="shrink-0 border-t border-border/70 bg-muted/25 empty:hidden"
+                className="shrink-0 border-t border-border bg-[var(--pmx-picker-footer-surface)] empty:hidden"
               >
                 {props.unifiedFooter}
               </div>

@@ -293,7 +293,6 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 "Your newer draft is unchanged. Restore the failed prompt when this composer is empty.",
               ),
             ),
-            timeout: 0,
             actionProps: {
               children: m(msg("Restore prompt")),
               onClick: () => {

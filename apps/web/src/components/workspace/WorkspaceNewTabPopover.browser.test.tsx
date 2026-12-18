@@ -101,6 +101,7 @@ describe("WorkspaceNewTabPopover (browser interaction)", () => {
 
   it("handles clicks inside the body-portaled hover submenu without Base UI outside-press dismissing them", async () => {
     const onLaunchAgent = vi.fn();
+    const onLaunchAgentCli = vi.fn();
     const onLaunchAgentInSplit = vi.fn();
     const onOpenHistoryThread = vi.fn();
 
@@ -114,6 +115,7 @@ describe("WorkspaceNewTabPopover (browser interaction)", () => {
           onActivateOpenTab={vi.fn()}
           onOpenHistoryThread={onOpenHistoryThread}
           onLaunchAgent={onLaunchAgent}
+          onLaunchAgentCli={onLaunchAgentCli}
           onLaunchAgentInSplit={onLaunchAgentInSplit}
           onRunQuickTool={vi.fn()}
           onOpenUrl={vi.fn()}
@@ -173,5 +175,21 @@ describe("WorkspaceNewTabPopover (browser interaction)", () => {
 
     expect(onOpenHistoryThread).toHaveBeenCalledTimes(1);
     expect(onOpenHistoryThread).toHaveBeenCalledWith(HISTORY_THREAD, "pane-main");
+
+    // 4. Open Codex submenu -> click "新建 Codex CLI 模式会话" -> must fire onLaunchAgentCli
+    await userEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    await userEvent.click(
+      document.querySelector<HTMLButtonElement>('[data-workspace-agent-submenu-trigger="codex"]')!,
+    );
+    const cliCodexBtn = document.querySelector<HTMLButtonElement>(
+      '[data-workspace-agent-submenu-cli="codex"]',
+    );
+    expect(cliCodexBtn).not.toBeNull();
+    expect(cliCodexBtn?.textContent).toContain("新建 Codex CLI 模式会话");
+    await userEvent.click(cliCodexBtn!);
+
+    expect(onLaunchAgentCli).toHaveBeenCalledTimes(1);
+    expect(onLaunchAgentCli).toHaveBeenCalledWith(AGENTS[0], "pane-main");
+    expect(document.querySelector('[data-workspace-new-tab-popover="true"]')).toBeNull();
   });
 });

@@ -30,5 +30,5 @@ export function isPiGoogleSubscriptionModelSlug(modelSlug: string | undefined): 
 
 export function piGoogleSubscriptionTextGenErrorDetail(subProvider: string | undefined): string {
   const providerLabel = normalizePiSubProvider(subProvider) ?? "google-ai-ultra";
-  return `ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED: Pi model provider '${providerLabel}' runs via personal Google subscription / AI Ultra OAuth and cannot be used for tool-disabled (--no-tools) text generation. Choose a standalone text generator API or API-key model instead.`;
+  return `ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED (ERR_TITLE_GEN_GOOGLE_SUBSCRIPTION_BLOCKED): Pi model provider '${providerLabel}' runs via personal Google subscription / AI Ultra OAuth and cannot be used for tool-disabled (--no-tools) text generation. Choose a standalone text generator API or API-key model instead.`;
 }

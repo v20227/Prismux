@@ -18,7 +18,6 @@ import {
   RotateCwIcon,
   SearchIcon,
   SettingsIcon,
-  SparklesIcon,
   ZapIcon,
 } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
@@ -102,14 +101,12 @@ import {
 } from "./mainAppLocation";
 import { usePrismuxSidebarQuickNavCopy } from "./prismuxSidebarQuickNav.copy";
 import {
-  getBrandMenuSeasonalItemLabel,
   getBrandMenuSectionLabels,
   PRISMUX_SIDEBAR_QUICK_NAV_ROUTES,
   PRISMUX_SIDEBAR_TOGGLE_PANEL_PATHS,
   requestLocateActiveSidebarThread,
   type BrandMenuSectionLabels,
 } from "./prismuxSidebarQuickNav.logic";
-import { requestToggleSeasonalControlPanel } from "../../prismux/seasonal/seasonalSceneBridge";
 export { getBrandMenuSectionLabels, type BrandMenuSectionLabels };
 import {
   nextToolbarFocusIndex,
@@ -135,7 +132,6 @@ export const SIDEBAR_APP_MENU_ITEM_IDS = [
   "reload-window",
   "force-reload-window",
   "toggle-devtools",
-  "toggle-seasonal-panel",
   "relaunch-app",
 ] as const;
 
@@ -144,7 +140,6 @@ export interface BrandMenuDeveloperShortcuts {
   readonly forceReload: string;
   readonly relaunchApp: string;
   readonly toggleDevTools: string;
-  readonly toggleSeasonalPanel: string;
 }
 
 export function resolveBrandMenuDeveloperShortcuts(platform: string): BrandMenuDeveloperShortcuts {
@@ -154,14 +149,12 @@ export function resolveBrandMenuDeveloperShortcuts(platform: string): BrandMenuD
         forceReload: "⌘⇧R",
         relaunchApp: "⌥⌘R",
         toggleDevTools: "⌥⌘I",
-        toggleSeasonalPanel: "⌥⌘S",
       }
     : {
         reload: "Ctrl+R",
         forceReload: "Ctrl+Shift+R",
         relaunchApp: "Ctrl+Alt+R",
         toggleDevTools: "Ctrl+Shift+I",
-        toggleSeasonalPanel: "Ctrl+Alt+S",
       };
 }
 
@@ -446,7 +439,6 @@ export interface SidebarBrandMenuItemsProps {
   readonly onForceReload: () => void;
   readonly onRelaunchApp?: (() => void) | undefined;
   readonly onToggleDevTools: () => void;
-  readonly onToggleSeasonalPanel?: (() => void) | undefined;
 }
 
 export function SidebarBrandMenuItems(props: SidebarBrandMenuItemsProps) {
@@ -465,11 +457,9 @@ export function SidebarBrandMenuItems(props: SidebarBrandMenuItemsProps) {
     onForceReload,
     onRelaunchApp,
     onToggleDevTools,
-    onToggleSeasonalPanel,
   } = props;
   const inlineCopy = getInlineUpdateMenuCopy(locale);
   const sectionLabels = getBrandMenuSectionLabels(locale);
-  const seasonalMenuLabel = getBrandMenuSeasonalItemLabel(locale);
   const currentVersionBadge = formatVersionBadge(updateCheckState.currentVersion);
   const latestVersionBadge = formatVersionBadge(updateCheckState.latestVersion);
 
@@ -582,16 +572,6 @@ export function SidebarBrandMenuItems(props: SidebarBrandMenuItemsProps) {
             </span>
           </MenuItem>
         ) : null}
-        <MenuItem
-          data-sidebar-app-menu-item="toggle-seasonal-panel"
-          onClick={onToggleSeasonalPanel ?? (() => requestToggleSeasonalControlPanel("toggle"))}
-        >
-          <SparklesIcon className="size-3.5" aria-hidden="true" />
-          <span className="flex-1">{seasonalMenuLabel}</span>
-          <span className="ml-4 text-2xs text-muted-foreground tabular-nums">
-            {developerShortcuts.toggleSeasonalPanel}
-          </span>
-        </MenuItem>
       </MenuGroup>
       {showRelaunchAppItem ? (
         <>
@@ -839,10 +819,6 @@ export function SidebarBrandMenu({
           onToggleDevTools={() => {
             closeAfterAction();
             executeBrandMenuToggleDevTools(prismuxBridge);
-          }}
-          onToggleSeasonalPanel={() => {
-            closeAfterAction();
-            requestToggleSeasonalControlPanel("toggle");
           }}
         />
       </MenuPopup>

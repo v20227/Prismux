@@ -38,6 +38,7 @@ export {
   QP_VIRTUALIZE_THRESHOLD,
   resolveQuickPanelTab,
   openInlineAppearanceInStore,
+  openInlineExtensionsInStore,
   closeInlineAppearanceInStore,
 } from "./WallpaperQuickPanel.js";
 export type { WallpaperQuickPanelProps } from "./WallpaperQuickPanel.js";

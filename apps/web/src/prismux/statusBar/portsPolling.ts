@@ -541,27 +541,83 @@ export function isPortInWorkspace(
   return false;
 }
 
+const DEVICE_TOOLCHAIN_PROCESS_RE =
+  /^(?:qemu-system\S*|emulator(?:-headless)?|adb|netsimd)(?:\.exe)?$/i;
+
+export function isDeviceToolchainPort(entry: DaemonSystemPortEntryDto): boolean {
+  if (entry.isDeviceToolchain === true || entry.deviceRole !== undefined) {
+    return true;
+  }
+  return DEVICE_TOOLCHAIN_PROCESS_RE.test(entry.processName.trim());
+}
+
+/* oxlint-disable prismux/no-untranslated-copy -- locale-switched bilingual (zh/en) Prismux status-bar device port role copy */
+export function formatPortDeviceRoleLabel(
+  entry: DaemonSystemPortEntryDto,
+  locale: PortsStatusLocale = "zh",
+): string | null {
+  const isEn = locale === "en";
+  switch (entry.deviceRole) {
+    case "emulator-adb":
+      return isEn ? "Android Emulator · ADB" : "Android 模拟器 · ADB";
+    case "emulator-console":
+      return isEn ? "Android Emulator · Console" : "Android 模拟器 · 控制台";
+    case "emulator-grpc":
+      return isEn ? "Android Emulator · gRPC" : "Android 模拟器 · gRPC";
+    case "emulator-netsim":
+      return isEn ? "Emulator NetSim" : "模拟器网络服务";
+    case "adb-server":
+      return isEn ? "ADB Server" : "ADB 调试服务";
+    case "device-hub":
+      return isEn ? "Device Hub" : "设备桥接中心";
+    case "agent-device":
+      return isEn ? "Agent Device Daemon" : "设备代理服务";
+    default:
+      if (!isDeviceToolchainPort(entry)) return null;
+      return isEn ? "Emulator / Device" : "模拟器 / 设备";
+  }
+}
+/* oxlint-enable prismux/no-untranslated-copy */
+
+export function isPortBrowserOpenable(entry: DaemonSystemPortEntryDto): boolean {
+  if (
+    entry.deviceRole === "emulator-adb" ||
+    entry.deviceRole === "emulator-console" ||
+    entry.deviceRole === "emulator-grpc" ||
+    entry.deviceRole === "emulator-netsim" ||
+    entry.deviceRole === "adb-server"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function partitionPortsByWorkspace(
   ports: readonly DaemonSystemPortEntryDto[],
   workspaceRoot: string | null | undefined,
 ): {
   readonly workspacePorts: readonly DaemonSystemPortEntryDto[];
+  readonly devicePorts: readonly DaemonSystemPortEntryDto[];
   readonly externalPorts: readonly DaemonSystemPortEntryDto[];
 } {
   const workspacePorts: DaemonSystemPortEntryDto[] = [];
+  const devicePorts: DaemonSystemPortEntryDto[] = [];
   const externalPorts: DaemonSystemPortEntryDto[] = [];
 
   for (const port of ports) {
     if (isPortInWorkspace(port, workspaceRoot)) {
       workspacePorts.push(port);
+    } else if (isDeviceToolchainPort(port)) {
+      devicePorts.push(port);
     } else {
       externalPorts.push(port);
     }
   }
 
   workspacePorts.sort((a, b) => a.port - b.port);
+  devicePorts.sort((a, b) => a.port - b.port);
   externalPorts.sort((a, b) => a.port - b.port);
-  return { workspacePorts, externalPorts };
+  return { workspacePorts, devicePorts, externalPorts };
 }
 
 export function resolvePortOpenUrl(entry: DaemonSystemPortEntryDto): string {

@@ -138,7 +138,6 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           type: "loading",
           title: m(msg("Cloning {name}", { name })),
           description: projectCloneProgressSummary(clone, m),
-          timeout: 0,
           actionProps: {
             children: m(msg("Cancel")),
             onClick: () => {
@@ -164,7 +163,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           type: "success",
           title: m(msg("Cloned {name}", { name })),
           description: clone.destinationPath,
-          timeout: 8_000,
+          timeout: 4_000,
           actionProps: {
             children: m(msg("Open project")),
             onClick: () => {
@@ -193,7 +192,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
         description: cancelled
           ? clone.destinationPath
           : (clone.error ?? m(msg("The clone failed."))),
-        timeout: 0,
+        timeout: cancelled ? 4_000 : 8_000,
         actionProps: {
           children: m(msg("Retry")),
           onClick: () => {

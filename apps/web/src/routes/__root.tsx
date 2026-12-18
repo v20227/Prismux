@@ -27,7 +27,6 @@ import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
 import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
-import { CustomSnoozeDialogHost } from "../components/CustomSnoozeHost";
 import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
 import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
 
@@ -219,7 +218,6 @@ function RootRouteBranch() {
       <Suspense fallback={null}>
         <PrismuxRemoteConnectDialogHost />
         <SshPasswordPromptDialog />
-        <CustomSnoozeDialogHost />
         <AddProjectToMachineDialogHost />
         <UseInAnotherAppDialogHost />
         {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}

@@ -2356,17 +2356,14 @@ export function dismissPrismuxBootSplash(options: DismissBootSplashOptions = {})
       });
     }
 
-    // 冷启动首次接管：从 window.__pmxSigBootStartedAt 无缝续播并汇聚至左上角真实 Logo
+    // 冷启动首次接管：仅当冷启动落笔已真实在可见帧开跑时才读取 __pmxSigBootStartedAt 续播，
+    // 若仍处于可见帧前的 paused 态则由 mountMinimalSignatureSplash 从 t=0 完整起笔
     const coldStartedAt =
       typeof window !== "undefined" &&
       typeof window.__pmxSigBootStartedAt === "number" &&
       Number.isFinite(window.__pmxSigBootStartedAt)
         ? window.__pmxSigBootStartedAt
-        : typeof window !== "undefined" &&
-            typeof window.__pmxBootSplashStartedAt === "number" &&
-            Number.isFinite(window.__pmxBootSplashStartedAt)
-          ? window.__pmxBootSplashStartedAt
-          : null;
+        : null;
 
     return runMinimalSignatureHandoff(splash, {
       resumeStartedAtMs: coldStartedAt,

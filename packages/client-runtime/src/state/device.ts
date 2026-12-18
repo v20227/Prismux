@@ -32,10 +32,16 @@ export function createDeviceEnvironmentAtoms<R, E>(
       input: {
         readonly threadId: string;
         readonly hostId?: string | undefined;
-        readonly deviceId: string;
+        readonly deviceId?: string | undefined;
       };
     }) =>
-      JSON.stringify([environmentId, "open", input.threadId, input.hostId ?? null, input.deviceId]),
+      JSON.stringify([
+        environmentId,
+        "open",
+        input.threadId,
+        input.hostId ?? null,
+        input.deviceId ?? "__default__",
+      ]),
   };
   return {
     state: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
@@ -89,6 +95,28 @@ export function createDeviceEnvironmentAtoms<R, E>(
     action: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:device:action",
       tag: WS_METHODS.deviceAction,
+      scheduler,
+      concurrency,
+    }),
+    bootstrap: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:bootstrap",
+      tag: WS_METHODS.deviceBootstrap,
+    }),
+    bootstrapInspect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:bootstrap-inspect",
+      tag: WS_METHODS.deviceBootstrapInspect,
+    }),
+    setControl: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:set-control",
+      tag: WS_METHODS.deviceSetControl,
+    }),
+    logs: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:logs",
+      tag: WS_METHODS.deviceLogs,
+    }),
+    manage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:manage",
+      tag: WS_METHODS.deviceManage,
       scheduler,
       concurrency,
     }),

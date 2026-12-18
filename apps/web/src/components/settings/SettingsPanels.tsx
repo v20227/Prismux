@@ -16,8 +16,9 @@ import {
   CollapsedAssistantReplyMode,
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
-  type EffortDisplay,
+  MAX_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
   type QuitConfirmationMode,
@@ -56,7 +57,6 @@ import {
   TextGeneratorsController,
   type TextGeneratorsEnvironmentProps,
 } from "./TextGeneratorsSettings";
-import { SnoozePresetsRow } from "./SnoozePresetsSettings";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
   getTextGenerationModelOptionsByInstance,
@@ -107,11 +107,6 @@ import { DiagnosticsSettingsSections } from "./DiagnosticsSettings";
 import { ReasoningTranslationSettingsCard } from "./ReasoningTranslationSettingsCard";
 import { PrismuxUpdatesSettingsPage } from "../../prismux/settings/PrismuxUpdatesSettingsPage";
 
-const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
-  label: msg("Word", { $context: "show effort as a word" }),
-  bars: msg("Bars", { $context: "show effort as bars" }),
-};
-
 const WORK_STEPS_DISPLAY_LABELS: Record<WorkStepsDisplay, string> = {
   concise: msg("Concise", { $context: "work steps display level" }),
   standard: msg("Standard", { $context: "work steps display level" }),
@@ -146,7 +141,6 @@ export const CHAT_TAB_HASH_ANCHORS = {
     "send-shortcut",
     "follow-up-behavior",
     "skills-in-slash-menu",
-    "composer-context",
     "prompt-suggestions-beta",
   ] as const,
   display: [
@@ -154,7 +148,6 @@ export const CHAT_TAB_HASH_ANCHORS = {
     "work-steps-display",
     "work-steps-collapse-timing",
     "collapsed-assistant-reply-mode",
-    "effort-display",
     "reasoning-translation",
     "math-rendering",
     "thread-details-items",
@@ -168,7 +161,6 @@ export const CHAT_TAB_HASH_ANCHORS = {
   ] as const,
   threads: [
     "threads",
-    "working-shelf",
     "project-defaults",
     "default-permissions",
     "new-threads",
@@ -179,12 +171,11 @@ export const CHAT_TAB_HASH_ANCHORS = {
     "auto-settle-merged-threads",
     "auto-settle-inactive-threads",
     "days-before-auto-settle",
+    "auto-archive-settled-threads",
+    "days-before-auto-archive-settled",
     "keep-threads-with-pull-requests",
-    "snooze",
-    "snooze-options",
     "usage-limits",
     "auto-resume-limited-threads",
-    "snooze-limited-threads",
   ] as const,
 } as const;
 
@@ -262,9 +253,6 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.diffColorScheme !== DEFAULT_UNIFIED_SETTINGS.diffColorScheme
       ? [gt("Diff colors")]
       : []),
-    ...(settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay
-      ? [gt("Effort display")]
-      : []),
     ...(settings.reasoningTranslationProvider !==
     DEFAULT_UNIFIED_SETTINGS.reasoningTranslationProvider
       ? [gt("Reasoning translation")]
@@ -306,17 +294,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
       ? [gt("Project order")]
       : []),
-    ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
-      ? [gt("Working section")]
-      : []),
-    ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
-      ? [gt("Snooze options")]
-      : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? [gt("Word wrap")] : []),
-    ...(settings.persistComposerContextStrip !==
-    DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip
-      ? [gt("Composer context")]
-      : []),
     ...getChangedTypographySettingLabels(settings, messages),
     ...(settings.diffFilesCollapsed !== DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed
       ? [gt("Default diff file state")]
@@ -424,7 +402,6 @@ export function useSettingsRestore(onRestored?: () => void) {
     // 仅重置本机设备偏好（ClientSettings），绝不越权覆写服务端/工作区共享配置。
     updateSettings({
       diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
-      effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       reasoningTranslationProvider: DEFAULT_UNIFIED_SETTINGS.reasoningTranslationProvider,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       workStepsDisplay: DEFAULT_UNIFIED_SETTINGS.workStepsDisplay,
@@ -438,7 +415,6 @@ export function useSettingsRestore(onRestored?: () => void) {
       chiefSoundEnabled: DEFAULT_UNIFIED_SETTINGS.chiefSoundEnabled,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
-      persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
       diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
       diffIgnoreWhitespace: DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace,
       diffLayout: DEFAULT_UNIFIED_SETTINGS.diffLayout,
@@ -453,8 +429,6 @@ export function useSettingsRestore(onRestored?: () => void) {
       panelAnimationDurationMs: DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs,
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
-      sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
-      snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
@@ -490,13 +464,21 @@ export function useSettingsRestore(onRestored?: () => void) {
   };
 }
 
-const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
+const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ?? 5;
+const AUTO_ARCHIVE_SETTLED_DEFAULT_DAYS =
+  DEFAULT_UNIFIED_SETTINGS.sidebarAutoArchiveSettledAfterDays ?? 2;
 
 function AutoSettleDaysInput({
   value,
+  min = MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  max = MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  ariaLabel,
   onCommit,
 }: {
   value: number;
+  min?: number;
+  max?: number;
+  ariaLabel?: string;
   onCommit: (days: number, options: { onFailed: () => void }) => void;
 }) {
   const gt = useGT();
@@ -505,7 +487,7 @@ function AutoSettleDaysInput({
   if (field !== stored) setField(field);
 
   const commit = () => {
-    const next = commitAutoSettleDaysField(field);
+    const next = commitAutoSettleDaysField(field, { min, max });
     setField(next.field);
     if (next.submit === null) return;
     const { revision } = next.field;
@@ -518,8 +500,8 @@ function AutoSettleDaysInput({
     <Input
       size="sm"
       type="number"
-      min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
-      max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+      min={min}
+      max={max}
       className="w-full sm:w-24"
       value={field.draft}
       onChange={(event) => setField(editAutoSettleDaysField(field, event.target.value))}
@@ -534,7 +516,7 @@ function AutoSettleDaysInput({
           setField(cancelAutoSettleDaysField(field));
         }
       }}
-      aria-label={gt("Days of inactivity before auto-settle")}
+      aria-label={ariaLabel ?? gt("Days of inactivity before auto-settle")}
     />
   );
 }
@@ -1092,11 +1074,7 @@ export function ChatSettingsPanel() {
             }
           />
           <AdvancedSettings
-            targetIds={[
-              setting("prompt-suggestions-beta").id,
-              setting("skills-in-slash-menu").id,
-              setting("composer-context").id,
-            ]}
+            targetIds={[setting("prompt-suggestions-beta").id, setting("skills-in-slash-menu").id]}
           >
             <SettingsRow
               serverScoped
@@ -1141,35 +1119,6 @@ export function ChatSettingsPanel() {
                     updateSettings({ showSkillsInSlashMenu: Boolean(checked) })
                   }
                   aria-label={gt("Show skills in slash menu")}
-                />
-              }
-            />
-            <SettingsRow
-              {...setting("composer-context")}
-              description={gt(
-                "Keep branch and worktree controls below the composer after a thread starts.",
-              )}
-              resetAction={
-                settings.persistComposerContextStrip !==
-                DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip ? (
-                  <SettingResetButton
-                    ariaLabel={gt("Reset composer context to default")}
-                    onClick={() =>
-                      updateSettings({
-                        persistComposerContextStrip:
-                          DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
-                      })
-                    }
-                  />
-                ) : null
-              }
-              control={
-                <Switch
-                  checked={settings.persistComposerContextStrip}
-                  onCheckedChange={(checked) =>
-                    updateSettings({ persistComposerContextStrip: Boolean(checked) })
-                  }
-                  aria-label={gt("Keep composer context visible in active threads")}
                 />
               }
             />
@@ -1501,51 +1450,11 @@ export function ChatSettingsPanel() {
             />
             <AdvancedSettings
               targetIds={[
-                setting("effort-display").id,
                 setting("thread-details-items").id,
                 setting("screen-reader-announcements").id,
                 setting("screen-reader-window-title").id,
               ]}
             >
-              <SettingsRow
-                {...setting("effort-display")}
-                description={gt(
-                  "Show reasoning effort in the composer as its name, such as High, or as bars.",
-                )}
-                resetAction={
-                  settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
-                    <SettingResetButton
-                      ariaLabel={gt("Reset effort display to default")}
-                      onClick={() =>
-                        updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
-                      }
-                    />
-                  ) : null
-                }
-                control={
-                  <Select
-                    value={settings.effortDisplay}
-                    onValueChange={(value) => {
-                      if (value === "bars" || value === "label")
-                        updateSettings({ effortDisplay: value });
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      className="w-full sm:w-48"
-                      aria-label={gt("Effort display")}
-                    >
-                      <SelectValue>
-                        {messages(EFFORT_DISPLAY_LABELS[settings.effortDisplay])}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup align="end" alignItemWithTrigger={false}>
-                      <SelectItem value="bars">{gt("Bars (default)")}</SelectItem>
-                      <SelectItem value="label">{messages(EFFORT_DISPLAY_LABELS.label)}</SelectItem>
-                    </SelectPopup>
-                  </Select>
-                }
-              />
               <ThreadDetailsItemsRow />
               <ScreenReaderAnnouncementsRow />
               <ScreenReaderWindowTitleRow />
@@ -1569,7 +1478,6 @@ export function ChatSettingsPanel() {
   return (
     <SettingsPageContainer
       searchTargetFallbacks={{
-        snooze: "snooze-options",
         "usage-limits": "auto-resume-limited-threads",
       }}
     >
@@ -2086,7 +1994,7 @@ function ScopedTextGenerationSettingsSection({
         description={
           hasTextGenerationProvider
             ? gt(
-                "Headless HTTP API model used only for thread titles, voice transcript cleanup, and text-model reasoning translation. Commit messages, PR content, branch naming, and review guides always use the active session model.",
+                "Headless HTTP API model used only for thread titles, voice transcript cleanup, and text-model reasoning translation.",
               )
             : gt(
                 "Add a standalone model API for thread titles (falls back to the active session model when unset), voice transcript cleanup, and text-model reasoning translation—without starting any coding agent.",
@@ -2233,58 +2141,15 @@ export function ThreadsSettingsSections() {
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const { connectedEnvironments, scope } = useSettingsScope();
-  const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
+  const { connectedEnvironments } = useSettingsScope();
   const hasServerTargets = connectedEnvironments.length > 0;
   const supportsAutoSettlementScope = connectedEnvironments.every(
     (target) => target.serverConfig?.environment.capabilities.threadAutoSettlementScope === true,
   );
 
-  const workingShelfRow = (
-    <SettingsRow
-      {...setting("working-shelf")}
-      description={
-        <T>
-          Fold working and monitoring threads into a Working section. They return to the top of the
-          inbox when they need you.
-        </T>
-      }
-      resetAction={
-        settings.sidebarWorkingShelfEnabled !==
-        DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled ? (
-          <SettingResetButton
-            ariaLabel={gt("Reset working section to default")}
-            onClick={() =>
-              updateSettings({
-                sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
-              })
-            }
-          />
-        ) : null
-      }
-      control={
-        <Switch
-          checked={settings.sidebarWorkingShelfEnabled}
-          onCheckedChange={(checked) =>
-            updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
-          }
-          aria-label={gt("Working section")}
-        />
-      }
-    />
-  );
-
   return (
     <>
-      <ProjectDefaultsSettings
-        category="general"
-        extraRows={
-          <>
-            {workingShelfRow}
-            <UserInputWaitTimeoutSetting />
-          </>
-        }
-      />
+      <ProjectDefaultsSettings category="general" extraRows={<UserInputWaitTimeoutSetting />} />
 
       <SettingsSection id="auto-settle" title={gt("Thread naming & auto-settle")}>
         <ThreadTitleAutoRefreshSettings />
@@ -2372,17 +2237,72 @@ export function ThreadsSettingsSections() {
                 }
               />
             ) : null}
+
+            <SettingsRow
+              serverScoped
+              settingKeys={["sidebarAutoArchiveSettledAfterDays"]}
+              {...setting("auto-archive-settled-threads")}
+              description={gt(
+                "Settled threads that stay closed for this long archive automatically.",
+              )}
+              resetAction={
+                settings.sidebarAutoArchiveSettledAfterDays !==
+                DEFAULT_UNIFIED_SETTINGS.sidebarAutoArchiveSettledAfterDays ? (
+                  <SettingResetButton
+                    ariaLabel={gt("Reset auto-archive settled threads to default")}
+                    onClick={() =>
+                      updateSettings({
+                        sidebarAutoArchiveSettledAfterDays:
+                          DEFAULT_UNIFIED_SETTINGS.sidebarAutoArchiveSettledAfterDays,
+                      })
+                    }
+                  />
+                ) : null
+              }
+              control={
+                <ScopedSwitch
+                  settingKeys={["sidebarAutoArchiveSettledAfterDays"]}
+                  checked={settings.sidebarAutoArchiveSettledAfterDays !== null}
+                  onCheckedChange={(checked) =>
+                    updateSettings({
+                      sidebarAutoArchiveSettledAfterDays: checked
+                        ? AUTO_ARCHIVE_SETTLED_DEFAULT_DAYS
+                        : null,
+                    })
+                  }
+                  aria-label={gt("Auto-archive settled threads")}
+                />
+              }
+            />
+            {settings.sidebarAutoArchiveSettledAfterDays !== null ? (
+              <SettingsRow
+                serverScoped
+                settingKeys={["sidebarAutoArchiveSettledAfterDays"]}
+                title={setting("days-before-auto-archive-settled").title}
+                description={gt(
+                  "Pinned threads and active tasks are never archived automatically.",
+                )}
+                control={
+                  <AutoSettleDaysInput
+                    value={settings.sidebarAutoArchiveSettledAfterDays}
+                    min={MIN_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS}
+                    max={MAX_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS}
+                    ariaLabel={gt("Days after settling before auto-archive")}
+                    onCommit={(days, options) =>
+                      updateSettings({ sidebarAutoArchiveSettledAfterDays: days }, options)
+                    }
+                  />
+                }
+              />
+            ) : null}
           </>
         ) : null}
-
-        {!isProjectScope ? <SnoozePresetsRow /> : null}
 
         <AdvancedSettings
           targetIds={[
             setting("thread-title-instructions").id,
             setting("keep-threads-with-pull-requests").id,
             setting("auto-resume-limited-threads").id,
-            setting("snooze-limited-threads").id,
           ]}
         >
           <ThreadTitleInstructionsSettings />
@@ -2423,24 +2343,6 @@ export function ThreadsSettingsSections() {
                   updateSettings({ autoResumeLimitedThreads: Boolean(checked) })
                 }
                 aria-label={gt("Resume after usage limits")}
-              />
-            }
-          />
-          <SettingsRow
-            serverScoped
-            {...setting("snooze-limited-threads")}
-            description={gt(
-              "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
-            )}
-            settingKeys={["snoozeLimitedThreads"]}
-            control={
-              <ScopedSwitch
-                settingKeys={["snoozeLimitedThreads"]}
-                checked={settings.snoozeLimitedThreads}
-                onCheckedChange={(checked) =>
-                  updateSettings({ snoozeLimitedThreads: Boolean(checked) })
-                }
-                aria-label={gt("Snooze until limits reset")}
               />
             }
           />

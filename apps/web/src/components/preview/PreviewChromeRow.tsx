@@ -36,6 +36,7 @@ interface Props {
   onStopLoading: () => void;
   onSubmit: (url: string) => void;
   onOpenInBrowser?: (() => void) | undefined;
+  openInBrowserDisabled?: boolean | undefined;
   onCapture?: ((record: boolean) => void) | undefined;
   captureDisabled?: boolean | undefined;
   recording?: boolean | undefined;
@@ -66,6 +67,7 @@ export function PreviewChromeRow({
   onStopLoading,
   onSubmit,
   onOpenInBrowser,
+  openInBrowserDisabled,
   onCapture,
   captureDisabled,
   recording,
@@ -92,7 +94,7 @@ export function PreviewChromeRow({
   };
 
   return (
-    <div className="relative">
+    <div className="relative overflow-hidden">
       <form
         onSubmit={submit}
         className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent"
@@ -212,6 +214,7 @@ export function PreviewChromeRow({
                       <Button
                         variant="ghost"
                         size="icon-xs"
+                        disabled={openInBrowserDisabled}
                         onClick={onOpenInBrowser}
                         aria-label={gt("Open in system browser")}
                         type="button"

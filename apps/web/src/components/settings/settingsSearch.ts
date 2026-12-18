@@ -331,7 +331,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Worktree location"),
     to: "/settings/source-control",
     scope: "environment-defaults",
-    searchTerms: [msg("worktree location folder directory path drive external disk")],
+    searchTerms: [msg("worktree location folder directory path drive external disk .prismux")],
+  },
+  {
+    id: "storage-artifacts-location",
+    title: msg("Session artifacts, recordings & screenshots location"),
+    to: "/settings/source-control",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "plan walkthrough recording screenshot video device pull artifact location folder directory path drive .prismux artifacts",
+      ),
+    ],
   },
   {
     id: "storage-artifacts",
@@ -424,12 +435,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "effort-display",
-    title: msg("Effort display"),
-    to: "/settings/chat",
-    searchTerms: [msg("reasoning effort thinking bars graph word label level composer")],
-  },
-  {
     id: "reasoning-translation",
     title: msg("Reasoning translation"),
     to: "/settings/chat",
@@ -470,6 +475,41 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "panel-animations",
     title: msg("Panel animations"),
     to: "/settings/appearance",
+  },
+  {
+    id: "boot-splash",
+    title: msg("Boot splash screen"),
+    to: "/settings/appearance",
+    targetId: "boot-splash",
+    searchTerms: [msg("boot splash startup animation signature intro")],
+  },
+  {
+    id: "seasonal-atmosphere",
+    title: msg("Seasonal & festival atmosphere"),
+    to: "/settings/appearance",
+    targetId: "seasonal-atmosphere",
+    searchTerms: [msg("extensions seasonal solar term festival sakura snow autumn")],
+  },
+  {
+    id: "composer-mascot",
+    title: msg("Composer pixel pet"),
+    to: "/settings/appearance",
+    targetId: "composer-mascot",
+    searchTerms: [msg("extensions pet mascot composer roof companion")],
+  },
+  {
+    id: "thinking-indicator",
+    title: msg("Thinking animation"),
+    to: "/settings/appearance",
+    targetId: "thinking-indicator",
+    searchTerms: [msg("extensions thinking gif animation indicator")],
+  },
+  {
+    id: "reasoning-slider",
+    title: msg("Reasoning effort slider"),
+    to: "/settings/appearance",
+    targetId: "reasoning-slider",
+    searchTerms: [msg("extensions reasoning effort slider runner character")],
   },
   {
     id: "interface-font",
@@ -515,11 +555,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("long lines code blocks diffs file previews")],
   },
   {
-    id: "composer-context",
-    title: msg("Composer context"),
-    to: "/settings/chat",
-  },
-  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",
@@ -532,30 +567,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sort projects sidebar manual created recent")],
   },
   {
-    id: "snooze-options",
-    title: msg("Snooze options"),
-    to: "/settings/chat",
-    searchTerms: [msg("snooze presets times later tonight tomorrow next week remind")],
-    environmentOnly: true,
-    scope: "environment-defaults",
-  },
-  {
-    id: "snooze-limited-threads",
-    title: msg("Snooze until limits reset"),
-    to: "/settings/chat",
-    searchTerms: [msg("usage quota rate limit reset wake recover continue")],
-  },
-  {
     id: "auto-resume-limited-threads",
     title: msg("Resume after usage limits"),
     to: "/settings/chat",
     searchTerms: [msg("usage quota rate limit reset recover continue")],
-  },
-  {
-    id: "working-shelf",
-    title: msg("Working section"),
-    to: "/settings/chat",
-    searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
 
   {
@@ -748,6 +763,23 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/chat",
     targetId: "auto-settle-inactive-threads",
     searchTerms: [msg("thread timeout activity sidebar")],
+    requiresThreadAutoSettlement: true,
+    scope: "project-defaults",
+  },
+  {
+    id: "auto-archive-settled-threads",
+    title: msg("Auto-archive settled threads"),
+    to: "/settings/chat",
+    searchTerms: [msg("sidebar settled archive automatically days cleanup")],
+    requiresThreadAutoSettlement: true,
+    scope: "project-defaults",
+  },
+  {
+    id: "days-before-auto-archive-settled",
+    title: msg("Days after settling before auto-archive"),
+    to: "/settings/chat",
+    targetId: "auto-archive-settled-threads",
+    searchTerms: [msg("settled thread archive timeout days sidebar")],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
@@ -1206,6 +1238,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/browser",
     targetId: "devices",
     searchTerms: [msg("allow simulator emulator ios android drive tools sessions")],
+  },
+  {
+    id: "device-idle-shutdown",
+    title: msg("Auto-shutdown idle emulators"),
+    to: "/settings/browser",
+    targetId: "devices",
+    searchTerms: [msg("emulator idle timeout shutdown reclaim memory ram battery")],
+  },
+  {
+    id: "device-remote-privileged-control",
+    title: msg("Allow privileged control on remote hosts"),
+    to: "/settings/browser",
+    targetId: "devices",
+    searchTerms: [msg("remote host ssh cloud emulator shell root privileged device control")],
   },
   {
     id: "device-hub",

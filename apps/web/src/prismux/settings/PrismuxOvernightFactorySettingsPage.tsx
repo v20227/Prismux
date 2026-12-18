@@ -942,58 +942,62 @@ function PrismuxOvernightFactoryShell({
       void (async () => {
         try {
           const snap = await daemon.fetchOvernightConfig(true);
-          if (cancelled) return;
-          const am = extractAgentMailStatusFromSnapshot(snap);
-          setDraft((prev) => ({
-            ...prev,
-            ...(am.authorizedEmail
-              ? {
-                  mode: "imap" as const,
-                  emailProvider: "agent_mail" as const,
-                  preset: "agent_mail" as const,
+          if (!cancelled) {
+            const am = extractAgentMailStatusFromSnapshot(snap);
+            setDraft((prev) => ({
+              ...prev,
+              ...(am.authorizedEmail
+                ? {
+                    mode: "imap" as const,
+                    emailProvider: "agent_mail" as const,
+                    preset: "agent_mail" as const,
+                  }
+                : {}),
+              agentMailCliInstalled: am.cliInstalled,
+              agentMailVersion: am.version ?? prev.agentMailVersion,
+              agentMailCliPath: am.cliPath ?? prev.agentMailCliPath,
+              agentMailLoggedIn: Boolean(am.loggedIn || (am.cliInstalled && am.authorizedEmail)),
+              agentMailConfigured: Boolean(
+                am.configured || (am.cliInstalled && am.authorizedEmail),
+              ),
+              agentMailAuthorizedEmail: am.authorizedEmail,
+              agentMailAddress: am.authorizedEmail || prev.agentMailAddress,
+              agentMailScopes: am.scopes ? [...am.scopes] : prev.agentMailScopes,
+              agentMailDailySendQuota: am.dailySendQuota ?? prev.agentMailDailySendQuota,
+              agentMailAuthInProgress: am.authInProgress,
+              agentMailPendingAuthUrl: am.pendingAuthUrl,
+              agentMailLastError: am.lastError,
+            }));
+            if (!am.authInProgress) {
+              if (am.authorizedEmail) {
+                const snapTestRecipient =
+                  typeof snap.config.testRecipient === "string"
+                    ? snap.config.testRecipient.trim()
+                    : "";
+                const nextOauthRecipient = resolveNextTestRecipientInputOnBackgroundSync({
+                  currentInput: testRecipientInputRef.current,
+                  isDirty: testRecipientDirtyRef.current,
+                  userCleared: userClearedTestRecipientRef.current,
+                  snapshotTestRecipient: snapTestRecipient || null,
+                  agentMailAuthorizedEmail: am.authorizedEmail,
+                });
+                if (nextOauthRecipient !== testRecipientInputRef.current) {
+                  testRecipientInputRef.current = nextOauthRecipient;
+                  setTestRecipientInput(nextOauthRecipient);
                 }
-              : {}),
-            agentMailCliInstalled: am.cliInstalled,
-            agentMailVersion: am.version ?? prev.agentMailVersion,
-            agentMailCliPath: am.cliPath ?? prev.agentMailCliPath,
-            agentMailLoggedIn: Boolean(am.loggedIn || (am.cliInstalled && am.authorizedEmail)),
-            agentMailConfigured: Boolean(am.configured || (am.cliInstalled && am.authorizedEmail)),
-            agentMailAuthorizedEmail: am.authorizedEmail,
-            agentMailAddress: am.authorizedEmail || prev.agentMailAddress,
-            agentMailScopes: am.scopes ? [...am.scopes] : prev.agentMailScopes,
-            agentMailDailySendQuota: am.dailySendQuota ?? prev.agentMailDailySendQuota,
-            agentMailAuthInProgress: am.authInProgress,
-            agentMailPendingAuthUrl: am.pendingAuthUrl,
-            agentMailLastError: am.lastError,
-          }));
-          if (!am.authInProgress) {
-            if (am.authorizedEmail) {
-              const snapTestRecipient =
-                typeof snap.config.testRecipient === "string"
-                  ? snap.config.testRecipient.trim()
-                  : "";
-              const nextOauthRecipient = resolveNextTestRecipientInputOnBackgroundSync({
-                currentInput: testRecipientInputRef.current,
-                isDirty: testRecipientDirtyRef.current,
-                userCleared: userClearedTestRecipientRef.current,
-                snapshotTestRecipient: snapTestRecipient || null,
-                agentMailAuthorizedEmail: am.authorizedEmail,
-              });
-              if (nextOauthRecipient !== testRecipientInputRef.current) {
-                testRecipientInputRef.current = nextOauthRecipient;
-                setTestRecipientInput(nextOauthRecipient);
+                setStatusMsg(
+                  `邮箱地址 ${am.authorizedEmail} 已授权并配置完成，可以直接收发邮件了。`,
+                );
+                setErrorMsg(null);
+              } else if (am.lastError) {
+                setErrorMsg(am.lastError);
               }
-              setStatusMsg(`邮箱地址 ${am.authorizedEmail} 已授权并配置完成，可以直接收发邮件了。`);
-              setErrorMsg(null);
-            } else if (am.lastError) {
-              setErrorMsg(am.lastError);
             }
           }
         } catch {
           // Transient polling error ignored; next tick retries.
-        } finally {
-          inFlight = false;
         }
+        inFlight = false;
       })();
     }, 3000);
     return () => {
@@ -1021,16 +1025,16 @@ function PrismuxOvernightFactoryShell({
               ? daemon.fetchOvernightTasks().catch(() => null)
               : Promise.resolve(null),
           ]);
-          if (cancelled) return;
-          setRuns(runsResp.runs);
-          if (tasksResp) {
-            setTasks(tasksResp.tasks);
+          if (!cancelled) {
+            setRuns(runsResp.runs);
+            if (tasksResp) {
+              setTasks(tasksResp.tasks);
+            }
           }
         } catch {
           // Transient live polling error ignored; next tick retries.
-        } finally {
-          runsInFlight = false;
         }
+        runsInFlight = false;
       })();
     }, 2000);
     return () => {

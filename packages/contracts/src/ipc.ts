@@ -603,21 +603,6 @@ export interface DesktopPreviewFavicon {
   capturedAt: number;
 }
 
-export const DesktopPreviewDeviceEmulationSchema = Schema.Struct({
-  enabled: Schema.Boolean,
-  presetId: Schema.optionalKey(Schema.String),
-  width: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-  height: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-  deviceScaleFactor: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0))),
-  scale: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0))),
-  mobile: Schema.optionalKey(Schema.Boolean),
-  hasTouch: Schema.optionalKey(Schema.Boolean),
-  maxTouchPoints: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-  userAgent: Schema.optionalKey(Schema.String),
-  colorScheme: Schema.optionalKey(DesktopPreviewColorSchemeSchema),
-});
-export type DesktopPreviewDeviceEmulation = typeof DesktopPreviewDeviceEmulationSchema.Type;
-
 export interface DesktopPreviewTabState {
   tabId: string;
   webContentsId: number | null;
@@ -627,7 +612,6 @@ export interface DesktopPreviewTabState {
   zoomFactor: number;
   pictureInPicture: boolean;
   colorScheme: DesktopPreviewColorScheme;
-  deviceEmulation?: DesktopPreviewDeviceEmulation | null;
   audioMuted: boolean;
   /** Chromium reports playback even when audioMuted is true. */
   audible: boolean;
@@ -1043,11 +1027,6 @@ export const DesktopPreviewClearDataInputSchema = Schema.Struct({
 export const DesktopPreviewSetColorSchemeInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   colorScheme: DesktopPreviewColorSchemeSchema,
-});
-
-export const DesktopPreviewSetDeviceEmulationInputSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  emulation: Schema.NullOr(DesktopPreviewDeviceEmulationSchema),
 });
 
 export const DesktopPreviewSetZoomFactorInputSchema = Schema.Struct({
@@ -1604,10 +1583,6 @@ export interface DesktopPreviewBridge {
   setZoomFactor: (tabId: string, zoomFactor: number) => Promise<void>;
   hardReload: (tabId: string) => Promise<void>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<void>;
-  setDeviceEmulation?: (
-    tabId: string,
-    emulation: DesktopPreviewDeviceEmulation | null,
-  ) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
   findInPage: (
     tabId: string,

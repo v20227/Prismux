@@ -1553,6 +1553,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       yield* Queue.take(harness.terminalReceipts);
+      const finalThreadUpdate = harness.events.findLast(
+        (event) => event.type === "provider_thread.updated",
+      );
+      assert.equal(
+        finalThreadUpdate?.type === "provider_thread.updated"
+          ? finalThreadUpdate.providerThread.contextUsage?.usedTokens
+          : undefined,
+        600,
+      );
       assert.deepEqual(
         harness.events.flatMap((event) =>
           event.type === "turn_item.updated" && event.turnItem.type === "compaction"

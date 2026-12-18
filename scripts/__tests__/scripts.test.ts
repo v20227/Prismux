@@ -37,6 +37,7 @@ import {
   extractGiteeTokenFromCredentialsText,
   formatReleaseTitle,
   normalizeReleaseTag,
+  selectGiteeReleasesToPruneAttachments,
 } from "../publish-gitee-release.ts";
 import {
   buildPrismuxDesktop,
@@ -49,6 +50,7 @@ import {
   type DesktopCommandInvocation,
 } from "../build-prismux-desktop.ts";
 import { parseReleaseAllArgs, runReleaseAll } from "../release-all.ts";
+import { extractCrossPlatformDesktopAssets, renderReleaseNotes } from "../render-release-notes.ts";
 
 const createdTempDirs: string[] = [];
 
@@ -732,15 +734,37 @@ describe("release-and-npm-packages", () => {
     const ghNotes = buildReleaseNotesTemplate({
       platform: "github",
       version,
-      installerFilename: `Prismux-Setup-${version}-win-x64.exe`,
+      installerFilename: `Prismux-${version}-win-x64.exe`,
       installerBytes: 218804484,
       installerSha256: "b9ee".repeat(16),
+      summaryLine: "**测试版定位摘要**——验证更新亮点居首、跨平台矩阵与插件平台适配表。",
+      highlightsMarkdown: "### 1. 本次核心亮点\n- 新增三端自动打包与固定发行说明模板。",
+      crossPlatformAssets: {
+        macArm64: {
+          filename: `Prismux-${version}-mac-arm64.dmg`,
+          bytes: 231365338,
+          sha256: "11aa".repeat(16),
+        },
+        linuxAppImage: {
+          filename: `Prismux-${version}-linux-x64.AppImage`,
+          bytes: 242866469,
+          sha256: "22bb".repeat(16),
+        },
+      },
       plugins: [
         {
           id: "qq",
           archiveFilename: `prismux-plugin-qq-${version}.wb-plugin`,
           bytes: 72310,
           sha256: "61cf".repeat(16),
+          platformSupportSummaryZh: "全平台外部 OneBot · 一键托管支持 Win / Linux",
+        },
+        {
+          id: "composer-mascots",
+          archiveFilename: `prismux-plugin-composer-mascots-${version}.wb-plugin`,
+          bytes: 8155599,
+          sha256: "9e83".repeat(16),
+          platformSupportSummaryZh: "全平台（Win / macOS / Linux）",
         },
       ],
     });
@@ -752,12 +776,33 @@ describe("release-and-npm-packages", () => {
     assert.ok(ghNotes.includes("# Prismux v0.1.1-Preview.1"));
     assert.equal(ghNotes.includes("公测版"), false);
     assert.equal(ghNotes.includes("内测版"), false);
-    assert.ok(ghNotes.includes("下载指南：我应该下载哪个文件？"));
-    assert.ok(ghNotes.includes("macOS"));
-    assert.ok(ghNotes.includes("Linux"));
+    assert.equal(ghNotes.includes("规划中"), false);
+
+    // Canonical section ordering: Highlights MUST come FIRST, before Download Guide, Plugins, Verification
+    const highlightsIdx = ghNotes.indexOf("## ✨ 更新亮点与变更摘要");
+    const downloadIdx = ghNotes.indexOf("## 📦 下载指南：我应该怎么下、下哪个文件？");
+    const pluginsIdx = ghNotes.indexOf("## 🧩 官方可选插件与平台适配矩阵（默认零预装）");
+    const verifyIdx = ghNotes.indexOf("## 🔐 完整性校验与分卷还原命令");
+    assert.ok(highlightsIdx > 0, "Missing highlights section");
+    assert.ok(downloadIdx > highlightsIdx, "Highlights section must appear before Download Guide");
+    assert.ok(pluginsIdx > downloadIdx, "Plugins section must appear after Download Guide");
+    assert.ok(verifyIdx > pluginsIdx, "Verification section must appear last");
+
+    assert.ok(ghNotes.includes("新增三端自动打包与固定发行说明模板"));
+    assert.ok(ghNotes.includes("推荐方式：软件内一键更新"));
+    assert.ok(ghNotes.includes("macOS（Apple Silicon · M 系列）"));
+    assert.ok(ghNotes.includes("xattr -cr /Applications/Prismux.app"));
+    assert.ok(ghNotes.includes("Linux（Debian / Ubuntu x86_64）"));
+    assert.ok(ghNotes.includes("全平台外部 OneBot · 一键托管支持 Win / Linux"));
+    assert.ok(ghNotes.includes("composer-mascots"));
     assert.ok(
       ghNotes.includes(
-        `https://github.com/Fish-under-sea/Prismux/releases/download/v${version}/Prismux-Setup-${version}-win-x64.exe`,
+        `https://github.com/Fish-under-sea/Prismux/releases/download/v${version}/Prismux-${version}-win-x64.exe`,
+      ),
+    );
+    assert.ok(
+      ghNotes.includes(
+        `https://github.com/Fish-under-sea/Prismux/releases/download/v${version}/Prismux-${version}-mac-arm64.dmg`,
       ),
     );
     assert.ok(
@@ -771,30 +816,89 @@ describe("release-and-npm-packages", () => {
     const giteeNotes = buildReleaseNotesTemplate({
       platform: "gitee",
       version,
-      installerFilename: `Prismux-Setup-${version}-win-x64.exe`,
+      installerFilename: `Prismux-${version}-win-x64.exe`,
       installerBytes: 218804484,
       installerSha256: "b9ee".repeat(16),
+      highlightsMarkdown: "- Gitee 镜像分卷与跨平台下载引导同步验证。",
       plugins: [],
       splitParts: [
         {
-          name: `Prismux-Setup-${version}-win-x64.exe.7z.001`,
+          name: `Prismux-${version}-win-x64.exe.7z.001`,
           bytes: 83886080,
           sha256: "a".repeat(64),
         },
         {
-          name: `Prismux-Setup-${version}-win-x64.exe.7z.002`,
+          name: `Prismux-${version}-win-x64.exe.7z.002`,
           bytes: 83886080,
           sha256: "b".repeat(64),
         },
       ],
     });
-    assert.ok(giteeNotes.includes(`7z x Prismux-Setup-${version}-win-x64.exe.7z.001`));
+    assert.ok(
+      giteeNotes.indexOf("## ✨ 更新亮点与变更摘要") <
+        giteeNotes.indexOf("## 📦 下载指南：我应该怎么下、下哪个文件？"),
+    );
+    assert.ok(giteeNotes.includes(`7z x Prismux-${version}-win-x64.exe.7z.001`));
     assert.ok(giteeNotes.includes(formatSoftwareSumsFilename(version)));
     assert.ok(
       giteeNotes.includes(
-        `https://gitee.com/Fish-under-sea/Prismux/releases/download/v${version}/Prismux-Setup-${version}-win-x64.exe.7z.001`,
+        `https://gitee.com/Fish-under-sea/Prismux/releases/download/v${version}/Prismux-${version}-win-x64.exe.7z.001`,
       ),
     );
+    assert.ok(giteeNotes.includes("由 GitHub Releases 提供"));
+
+    // End-to-end renderReleaseNotes CLI helper test (reads local exe, split volumes, plugins, catalog & cross-platform assets)
+    const renderDir = createTempDir("prismux-render-notes-");
+    const renderVer = "1.0.0";
+    writeBinaryFile(join(renderDir, `Prismux-${renderVer}-win-x64.exe`), Buffer.from("WIN-EXE"));
+    writeBinaryFile(
+      join(renderDir, ".gitee-split", `Prismux-${renderVer}-win-x64.exe.7z.001`),
+      Buffer.from("PART1"),
+    );
+    writeBinaryFile(
+      join(renderDir, "plugins", `prismux-plugin-qq-${renderVer}.wb-plugin`),
+      Buffer.from("QQ-PLUGIN"),
+    );
+    writeBinaryFile(
+      join(renderDir, "plugins", `prismux-plugin-composer-mascots-${renderVer}.wb-plugin`),
+      Buffer.from("MASCOTS-PLUGIN"),
+    );
+    const extracted = extractCrossPlatformDesktopAssets(
+      [
+        {
+          name: `Prismux-${renderVer}-mac-arm64.dmg`,
+          size: 231365338,
+          digest: `sha256:${"76b7".repeat(16)}`,
+        },
+        {
+          name: `Prismux-${renderVer}-linux-x64.deb`,
+          size: 202195776,
+          digest: `sha256:${"b490".repeat(16)}`,
+        },
+      ],
+      renderVer,
+    );
+    assert.equal(extracted.macArm64?.filename, `Prismux-${renderVer}-mac-arm64.dmg`);
+    assert.equal(extracted.macArm64?.sha256, "76b7".repeat(16));
+    assert.equal(extracted.linuxDeb?.bytes, 202195776);
+
+    const rendered = renderReleaseNotes({
+      releaseDir: renderDir,
+      versionOrTag: renderVer,
+      highlightsMarkdown: "- 正式版跨平台发布亮点。",
+      githubAssets: [
+        {
+          name: `Prismux-${renderVer}-mac-arm64.dmg`,
+          size: 231365338,
+          digest: `sha256:${"76b7".repeat(16)}`,
+        },
+      ],
+    });
+    assert.ok(existsSync(rendered.githubNotesPath));
+    assert.ok(existsSync(rendered.giteeNotesPath));
+    assert.ok(rendered.githubMarkdown.includes("正式版（Stable）"));
+    assert.ok(rendered.githubMarkdown.includes("全平台外部 OneBot · 一键托管支持 Win / Linux"));
+    assert.ok(rendered.giteeMarkdown.includes(`Prismux-${renderVer}-win-x64.exe.7z.001`));
   });
 
   it("writes per-volume .7z.001..N SHA-256 hashes alongside installer .exe hash in Gitee SHA256SUMS and rejects incomplete manifests", () => {
@@ -870,6 +974,102 @@ describe("release-and-npm-packages", () => {
     assert.throws(
       () => ensureSplitVolumesSha256Sums(badDir, version),
       /must end with '\.exe\.7z\.001\.\.N'/i,
+    );
+  });
+
+  it("auto-prunes old Gitee release attachments before upload under 1 GB quota while protecting newest stable release", () => {
+    const MB = 1024 * 1024;
+    // Pre-1.0 RC cadence: keep newest 1 prior release (v0.6.0-rc.6) and prune rc.2..rc.5
+    const rcPrune = selectGiteeReleasesToPruneAttachments(
+      [
+        {
+          id: "1",
+          tagName: "v0.6.1-rc.2",
+          isPrerelease: true,
+          createdAtMs: 600,
+          attachmentBytes: 0,
+        },
+        {
+          id: "2",
+          tagName: "v0.6.0-rc.6",
+          isPrerelease: true,
+          createdAtMs: 500,
+          attachmentBytes: 206 * MB,
+        },
+        {
+          id: "3",
+          tagName: "v0.6.0-rc.5",
+          isPrerelease: true,
+          createdAtMs: 400,
+          attachmentBytes: 206 * MB,
+        },
+        {
+          id: "4",
+          tagName: "v0.6.0-rc.4",
+          isPrerelease: true,
+          createdAtMs: 300,
+          attachmentBytes: 206 * MB,
+        },
+        {
+          id: "5",
+          tagName: "v0.6.0-rc.3",
+          isPrerelease: true,
+          createdAtMs: 200,
+          attachmentBytes: 206 * MB,
+        },
+      ],
+      {
+        currentTag: "v0.6.1-rc.2",
+        plannedUploadBytes: 206 * MB,
+        keepOldReleases: 1,
+      },
+    );
+    assert.deepEqual(
+      rcPrune.map((r) => r.tagName),
+      ["v0.6.0-rc.5", "v0.6.0-rc.4", "v0.6.0-rc.3"],
+    );
+
+    // Post-1.0 dual-channel cadence: publishing v1.0.1-rc.2 protects newest stable v1.0.0 ahead of older v1.0.1-rc.1
+    const stableProtected = selectGiteeReleasesToPruneAttachments(
+      [
+        {
+          id: "10",
+          tagName: "v1.0.1-rc.2",
+          isPrerelease: true,
+          createdAtMs: 900,
+          attachmentBytes: 0,
+        },
+        {
+          id: "11",
+          tagName: "v1.0.1-rc.1",
+          isPrerelease: true,
+          createdAtMs: 800,
+          attachmentBytes: 206 * MB,
+        },
+        {
+          id: "12",
+          tagName: "v1.0.0",
+          isPrerelease: false,
+          createdAtMs: 700,
+          attachmentBytes: 206 * MB,
+        },
+        {
+          id: "13",
+          tagName: "v0.6.1-rc.2",
+          isPrerelease: true,
+          createdAtMs: 600,
+          attachmentBytes: 206 * MB,
+        },
+      ],
+      {
+        currentTag: "v1.0.1-rc.2",
+        plannedUploadBytes: 206 * MB,
+        keepOldReleases: 1,
+      },
+    );
+    assert.deepEqual(
+      stableProtected.map((r) => r.tagName),
+      ["v1.0.1-rc.1", "v0.6.1-rc.2"],
     );
   });
 });
@@ -962,7 +1162,7 @@ describe("build-prismux-desktop and release-all (v0.1.0-alpha.1)", () => {
           const outIdx = inv.args.indexOf("--output-dir");
           const stageDir = outIdx >= 0 ? inv.args[outIdx + 1]! : "";
           writeBinaryFile(
-            join(stageDir, "Prismux-Setup-0.1.0-alpha.1.exe"),
+            join(stageDir, "Prismux-0.1.0-alpha.1-win-x64.exe"),
             Buffer.from("NSIS-INSTALLER-PAYLOAD-V0.1.0-ALPHA.1"),
           );
         }
@@ -994,7 +1194,7 @@ describe("build-prismux-desktop and release-all (v0.1.0-alpha.1)", () => {
     assert.ok(invocations[3]!.args.includes("win"));
     assert.ok(invocations[3]!.args.includes("nsis"));
 
-    const expectedExe = join(outDir, "Prismux-Setup-0.1.0-alpha.1.exe");
+    const expectedExe = join(outDir, "Prismux-0.1.0-alpha.1-win-x64.exe");
     const expectedSoftwareSums = join(outDir, formatSoftwareSumsFilename("0.1.0-alpha.1"));
     assert.equal(result.installerExePath, expectedExe);
     assert.equal(result.checksumPath, expectedSoftwareSums);
@@ -1004,7 +1204,7 @@ describe("build-prismux-desktop and release-all (v0.1.0-alpha.1)", () => {
     assert.ok(existsSync(expectedSoftwareSums));
     assert.ok(
       readFileSync(expectedSoftwareSums, "utf8").includes(
-        `${result.installerSha256}  Prismux-Setup-0.1.0-alpha.1.exe`,
+        `${result.installerSha256}  Prismux-0.1.0-alpha.1-win-x64.exe`,
       ),
     );
 

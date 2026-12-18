@@ -57,6 +57,7 @@ const deviceState = (input: {
     Omit<typeof session, "openedAt"> & { readonly openedAt: string }
   >;
   readonly devices?: ReadonlyArray<typeof device>;
+  readonly bootingDevices?: DeviceServiceState["bootingDevices"];
 }) =>
   ({
     hosts: [],
@@ -64,6 +65,7 @@ const deviceState = (input: {
     hostStatuses: {},
     devices: input.devices ?? [device],
     sessions: input.sessions ?? [],
+    ...(input.bootingDevices ? { bootingDevices: input.bootingDevices } : {}),
     onboardingCompleted: true,
     agentAccessEnabled: true,
     hubBasePath: "/api/device-hub",
@@ -127,6 +129,55 @@ describe("applyDeviceSnapshot", () => {
     expect(miniPlayerSource()).toBeUndefined();
   });
 
+  it("forces the right sidebar open on AI revealRequest.force even when floating previews, sheetLayout, or prior dismiss are active", () => {
+    setup();
+    // Baseline snapshot
+    applyDeviceSnapshot(ref.environmentId, deviceState({}), {
+      sheetLayout: true,
+      autoShowFloatingPreview: true,
+    });
+    // Simulate prior user dismissal + collapsed split dock
+    useRightPanelStore.setState({
+      splitDockOpen: false,
+      byThreadKey: {
+        [threadKey]: {
+          isOpen: false,
+          activeSurfaceId: null,
+          surfaces: [],
+          dismissedDeviceSurfaceIds: ["device:local:pixel"],
+        },
+      },
+    });
+
+    const forcedSession = {
+      ...session,
+      revealRequest: { id: "reveal-1", force: true },
+    };
+    applyDeviceSnapshot(ref.environmentId, deviceState({ sessions: [forcedSession] }), {
+      sheetLayout: true,
+      autoShowFloatingPreview: true,
+    });
+
+    const rightPanel = useRightPanelStore.getState();
+    const threadState = rightPanel.byThreadKey[threadKey];
+    expect(rightPanel.splitDockOpen).toBe(true);
+    expect(threadState?.isOpen).toBe(true);
+    expect(threadState?.activeSurfaceId).toBe("device:local:pixel");
+    expect(miniPlayerSource()).toBeUndefined();
+
+    // Closing the dock then receiving a new revealRequest.id re-opens the right sidebar
+    useRightPanelStore.setState({ splitDockOpen: false });
+    const reForcedSession = {
+      ...session,
+      revealRequest: { id: "reveal-2", force: true },
+    };
+    applyDeviceSnapshot(ref.environmentId, deviceState({ sessions: [reForcedSession] }), {
+      sheetLayout: false,
+      autoShowFloatingPreview: true,
+    });
+    expect(useRightPanelStore.getState().splitDockOpen).toBe(true);
+  });
+
   it("closes a floating device when its session ends, even before a baseline", () => {
     setup();
     usePreviewMiniPlayerStore.getState().open(ref, {
@@ -166,6 +217,29 @@ describe("applyDeviceSnapshot", () => {
     expect(
       usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(otherRef)]?.source,
     ).toMatchObject({ kind: "device", deviceId: "pixel" });
+  });
+
+  it("reveals the right sidebar device loading panel when an AI begins booting an emulator", () => {
+    setup();
+    const panel = { sheetLayout: false, autoShowFloatingPreview: false };
+    applyDeviceSnapshot(ref.environmentId, deviceState({}), panel);
+    applyDeviceSnapshot(
+      ref.environmentId,
+      deviceState({
+        bootingDevices: [
+          {
+            ...device,
+            booted: false,
+            threadId: ref.threadId,
+          },
+        ],
+      }),
+      panel,
+    );
+
+    const threadState = useRightPanelStore.getState().byThreadKey[threadKey];
+    expect(threadState?.isOpen).toBe(true);
+    expect(threadState?.surfaces.some((surface) => surface.kind === "device")).toBe(true);
   });
 });
 

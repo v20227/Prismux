@@ -114,6 +114,28 @@ describe("V2 context window presentation", () => {
         updatedAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
       }),
     ).toBeNull();
+
+    // A status-only provider_thread.updated after compaction carries the unchanged pre-compaction
+    // contextUsage with a newer updatedAt; it must NOT resurrect stale usage over the compaction.
+    expect(
+      deriveLatestContextWindowSnapshot([{ item: withoutCount }], usageBeforeCompaction, {
+        id: ProviderThreadId.make("thread"),
+        contextUsage: { usedTokens: 985_000, maxTokens: 1_000_000 },
+        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:05.000Z"),
+      }),
+    ).toBeNull();
+
+    const withCountSnapshot = deriveLatestContextWindowSnapshot(
+      [compactionEntry(null)],
+      usageBeforeCompaction,
+      {
+        id: ProviderThreadId.make("thread"),
+        contextUsage: { usedTokens: 985_000, maxTokens: 1_000_000 },
+        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:05.000Z"),
+      },
+    );
+    expect(withCountSnapshot?.usedTokens).toBe(2_000);
+    expect(withCountSnapshot?.maxTokens).toBe(1_000_000);
   });
 });
 

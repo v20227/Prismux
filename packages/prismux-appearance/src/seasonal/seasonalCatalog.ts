@@ -31,15 +31,9 @@ export type SolarTermId =
   | "daxue"
   | "dongzhi";
 
-export type FestivalCulture = "chinese" | "western";
+export type FestivalCulture = "chinese" | "western" | "global";
 
-/**
- * Emotional & cultural tone for festival welcome greetings and UI atmosphere:
- * - `festive`: joyful, celebratory (Spring Festival, Lantern, Mid-Autumn, New Year, Easter, Christmas)
- * - `warm`: gentle, respectful, or romantic (Dragon Boat「安康」, Qixi, Double Ninth「安康」, Valentine's)
- * - `solemn`: quiet, contemplative, remembrance-respectful (Qingming — NEVER uses "Happy" / "快乐" / celebratory copy!)
- * - `playful`: whimsical & mischievous (Halloween)
- */
+/** Emotional & cultural tone for festival copy (`solemn` forbids celebratory words). */
 export type FestivalAtmosphereTone = "festive" | "warm" | "solemn" | "playful";
 
 export type FestivalId =
@@ -151,6 +145,9 @@ export interface SolarTermDescriptor {
   readonly nameEn: string;
   readonly poeticZh: string;
   readonly poeticEn: string;
+  /** 5 curated full-day welcome slogans (supporting `{name}` interpolation) for this solar term. */
+  readonly welcomeSlogansZh: readonly string[];
+  readonly welcomeSlogansEn: readonly string[];
 }
 
 export interface SeasonDescriptor {
@@ -209,6 +206,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Minor Cold",
     poeticZh: "雁北乡，鹊始巢，岁暮寒意渐深",
     poeticEn: "Frost deepens as winter nears its peak",
+    welcomeSlogansZh: [
+      "小寒已至，{name}，外面霜重风寒，泡杯热茶再慢慢写代码吧。",
+      "莫怪严凝切，春冬此日交，小寒安暖，{name}，今天打算推进什么？",
+      "小寒时节寒意深，{name}，记得添衣保暖，我们一起把灵感捂热。",
+      "岁暮小寒，{name}，灯火暖屋檐，今天从哪段代码开始着手？",
+      "小寒料峭，{name}，愿键盘声与热饮相伴，今日事事顺心。",
+    ],
+    welcomeSlogansEn: [
+      "Minor Cold is here, {name}. Pour something warm and settle into your work.",
+      "Deep winter frost outside, calm focus inside, what shall we build today, {name}?",
+      "Stay warm this Minor Cold, {name}. Let's turn crisp winter quiet into clean code.",
+      "As Minor Cold settles in, {name}, where should we pick up today?",
+      "A quiet Minor Cold day, {name}, warm tea, clear thoughts, steady progress.",
+    ],
   },
   {
     id: "dahan",
@@ -218,6 +229,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Major Cold",
     poeticZh: "岁末大寒，静待春归",
     poeticEn: "Deepest chill before spring returns",
+    welcomeSlogansZh: [
+      "大寒岁尾，{name}，过了最冷的这一程，春天就不远啦。",
+      "岁末大寒，{name}，愿屋内温暖如春，今天想收尾哪项任务？",
+      "大寒迎年，{name}，窗外寒风凛冽，工作台里依然热气腾腾。",
+      "冰坚大寒日，静候春风来，{name}，今天一起稳稳推进吧。",
+      "大寒安暖，{name}，好好保暖，把棘手难题都留给今天解决。",
+    ],
+    welcomeSlogansEn: [
+      "Major Cold marks winter's deepest turn, {name}, spring is already on its way.",
+      "Stay cozy this Major Cold, {name}. What shall we wrap up together today?",
+      "Crisp Major Cold air outside, warm focus at your desk, {name}. Ready to begin?",
+      "At the quiet peak of winter, {name}, let's make steady, unhurried progress.",
+      "Major Cold greetings, {name}. Keep warm and let's tackle what matters most.",
+    ],
   },
   {
     id: "lichun",
@@ -227,6 +252,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Start of Spring",
     poeticZh: "东风解冻，万物复苏",
     poeticEn: "East wind melts the frost; spring begins",
+    welcomeSlogansZh: [
+      "立春启新岁，{name}，东风解冻，今天适合播下新想法的种子。",
+      "律回岁晚冰霜少，春到人间草木知，立春安好，{name}，准备开新坑了吗？",
+      "今日立春，{name}，万象更新，愿你的每一行代码都生机勃勃。",
+      "立春微风软，{name}，新的一季开始了，今天打算先折腾点什么？",
+      "一岁立春始，{name}，春风拂过代码库，一起开启清爽的新篇章吧。",
+    ],
+    welcomeSlogansEn: [
+      "Start of Spring is here, {name}. A fresh breeze and new ideas await.",
+      "As the east wind thaws the frost, {name}, what new chapter shall we start today?",
+      "Welcome to the Start of Spring, {name}, may your projects bloom cleanly.",
+      "First day of spring, {name}. Clear air, fresh momentum, where shall we begin?",
+      "Spring begins today, {name}. Let's plant something great in the codebase.",
+    ],
   },
   {
     id: "yushui",
@@ -236,6 +275,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Rain Water",
     poeticZh: "好雨知时节，草木萌动",
     poeticEn: "Gentle rains awaken the shoots",
+    welcomeSlogansZh: [
+      "好雨知时节，{name}，雨水润物无声，今天也适合安静打磨细节。",
+      "今日雨水，{name}，细雨轻敲窗棂，最宜沉下心来理清思路。",
+      "雨水节气到，{name}，愿灵感如春雨般绵密落下，润泽你的项目。",
+      "东风散雨润新芽，{name}，雨水时节记得带伞，今天从哪里继续？",
+      "天街小雨润如酥，{name}，伴着春雨节奏，我们一起稳步推进吧。",
+    ],
+    welcomeSlogansEn: [
+      "Rain Water arrives gently, {name}, a calm day to nourish ideas in progress.",
+      "Soft spring rain on the window, {name}. Ideal weather for deep, quiet craft.",
+      "Rain Water greetings, {name}. May fresh ideas fall as steadily as spring showers.",
+      "As gentle rains awaken new shoots, {name}, what are we growing today?",
+      "Quiet Rain Water skies, {name}, settle in and let's refine the details.",
+    ],
   },
   {
     id: "jingzhe",
@@ -245,6 +298,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Awakening of Insects",
     poeticZh: "桃始华，春雷轻响",
     poeticEn: "Peach blossoms open to spring thunder",
+    welcomeSlogansZh: [
+      "春雷一声惊蛰至，{name}，沉睡的灵感和待办今天一并唤醒吧。",
+      "微雨众卉新，一雷惊蛰始，{name}，今天精力满格，打算攻克什么？",
+      "今日惊蛰，{name}，桃李初绽，万物舒展，适合干脆利落地推进大事。",
+      "惊蛰春雷动，{name}，把卡住已久的瓶颈一口气冲破吧。",
+      "惊蛰时节万物苏醒，{name}，让我们以轻快节奏开启今天的创作。",
+    ],
+    welcomeSlogansEn: [
+      "Awakening of Insects is here, {name}, time to wake up bold ideas and ship.",
+      "First spring thunder stirs the earth, {name}. What breakthrough are we chasing today?",
+      "Peach blossoms open this Awakening of Insects, {name}. Ready for a lively sprint?",
+      "Spring energy breaks through today, {name}, let's clear those lingering blockers.",
+      "Awakening of Insects, {name}: fresh sparks, lively pace, clean execution.",
+    ],
   },
   {
     id: "chunfen",
@@ -254,6 +321,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Spring Equinox",
     poeticZh: "昼夜均而寒暑平，纸鸢乘风",
     poeticEn: "Day and night stand in gentle balance",
+    welcomeSlogansZh: [
+      "春分昼夜均，{name}，愿你的代码架构与工作节奏都恰到好处。",
+      "日月阳阴两均天，{name}，今日春分，不急不躁，从容前行。",
+      "春风拂面正春分，{name}，趁着好春光，今天想完成哪件漂亮活儿？",
+      "春色平分一半暖，{name}，在效率与休息之间找个最舒服的平衡吧。",
+      "今日春分，{name}，纸鸢乘风而起，愿你的项目一路扶摇直上。",
+    ],
+    welcomeSlogansEn: [
+      "Spring Equinox brings equal day and night, {name}, a fine day for balanced design.",
+      "Harmony in the sky this Spring Equinox, {name}. What shall we craft today?",
+      "Mid-spring breezes are here, {name}. Steady pace, clean architecture, smooth flow.",
+      "At the Spring Equinox, {name}, let's keep the codebase crisp and well-balanced.",
+      "Kites rise in the equinox wind, {name}, ready to lift your next idea?",
+    ],
   },
   {
     id: "qingming",
@@ -263,6 +344,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Pure Brightness",
     poeticZh: "气清景明，细雨拂柳",
     poeticEn: "Clear skies and soft willow breezes",
+    welcomeSlogansZh: [
+      "清明时节，气清景明。{name}，愿此刻宁静平和，一切安稳从容。",
+      "细雨轻风拂嫩柳，{name}，清明思远，也请照顾好当下的自己。",
+      "清明云淡风轻，{name}，慢慢走、静静想，不必匆忙赶路。",
+      "气清景明时，{name}，愿思念温柔安放，手头之事平和推进。",
+      "清明时节雨微凉，{name}，静心笃行，愿你与身边之人皆平安顺遂。",
+    ],
+    welcomeSlogansEn: [
+      "Pure Brightness brings clear skies and quiet air, {name}. Take the day at a calm pace.",
+      "Soft willow breezes this Pure Brightness, {name}, wishing you stillness and peace.",
+      "Under gentle Pure Brightness clouds, {name}, move unhurriedly and stay grounded.",
+      "A quiet moment for remembrance and clarity, {name}. May your day unfold softly.",
+      "Pure Brightness, {name}, peaceful thoughts, steady focus, and gentle care.",
+    ],
   },
   {
     id: "guyu",
@@ -272,6 +367,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Grain Rain",
     poeticZh: "雨生百谷，暮春茶香",
     poeticEn: "Nourishing rain closes late spring",
+    welcomeSlogansZh: [
+      "雨生百谷，暮春清润，{name}，趁着谷雨茶香，继续打磨作品吧。",
+      "今日谷雨，{name}，春天的最后一个节气，把春日的构想收个好尾。",
+      "谷雨洗新晴，{name}，细雨滋养百谷，也让好设计慢慢生根发芽。",
+      "暮春谷雨时节，{name}，一杯新茶配好思路，今天从哪一处切入？",
+      "谷雨润无声，{name}，愿今天写下的每一段逻辑都扎实丰盈。",
+    ],
+    welcomeSlogansEn: [
+      "Grain Rain nourishes the late-spring earth, {name}, a calm day to polish your craft.",
+      "Steep a cup of spring tea this Grain Rain, {name}. Where shall we pick up?",
+      "As spring's final term arrives, {name}, let's bring lingering ideas to fruition.",
+      "Gentle Grain Rain, {name}, steady nourishment turns sketches into lasting work.",
+      "Quiet late-spring focus this Grain Rain, {name}. Ready to refine what matters?",
+    ],
   },
   {
     id: "lixia",
@@ -281,6 +390,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Start of Summer",
     poeticZh: "槐序初临，晴昼渐长",
     poeticEn: "Bright days lengthen as summer begins",
+    welcomeSlogansZh: [
+      "立夏初临，晴昼渐长，{name}，今天打算开启哪段清爽的新征程？",
+      "绿树阴浓夏日长，{name}，告别暮春迎立夏，愿你的产出枝繁叶茂。",
+      "今日立夏，{name}，微风伴着蝉声渐近，一起把想法加速落地吧。",
+      "槐序初开，万物并秀，立夏安好，{name}，今天想先整点什么活？",
+      "立夏阳光正好，{name}，喝口冰饮提提神，把最想做的事干漂亮！",
+    ],
+    welcomeSlogansEn: [
+      "Start of Summer arrives with longer, brighter days, {name}. What are we building?",
+      "Lush shade and early summer breeze, {name}, time to grow your ideas fast.",
+      "Welcome to the Start of Summer, {name}. Bright light, fresh momentum, clean commits.",
+      "Summer opens today, {name}. Grab a cool drink and let's ship something crisp.",
+      "Start of Summer, {name}, everything flourishes in bright focus. Ready to dive in?",
+    ],
   },
   {
     id: "xiaoman",
@@ -290,6 +413,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Grain Buds",
     poeticZh: "小得盈满，麦穗微黄",
     poeticEn: "Golden grains fill under warm sun",
+    welcomeSlogansZh: [
+      "小得盈满，恰到好处，{name}，小满时节，留一点余白反而最美。",
+      "今日小满，{name}，不必事事求满，先把眼前的里程碑稳稳拿下。",
+      "小满麦穗初盈，{name}，点滴迭代正在悄悄蓄力，今天继续添砖加瓦吧。",
+      "花未全开月未圆，小满胜万全，{name}，愿今天的节奏轻盈又充实。",
+      "小满初夏风暖，{name}，每一处小改进都在让系统更接近理想形态。",
+    ],
+    welcomeSlogansEn: [
+      "Grain Buds celebrates being just full enough, {name}, progress without perfectionism.",
+      "Small steady fills build real harvests, {name}. What milestone comes next today?",
+      "Warm Grain Buds breeze, {name}, leave room to grow and enjoy the craft.",
+      "Every thoughtful iteration counts this Grain Buds, {name}. Ready to keep building?",
+      "Grain Buds greetings, {name}: measured pace, clean scope, satisfying wins.",
+    ],
   },
   {
     id: "mangzhong",
@@ -299,6 +436,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Grain in Ear",
     poeticZh: "仲夏忙碌，风吹麦浪",
     poeticEn: "Midsummer breeze sweeps ripening fields",
+    welcomeSlogansZh: [
+      "芒种忙收亦忙种，{name}，一边交付当下成果，一边种下新的可能。",
+      "今日芒种，{name}，风吹麦浪阵阵香，祝你今天发版顺利、收获满满。",
+      "仲夏芒种正当时，{name}，该收尾的收尾，该启航的启航！",
+      "有芒可收，有种可播，{name}，今天最想优先推哪条主线？",
+      "芒种时节干劲足，{name}，忙碌之余也别忘了起身歇歇眼睛哦。",
+    ],
+    welcomeSlogansEn: [
+      "Grain in Ear is the season of harvesting and sowing, {name}, ship today, seed tomorrow.",
+      "Golden midsummer momentum, {name}. What release or prototype is on deck today?",
+      "Grain in Ear greetings, {name}, wrap up what's ripe and plant the next bold idea.",
+      "Breezes sweep the ripening fields this Grain in Ear, {name}. Let's make today count.",
+      "Busy, rewarding Grain in Ear energy, {name}, stay hydrated and build cleanly.",
+    ],
   },
   {
     id: "xiazhi",
@@ -308,6 +459,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Summer Solstice",
     poeticZh: "白昼最长，萤火微明",
     poeticEn: "Longest day gives way to firefly nights",
+    welcomeSlogansZh: [
+      "夏至白昼最长，{name}，日光充沛，灵感也有足够长的时间慢慢舒展。",
+      "今日夏至，{name}，盛夏已至顶峰，愿你手头的项目如夏日晴空般通透。",
+      "昼晷已云极，宵漏自此长，夏至安好，{name}，今天打算折腾什么？",
+      "夏至蝉鸣微风起，{name}，来口冰西瓜降降温，再从容写下好代码。",
+      "一年最长的白昼到了，{name}，愿每一份热爱都被夏至日光温柔照亮。",
+    ],
+    welcomeSlogansEn: [
+      "Summer Solstice brings the longest daylight of the year, {name}, plenty of room to create.",
+      "Peak sunshine and firefly evenings ahead, {name}. What shall we build today?",
+      "Summer Solstice greetings, {name}, bright clarity, cool focus, smooth shipping.",
+      "At the height of summer light, {name}, let's make something worth remembering.",
+      "Longest day of the year, {name}. Stay cool and enjoy every line you craft.",
+    ],
   },
   {
     id: "xiaoshu",
@@ -317,6 +482,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Minor Heat",
     poeticZh: "温风至，蝉鸣清夏",
     poeticEn: "Warm breezes and cicada songs",
+    welcomeSlogansZh: [
+      "小暑温风至，{name}，空调房里心静自然凉，今天稳稳推进计划吧。",
+      "倏忽温风至，因循小暑来，{name}，记得多补水，别让机器和人都过热。",
+      "今日小暑，{name}，蝉鸣悠长，适合把复杂的逻辑一点点梳顺。",
+      "小暑入伏热意起，{name}，用最冷静的头脑解决最火热的难题！",
+      "小暑清夏，{name}，愿你的代码像冰镇苏打水一样清爽零报错。",
+    ],
+    welcomeSlogansEn: [
+      "Minor Heat brings warm winds and cicada songs, {name}, keep a cool head and clean code.",
+      "Stay hydrated this Minor Heat, {name}. Calm focus beats summer heat every time.",
+      "Minor Heat is here, {name}. Let's untangle complex problems with crisp clarity.",
+      "Warm midsummer skies outside, cool calm at the keyboard, {name}. Ready to begin?",
+      "Minor Heat greetings, {name}, wishing you zero bugs and refreshing momentum.",
+    ],
   },
   {
     id: "dashu",
@@ -326,6 +505,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Major Heat",
     poeticZh: "腐草为萤，冰瓜消暑",
     poeticEn: "Height of summer; fireflies glow at dusk",
+    welcomeSlogansZh: [
+      "大暑盛夏正酣，{name}，切半个冰西瓜，一起从容度过最热的一天。",
+      "今日大暑，{name}，热浪滚滚也要照顾好自己，代码慢慢写、不着急。",
+      "大暑萤火夜微凉，{name}，愿清风拂去暑气，只留高效与舒畅。",
+      "酷暑难当大暑日，{name}，把繁重琐事交给我，你专心拿大主意吧。",
+      "大暑安康清凉，{name}，热烈的盛夏最适合做出让人眼前一亮的成果！",
+    ],
+    welcomeSlogansEn: [
+      "Major Heat is summer's blazing peak, {name}, stay cool, hydrate, and pace yourself.",
+      "Fireflies glow at dusk this Major Heat, {name}. Hand me the heavy lifting today.",
+      "Beat the Major Heat, {name}, iced drinks, calm minds, effortless progress.",
+      "At the height of summer warmth, {name}, what bright idea shall we bring to life?",
+      "Take it cool this Major Heat, {name}. Steady focus, crisp results.",
+    ],
   },
   {
     id: "liqiu",
@@ -335,6 +528,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Start of Autumn",
     poeticZh: "凉风至，一叶知秋",
     poeticEn: "First cool breeze heralds autumn",
+    welcomeSlogansZh: [
+      "一叶梧桐知立秋，{name}，暑气将退，秋天的第一份灵感准备好了吗？",
+      "今日立秋，{name}，微凉的风悄悄来了，今天打算开启哪项新计划？",
+      "乳鸦啼散玉屏空，一枕新凉一扇风，立秋安好，{name}。",
+      "立秋时节心气清，{name}，告别浮躁酷暑，正是静心攻坚的好光景。",
+      "立秋已至，{name}，愿这个秋天结出你最满意的成果。",
+    ],
+    welcomeSlogansEn: [
+      "Start of Autumn brings the first hint of cool air, {name}. Ready for a fresh season?",
+      "One falling leaf heralds autumn, {name}, a crisp day to start strong.",
+      "Welcome to the Start of Autumn, {name}. Clear skies and sharper focus ahead.",
+      "As summer softens into autumn, {name}, what shall we shape today?",
+      "Start of Autumn greetings, {name}, may this season bring rich, clean harvests.",
+    ],
   },
   {
     id: "chushu",
@@ -344,6 +551,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "End of Heat",
     poeticZh: "暑气渐消，天高云淡",
     poeticEn: "Summer heat fades beneath crisp clouds",
+    welcomeSlogansZh: [
+      "离离暑云散，袅袅凉风起，今日处暑，{name}，天高云淡正宜专注。",
+      "处暑出暑，{name}，烦闷暑气散尽，愿你的思维也跟着清朗通透。",
+      "今日处暑，{name}，秋云舒卷，适合把积压的优化一项项理清。",
+      "处暑微风爽，{name}，神清气爽的好天气，今天从哪里切入？",
+      "暑退秋清又处暑，{name}，愿每一段构建都如秋空般澄澈利落。",
+    ],
+    welcomeSlogansEn: [
+      "End of Heat clears the lingering summer haze, {name}, crisp skies and clear thinking.",
+      "Cool breezes return this End of Heat, {name}. Great weather for focused refactoring.",
+      "Summer heat fades at last, {name}. Where shall we direct this fresh clarity today?",
+      "High clouds and calm air this End of Heat, {name}, let's build cleanly.",
+      "End of Heat greetings, {name}: lighter air, sharper mind, smoother flow.",
+    ],
   },
   {
     id: "bailu",
@@ -353,6 +574,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "White Dew",
     poeticZh: "露凝而白，秋意初浓",
     poeticEn: "Cool nights bead crystal morning dew",
+    welcomeSlogansZh: [
+      "白露凝霜意渐浓，{name}，早晚添件薄衫，别着凉了哦。",
+      "蒹葭苍苍，白露为霜，今日白露，{name}，秋意清冽，最宜静思。",
+      "白露时节昼夜凉，{name}，趁着清醒的秋气，把难啃的模块理透吧。",
+      "露从今夜白，{name}，窗外微凉，屋内正好安安心心推进代码。",
+      "白露安暖，{name}，晶莹晨露映清秋，今天想完成哪件小目标？",
+    ],
+    welcomeSlogansEn: [
+      "White Dew beads cool morning light, {name}, grab a light layer and settle in.",
+      "Crisp autumn mornings arrive with White Dew, {name}. Ideal for clear, deep thinking.",
+      "White Dew greetings, {name}. Stay cozy as nights cool and code stays sharp.",
+      "Autumn deepens gently this White Dew, {name}, what shall we work through today?",
+      "Clear dew, clear logic, {name}. Ready for a peaceful, productive session?",
+    ],
   },
   {
     id: "qiufen",
@@ -362,6 +597,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Autumn Equinox",
     poeticZh: "金风送爽，丹桂飘香",
     poeticEn: "Golden autumn air carries osmanthus scent",
+    welcomeSlogansZh: [
+      "金风送爽正秋分，{name}，昼夜平分，愿今天的效率与松弛一样丰盛。",
+      "今日秋分，{name}，丹桂飘香，正是检验成果、稳步丰收的好日子。",
+      "暑退秋澄气转凉，{name}，秋分时节天朗气清，一起把细节打磨到极致吧。",
+      "秋分半秋色，{name}，风清云净，今天最想优先交付什么？",
+      "金桂满枝迎秋分，{name}，愿你的每一次提交都收获满满回响。",
+    ],
+    welcomeSlogansEn: [
+      "Autumn Equinox balances day and night, {name}, golden air and steady craft.",
+      "Crisp breezes and sweet osmanthus this Autumn Equinox, {name}. Ready to harvest wins?",
+      "Mid-autumn clarity is here, {name}. Let's polish what matters most today.",
+      "Autumn Equinox greetings, {name}, balanced pace, sharp design, clean delivery.",
+      "Golden light at the equinox, {name}. Where shall we pick up?",
+    ],
   },
   {
     id: "hanlu",
@@ -371,6 +620,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Cold Dew",
     poeticZh: "菊有黄华，枫叶渐赤",
     poeticEn: "Maple leaves blush crimson in crisp air",
+    welcomeSlogansZh: [
+      "寒露枫叶赤，{name}，秋意更深了，注意保暖，热茶已为你留好温度。",
+      "袅袅凉风动，凄凄寒露零，寒露安暖，{name}，今天从哪个任务开始？",
+      "今日寒露，{name}，菊黄枫红正绚烂，让灵感也在深秋里热烈绽放吧。",
+      "寒露时节秋高气爽，{name}，思路格外清澈，适合解决复杂架构问题。",
+      "深秋寒露至，{name}，照顾好双脚与肩颈，我们稳稳把今天过充实。",
+    ],
+    welcomeSlogansEn: [
+      "Cold Dew turns the maples crimson, {name}, keep warm and enjoy crisp focus.",
+      "Autumn deepens this Cold Dew, {name}. Pour a warm cup and let's dive in.",
+      "Clear, cool Cold Dew air, {name}, perfect weather for solving tricky problems.",
+      "Golden chrysanthemums and scarlet leaves, {name}. What are we crafting today?",
+      "Cold Dew greetings, {name}, stay cozy and make every commit count.",
+    ],
   },
   {
     id: "shuangjiang",
@@ -380,6 +643,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Frost's Descent",
     poeticZh: "草木黄落，晚秋微霜",
     poeticEn: "Late autumn frost paints the eaves",
+    welcomeSlogansZh: [
+      "霜降晚秋深，{name}，秋天的最后一站，给这一季的工作收个漂亮尾吧。",
+      "霜叶红于二月花，{name}，今日霜降，天冷添衣，心里热乎。",
+      "今日霜降，{name}，草木落尽显筋骨，也适合给代码做一次清爽瘦身。",
+      "晚秋微霜落屋檐，{name}，静谧而笃定，今天打算推进哪件要紧事？",
+      "霜降安康，{name}，愿清霜淬炼后的每一行代码都坚固耐打。",
+    ],
+    welcomeSlogansEn: [
+      "Frost's Descent closes autumn with quiet grace, {name}, great time to wrap up and trim clutter.",
+      "Crimson leaves shine brighter after first frost, {name}. Stay warm and build boldly.",
+      "Frost's Descent is here, {name}. Clear away excess and sharpen the essentials.",
+      "Crisp late-autumn eaves this Frost's Descent, {name}, where shall we begin today?",
+      "Stay warm this Frost's Descent, {name}. Steady focus brings lasting craftsmanship.",
+    ],
   },
   {
     id: "lidong",
@@ -389,6 +666,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Start of Winter",
     poeticZh: "水始冰，万物收藏",
     poeticEn: "Winter settles softly into quiet focus",
+    welcomeSlogansZh: [
+      "今日立冬，{name}，万物收藏，记得吃顿热乎的饺子犒劳自己呀！",
+      "北风潜入悄无声，未品浓秋已立冬，{name}，注意保暖，今天想忙些什么？",
+      "立冬启寒序，{name}，冬日最宜沉心蓄力，把核心功底打得更扎实。",
+      "水始冰，地始冻，{name}，立冬安暖，工作台永远为你亮着温暖的灯。",
+      "立冬时节，{name}，把浮躁藏起来，把专注留给真正重要的作品。",
+    ],
+    welcomeSlogansEn: [
+      "Start of Winter arrives, {name}, treat yourself to something warm and cozy today.",
+      "Winter opens quietly, {name}. A wonderful season for deep focus and solid foundations.",
+      "Welcome to the Start of Winter, {name}, stay warm while we craft clean code.",
+      "As winter begins to settle in, {name}, what core project shall we invest in today?",
+      "Start of Winter greetings, {name}: warm light indoors, calm precision at work.",
+    ],
   },
   {
     id: "xiaoxue",
@@ -398,6 +689,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Minor Snow",
     poeticZh: "虹藏不见，微雪初落",
     poeticEn: "First light snow drifts across the sky",
+    welcomeSlogansZh: [
+      "晚来天欲雪，能饮一杯无？小雪安好，{name}，今天从哪里继续？",
+      "今日小雪，{name}，微雪轻落，世界安静下来，思路反而更清晰了。",
+      "小雪初寒，{name}，愿细雪拂去疲惫，陪你写出轻盈优雅的代码。",
+      "虹藏微雪至，{name}，添件厚外套，我们在温暖的屏幕前慢慢打磨吧。",
+      "小雪时节，{name}，一点一滴的积累，终会堆出令人惊喜的厚度。",
+    ],
+    welcomeSlogansEn: [
+      "Minor Snow drifts lightly through the air, {name}, quiet skies and clear thoughts.",
+      "First flurries of Minor Snow, {name}. Warm drink, calm desk, where shall we start?",
+      "Stay warm this Minor Snow, {name}. Small, steady steps build remarkable depth.",
+      "As light snow softens the world outside, {name}, let's craft something elegant.",
+      "Minor Snow greetings, {name}, peaceful pace and crisp execution today.",
+    ],
   },
   {
     id: "daxue",
@@ -407,6 +712,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Major Snow",
     poeticZh: "仲冬瑞雪，屋檐渐白",
     poeticEn: "Quiet snowfall blankets the workspace",
+    welcomeSlogansZh: [
+      "大雪纷飞仲冬至，{name}，瑞雪兆丰年，愿今天构建一次全绿通过！",
+      "今日大雪，{name}，窗外银装素裹，屋内热茶正香，打算推进哪项大工程？",
+      "大雪压青松，{name}，越是沉静的冬日，越能磨出历久弥新的好作品。",
+      "雪落无声，{name}，大雪时节记得防寒保暖，一切琐事交给我来分担。",
+      "仲冬大雪安暖，{name}，伴着檐上落雪，我们一起攻克今天的硬骨头吧。",
+    ],
+    welcomeSlogansEn: [
+      "Major Snow blankets the eaves in quiet white, {name}, wishing you green builds all day.",
+      "Deep winter stillness this Major Snow, {name}. Ideal for crafting lasting work.",
+      "Stay cozy this Major Snow, {name}. What big challenge shall we tackle together?",
+      "Soft snowfall outside, warm focus inside, {name}. Let's make steady, meaningful progress.",
+      "Major Snow greetings, {name}, calm mind, warm cup, clean code.",
+    ],
   },
   {
     id: "dongzhi",
@@ -416,6 +735,20 @@ export const SOLAR_TERMS: readonly SolarTermDescriptor[] = [
     nameEn: "Winter Solstice",
     poeticZh: "数九寒天，一阳来复",
     poeticEn: "Longest night turns gently back to light",
+    welcomeSlogansZh: [
+      "冬至大如年，人间小团圆，{name}，记得吃碗热腾腾的饺子或汤圆呀！",
+      "今日冬至，{name}，最长的一夜过去，白昼与好消息都将一点点变长。",
+      "天时人事日相催，冬至阳生春又来，冬至安康，{name}。",
+      "冬至福至，{name}，数九寒天里愿你手暖心暖，代码也顺顺利利。",
+      "一阳来复又冬至，{name}，天黑得早，早点干完活好好休息哦。",
+    ],
+    welcomeSlogansEn: [
+      "Winter Solstice arrives, {name}, after the longest night, brighter days return.",
+      "Warm dumplings, cozy light, and Winter Solstice wishes to you, {name}.",
+      "At the Winter Solstice turning point, {name}, every day ahead grows a little brighter.",
+      "Stay warm this Winter Solstice, {name}. Let's finish cleanly and enjoy a restful evening.",
+      "Winter Solstice greetings, {name}, gentle warmth, steady light, smooth work ahead.",
+    ],
   },
 ];
 
@@ -441,7 +774,7 @@ export const SEASONS_CATALOG: Readonly<Record<SeasonId, SeasonDescriptor>> = {
       "一片粉樱落在了输入框屋檐上～",
       "春意正好，代码也像嫩芽一样发芽啦！",
     ],
-    petMessagesZh: ["喵呜～扑到一片软绵绵的樱花瓣！", "叮铃铃～本喵摇响樱花风铃给主人听！"],
+    petMessagesZh: ["轻轻接住一片飘落的樱花瓣，春风真柔和～", "轻拨樱花风铃，檐下响起清脆铃声～"],
   },
   summer: {
     id: "summer",
@@ -464,7 +797,7 @@ export const SEASONS_CATALOG: Readonly<Record<SeasonId, SeasonDescriptor>> = {
       "萤火虫提着小灯笼路过屋檐！",
       "喝口冰汽水，灵感立刻降温提速！",
     ],
-    petMessagesZh: ["咔哧咔哧～偷啃一口冰镇西瓜！", "戴上墨镜追夏夜萤火虫去啦～"],
+    petMessagesZh: ["切开冰镇西瓜，夏日清甜沁人心脾～", "夏夜微风拂过屋檐，萤火点点真好看～"],
   },
   autumn: {
     id: "autumn",
@@ -487,7 +820,10 @@ export const SEASONS_CATALOG: Readonly<Record<SeasonId, SeasonDescriptor>> = {
       "秋风清朗，正是静心写代码的好时节～",
       "捡到一枚脉络完美的金色银杏叶！",
     ],
-    petMessagesZh: ["啪嗒！一头扎进沙沙响的红枫叶堆里！", "头顶一片金秋银杏叶，主人看好看嘛～"],
+    petMessagesZh: [
+      "拨开沙沙作响的红枫叶堆，秋色落满屋檐～",
+      "拾起一枚脉络分明的银杏叶，秋意正浓～",
+    ],
   },
   winter: {
     id: "winter",
@@ -510,7 +846,7 @@ export const SEASONS_CATALOG: Readonly<Record<SeasonId, SeasonDescriptor>> = {
       "上下文越满，输入框屋檐上的雪就堆得越厚哟！",
       "轻轻一抖，簌簌飘起晶莹雪粒～",
     ],
-    petMessagesZh: ["蹭蹭小雪人！雪花抖落了一身～", "本喵用上下文积雪堆了个迷你雪人！"],
+    petMessagesZh: ["轻拍迷你雪人，细碎雪花簌簌飘落～", "用屋檐上的积雪团了个圆滚滚的小雪人～"],
   },
 };
 
@@ -544,7 +880,7 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Happy Lunar New Year, {name}! Wishing you clean builds and boundless inspiration.",
-      "Lanterns are glowing, {name} — may the new year bring joy, fortune, and smooth shipping!",
+      "Lanterns are glowing, {name}, may the new year bring joy, fortune, and smooth shipping!",
       "Warm New Year wishes, {name}! Here's to a bright, bug-free year ahead.",
       "Cheers to fresh beginnings, {name}! Happy Spring Festival!",
       "Good fortune and joyful code this Lunar New Year, {name}!",
@@ -556,8 +892,8 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "🏮 福字灯笼轻轻摇曳：岁岁常欢愉，万事皆胜意！",
     ],
     petInteractionsZh: [
-      "🧨 戴好福字帽啦！本喵帮主人点亮红灯笼放烟花～",
-      "🧧 主人新年好！恭喜发财，小鱼干红包拿来～",
+      "🧨 点亮鎏金福字红灯笼，屋檐绽放一串新春烟花～",
+      "🧧 新春吉兆送达！愿新的一年代码顺遂、灵感满满～",
     ],
   },
   "lantern-festival": {
@@ -589,9 +925,9 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Happy Lantern Festival, {name}! Wishing you glowing lanterns and sweet tangyuan.",
-      "Under the first full moon of the year, {name} — may everything come full circle!",
+      "Under the first full moon of the year, {name}, may everything come full circle!",
       "Warm Lantern Festival wishes, {name}! Ready to solve a riddle or two?",
-      "Lanterns aglow tonight, {name} — wishing you warmth and bright ideas.",
+      "Lanterns aglow tonight, {name}, wishing you warmth and bright ideas.",
       "May your evening shine as warmly as festival lanterns, {name}!",
     ],
     clickSurprisesZh: [
@@ -601,8 +937,8 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "🏮 灯谜「看不见摸不着，有它代码全跑通（打一物）」→ 谜底：灵感！",
     ],
     petInteractionsZh: [
-      "🏮 提着迷你走马灯转圈圈～主人快猜猜这个灯谜！",
-      "🍡 吹吹热汤圆～芝麻馅甜滋滋的喵！",
+      "🏮 提着迷你花灯轻轻摇晃，一起来猜这则元宵灯谜吧！",
+      "🍡 吹凉热气腾腾的黑芝麻汤圆，甜润又暖胃～",
     ],
   },
   qingming: {
@@ -635,7 +971,7 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     welcomeSlogansEn: [
       "Soft rain and clear skies on Qingming, {name}. Wishing you a quiet, peaceful day.",
       "A gentle moment of remembrance and calm this Qingming, {name}.",
-      "Spring rain settles the dust, {name} — take a calm breath and move at your own pace.",
+      "Spring rain settles the dust, {name}, take a calm breath and move at your own pace.",
       "Clear and bright is the season, {name}. May peace stay with you today.",
       "In the stillness of Qingming, {name}, cherish quiet thoughts and steady steps.",
     ],
@@ -678,10 +1014,10 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Wishing you peace and good health this Dragon Boat Festival, {name}.",
-      "Fragrant bamboo leaves and racing drums — stay well this Dragon Boat Festival, {name}!",
+      "Fragrant bamboo leaves and racing drums, stay well this Dragon Boat Festival, {name}!",
       "Sweet or savory zongzi today, {name}? Wishing you a calm, healthy holiday.",
       "May mugwort breeze bring serenity and strength today, {name}.",
-      "Steady paddles and smooth waters ahead — Dragon Boat greetings, {name}.",
+      "Steady paddles and smooth waters ahead, Dragon Boat greetings, {name}.",
     ],
     clickSurprisesZh: [
       "🥁 咚咚锵！小龙舟奋力向前激起一串水花！",
@@ -723,9 +1059,9 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Happy Qixi Festival, {name}! May starlight and warmth surround you tonight.",
-      "The silver river glows bright tonight, {name} — make a wish under the stars.",
+      "The silver river glows bright tonight, {name}, make a wish under the stars.",
       "Wishing you gentle moments and bright inspiration this Qixi, {name}.",
-      "Across the magpie bridge, {name} — may everything you cherish draw close.",
+      "Across the magpie bridge, {name}, may everything you cherish draw close.",
       "Starlight on the roof, {name}. Wishing you a lovely Qixi evening!",
     ],
     clickSurprisesZh: [
@@ -767,7 +1103,7 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Happy Mid-Autumn Festival, {name}! Wishing you a bright moon and warm reunion.",
-      "Golden osmanthus and mooncakes await, {name} — enjoy the harvest moon tonight!",
+      "Golden osmanthus and mooncakes await, {name}, enjoy the harvest moon tonight!",
       "Under the same full moon, {name}, wishing you warmth, peace, and joy.",
       "May your Mid-Autumn be as full and bright as tonight's moon, {name}!",
       "Brew a warm cup of tea and enjoy the moonlight, {name}. Happy Mid-Autumn!",
@@ -811,9 +1147,9 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "秋风送爽菊花香，{name}，祝重阳康宁、岁月悠长。",
     ],
     welcomeSlogansEn: [
-      "Warm Double Ninth wishes, {name} — crisp autumn air and good health to you and yours.",
+      "Warm Double Ninth wishes, {name}, crisp autumn air and good health to you and yours.",
       "Golden chrysanthemums bloom today, {name}. Wishing you clarity and peace.",
-      "A fine day to look far from high ground, {name} — wishing you serenity this Double Ninth.",
+      "A fine day to look far from high ground, {name}, wishing you serenity this Double Ninth.",
       "May the clear autumn breeze bring steady health and calm focus, {name}.",
       "Steep some chrysanthemum tea and savor the season, {name}.",
     ],
@@ -823,51 +1159,51 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "🍁 远空一排小归雁掠过秋日屋檐～",
     ],
     petInteractionsZh: [
-      "🌼 凑过去嗅嗅金丝秋菊，尾巴摇得像小风扇～",
-      "🍵 帮主人端来一杯暖呼呼的重阳菊花茶！",
+      "🌼 凑近轻嗅金丝秋菊，清雅花香随秋风散开。",
+      "🍵 斟上一杯温热重阳菊花茶，愿秋日安康顺遂。",
     ],
   },
   "new-year": {
     id: "new-year",
-    culture: "western",
+    culture: "global",
     tone: "festive",
-    nameZh: "元旦",
-    nameEn: "New Year's Day",
-    badgeZh: "新年快乐",
-    badgeEn: "Happy New Year",
+    nameZh: "新年快乐",
+    nameEn: "Happy New Year",
+    badgeZh: "新年快乐 · Happy New Year",
+    badgeEn: "新年快乐 · Happy New Year",
     accentHex: "#facc15",
     secondaryHex: "#38bdf8",
     particleKind: "confetti",
     propKind: "new-year-popper",
     propNameZh: "香槟金礼花筒",
     propNameEn: "Champagne Party Popper",
-    propHintZh: "拉响礼花筒 · 喷洒香槟金彩带",
-    propHintEn: "Pop the confetti cannon for New Year wishes",
+    propHintZh: "拉响礼花筒 · 新年快乐 / Happy New Year",
+    propHintEn: "Pop the confetti cannon · 新年快乐 / Happy New Year",
     petAccessory: "party-cone",
     petActionLabelZh: "拉响新年礼花",
-    greetingZh: "新岁启封，万象更新，新年快乐",
-    greetingEn: "A fresh year begins — cheers to what you will build!",
+    greetingZh: "新岁启封，万象更新，新年快乐 · Happy New Year",
+    greetingEn: "A fresh year begins — 新年快乐 · Happy New Year!",
     welcomeSlogansZh: [
-      "元旦快乐，{name}！新岁启封，愿今年每一步都闪闪发光！",
+      "新年快乐 · Happy New Year，{name}！新岁启封，愿今年每一步都闪闪发光！",
       "新年好，{name}！翻开全新的一页，打算先点亮哪个想法？",
       "香槟礼花已就位，{name}，祝你新年顺遂、灵感爆棚！",
       "辞别旧年奔赴新程，{name}，愿 365 天都满载热爱与收获。",
-      "元旦喜乐，{name}！已为你充能一整年的好运 Buff～",
+      "新年快乐 · Happy New Year，{name}！已为你充能一整年的好运 Buff～",
     ],
     welcomeSlogansEn: [
-      "Happy New Year, {name}! Here's to bold ideas and clean launches all year long.",
-      "A brand-new chapter starts today, {name} — what shall we build first?",
+      "新年快乐 · Happy New Year, {name}! Here's to bold ideas and clean launches all year long.",
+      "A brand-new chapter starts today, {name}, what shall we build first?",
       "Cheers to the New Year, {name}! Wishing you joy, momentum, and great code.",
-      "Fresh calendar, fresh energy, {name}. Happy New Year's Day!",
+      "Fresh calendar, fresh energy, {name}. 新年快乐 · Happy New Year!",
       "May this new year bring clarity, breakthroughs, and delight, {name}!",
     ],
     clickSurprisesZh: [
-      "🎉 砰！香槟金彩带与星屑漫天飞舞！",
+      "🎉 砰！新年快乐 · Happy New Year！香槟金彩带与星屑漫天飞舞！",
       "🥂 新年第一愿：愿每一行代码都通向星辰大海！",
       "✨ 已为今年注入 100% 好运 Buff！",
     ],
     petInteractionsZh: [
-      "🎉 戴上小礼帽拉响新年礼炮：主人元旦快乐！",
+      "🎉 戴上小礼帽拉响新年礼炮：主人新年快乐 · Happy New Year！",
       "✨ 举着小仙女棒绕着屋檐欢呼转圈～",
     ],
   },
@@ -900,7 +1236,7 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Happy Valentine's Day, {name}! Wishing you warmth, kindness, and sweet moments.",
-      "Sealed with a wax rose, {name} — may today feel extra gentle and bright.",
+      "Sealed with a wax rose, {name}, may today feel extra gentle and bright.",
       "Love what you build and cherish who you love, {name}. Happy Valentine's!",
       "A little chocolate, a little code, and lots of warmth today, {name}.",
       "Sending warm Valentine's wishes your way, {name}!",
@@ -944,9 +1280,9 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
     ],
     welcomeSlogansEn: [
       "Happy Easter, {name}! Spring blooms and painted eggs are waiting on the roof.",
-      "Fresh starts and hidden surprises today, {name} — Happy Easter!",
+      "Fresh starts and hidden surprises today, {name}, Happy Easter!",
       "May your day be bright with pastel sparks and clever breakthroughs, {name}!",
-      "Tap the Easter basket for a surprise, {name} — wishing you a joyful spring day.",
+      "Tap the Easter basket for a surprise, {name}, wishing you a joyful spring day.",
       "Renewal, sunshine, and happy hunting this Easter, {name}!",
     ],
     clickSurprisesZh: [
@@ -987,10 +1323,10 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "魔法帽戴稳啦，{name}，祝你度过一个奇趣满满的万圣之夜！",
     ],
     welcomeSlogansEn: [
-      "Happy Halloween, {name}! Trick or treat — let's banish every spooky bug tonight.",
-      "The jack-o'-lantern is lit, {name} — zero haunted race conditions on our watch!",
+      "Happy Halloween, {name}! Trick or treat, let's banish every spooky bug tonight.",
+      "The jack-o'-lantern is lit, {name}, zero haunted race conditions on our watch!",
       "Boo, {name}! Grab a candy treat and cast some clean-code spells tonight.",
-      "Spooky vibes only in the decorations, never in production — Happy Halloween, {name}!",
+      "Spooky vibes only in the decorations, never in production, Happy Halloween, {name}!",
       "Candles flickering on the roof, {name}. Ready for a delightfully mischievous evening?",
     ],
     clickSurprisesZh: [
@@ -999,8 +1335,8 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "🍬 Trick or Treat！获得一颗「代码不闹鬼」护身糖！",
     ],
     petInteractionsZh: [
-      "🧙 戴上尖顶小巫师帽拍拍南瓜灯：不给小鱼干就捣蛋！",
-      "🎃 哇塞南瓜灯喷出紫色糖果雾啦，快接住！",
+      "🧙 戴上小巫师帽轻敲南瓜灯：今夜不给糖就捣蛋！",
+      "🎃 南瓜灯喷出一团紫色糖果星屑，快接住这份好运糖！",
     ],
   },
   christmas: {
@@ -1031,9 +1367,9 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
       "壁炉微暖、彩灯闪烁，{name}，祝你度过一个闪闪发光的圣诞节！",
     ],
     welcomeSlogansEn: [
-      "Merry Christmas, {name}! The tree is glowing — wishing you warmth and festive cheer.",
+      "Merry Christmas, {name}! The tree is glowing, wishing you warmth and festive cheer.",
       "Jingle bells on the roof, {name}! Shake the Christmas tree for a holiday gift.",
-      "Snowflakes, warm cocoa, and sparkling code — Merry Christmas, {name}!",
+      "Snowflakes, warm cocoa, and sparkling code, Merry Christmas, {name}!",
       "May your holiday be cozy, bright, and full of joyful surprises, {name}!",
       "Season's greetings, {name}! Wishing you peace, wonder, and a wonderful Christmas.",
     ],
@@ -1053,7 +1389,7 @@ export const FESTIVALS_CATALOG: Readonly<Record<FestivalId, FestivalDescriptor>>
 
 export interface SeasonalPreviewPresetDescriptor {
   readonly id: SeasonalPreviewPresetId;
-  readonly group: "season" | "chinese" | "western";
+  readonly group: "season" | "chinese" | "western" | "global";
   readonly labelZh: string;
   readonly labelEn: string;
   readonly accentHex: string;
@@ -1139,9 +1475,9 @@ export const SEASONAL_PREVIEW_PRESETS: readonly SeasonalPreviewPresetDescriptor[
   },
   {
     id: "festival:new-year",
-    group: "western",
-    labelZh: "元旦 · 香槟礼花",
-    labelEn: "New Year",
+    group: "global",
+    labelZh: "新年快乐 · Happy New Year",
+    labelEn: "新年快乐 · Happy New Year",
     accentHex: FESTIVALS_CATALOG["new-year"].accentHex,
   },
   {

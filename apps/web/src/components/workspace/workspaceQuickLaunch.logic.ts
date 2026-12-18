@@ -357,6 +357,76 @@ export function resolveQuickLaunchAgentTarget(
   };
 }
 
+function quoteCliExecutable(executable: string): string {
+  const trimmed = executable.trim();
+  if (!trimmed) return "";
+  if (/\s/.test(trimmed) && !trimmed.startsWith('"') && !trimmed.startsWith("'")) {
+    return `"${trimmed}"`;
+  }
+  return trimmed;
+}
+
+/**
+ * Resolves the interactive terminal CLI command to launch for a quick-launched Agent in pure
+ * CLI mode. Prefers the provider instance's configured executable path before falling back to
+ * each driver's canonical CLI binary name.
+ */
+export function resolveQuickLaunchAgentCliCommand(
+  agent: Pick<QuickLaunchAgentOption, "brandId" | "driverKind" | "instanceId" | "displayName">,
+  instanceEntries: ReadonlyArray<ProviderInstanceEntry> = [],
+): string {
+  const matchedEntry =
+    (agent.instanceId
+      ? instanceEntries.find((entry) => entry.instanceId === agent.instanceId)
+      : undefined) ??
+    instanceEntries.find(
+      (entry) =>
+        entry.enabled &&
+        resolveAgentBrandId(resolveProviderBrandIdForEntry(entry)) === agent.brandId,
+    ) ??
+    instanceEntries.find((entry) => entry.driverKind === agent.driverKind) ??
+    null;
+
+  const configuredCommandPath = matchedEntry?.acpCommandPath?.trim();
+  if (configuredCommandPath) {
+    return quoteCliExecutable(configuredCommandPath);
+  }
+
+  const driverKind = matchedEntry?.driverKind ?? agent.driverKind;
+  switch (driverKind) {
+    case "claudeAgent":
+      return "claude";
+    case "codex":
+      return "codex";
+    case "antigravity":
+      return "agy";
+    case "opencode":
+      return "opencode";
+    case "pi":
+      return "pi";
+    case "acpRegistry": {
+      const registryId = matchedEntry?.acpRegistryAgentId?.trim().toLowerCase();
+      if (registryId) {
+        if (registryId.includes("dsh") || registryId.includes("deepseek")) return "dsh";
+        if (registryId.includes("gemini")) return "gemini";
+        if (registryId.includes("qwen")) return "qwen";
+        if (registryId.includes("kimi")) return "kimi";
+        if (registryId.includes("copilot")) return "copilot";
+        if (registryId.includes("kiro")) return "kiro";
+        return registryId.replace(/[^a-z0-9._-]/g, "");
+      }
+      if (agent.brandId === "dsh") return "dsh";
+      if (agent.brandId === "gemini") return "gemini";
+      if (agent.brandId === "claude-code") return "claude";
+      if (agent.brandId === "codex") return "codex";
+      if (agent.brandId === "antigravity") return "agy";
+      return agent.brandId;
+    }
+    default:
+      return String(driverKind || agent.brandId || "claude");
+  }
+}
+
 function matchesAllTokens(haystack: string, tokens: ReadonlyArray<string>): boolean {
   const lower = haystack.toLowerCase();
   return tokens.every((token) => lower.includes(token));

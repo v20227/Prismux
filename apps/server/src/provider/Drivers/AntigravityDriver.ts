@@ -1,6 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
 import * as McpProviderSessions from "@prismux/provider-core/server/McpProviderSessions";
 import { deleteAntigravityLocalSession } from "@prismux/provider-core/server/safeLocalSessionDelete";
 import {
@@ -500,6 +498,15 @@ export const AntigravityDriver: ProviderDriver<
         refreshModels().pipe(Effect.ignore),
       ),
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
+      discoverMachineSkills: discoverAntigravitySkills({
+        cwd: userHome,
+        userHome,
+        profileDirectory: localGeminiHome,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.orElseSucceed(() => []),
+      ),
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>
         writeFileStringAtomically({

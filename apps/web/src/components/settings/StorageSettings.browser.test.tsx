@@ -106,6 +106,8 @@ function setup() {
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
+      artifactOnDelete: false,
+      artifactArchivedAfterDays: null,
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
     },

@@ -283,6 +283,38 @@ describe("ephemeralNewThread", () => {
     expect(useWorkspaceTabsStore.getState().tabs[tabB]).toBeUndefined();
   });
 
+  it("does not activate an adjacent Pi sibling tab when closing a settled AGY tab with activateFallback: false", () => {
+    const store = useWorkspaceTabsStore.getState();
+    const piRef = scopeThreadRef(ENV_LOCAL, THREAD_A);
+    const agyRef = scopeThreadRef(ENV_LOCAL, THREAD_B);
+    const piTabId = store.openTab({
+      kind: "thread",
+      title: "Pi 会话",
+      providerId: "pi",
+      environmentId: ENV_LOCAL,
+      threadId: THREAD_A,
+    });
+    const agyTabId = store.openTab({
+      kind: "thread",
+      title: "AGY 会话",
+      providerId: "antigravity",
+      environmentId: ENV_LOCAL,
+      threadId: THREAD_B,
+    });
+    expect(useWorkspaceTabsStore.getState().panes[DEFAULT_PRIMARY_PANE_ID]?.activeTabId).toBe(
+      agyTabId,
+    );
+
+    // Settling AGY while landing on an ephemeral draft MUST deactivate activeTabId to null
+    // instead of briefly activating the adjacent Pi tab.
+    expect(closeWorkspaceTabsForThread(agyRef, { activateFallback: false })).toEqual([agyTabId]);
+    const paneAfter = useWorkspaceTabsStore.getState().panes[DEFAULT_PRIMARY_PANE_ID];
+    expect(paneAfter?.tabIds).toEqual([piTabId]);
+    expect(paneAfter?.activeTabId).toBeNull();
+    // Clean up Pi tab
+    expect(closeWorkspaceTabsForThread(piRef)).toEqual([piTabId]);
+  });
+
   it("closes last tab into an ephemeral new session, then destroys it cleanly when switching to an existing thread (or preserves it if user typed)", async () => {
     const store = useWorkspaceTabsStore.getState();
     const firstThreadTab = store.openTab({

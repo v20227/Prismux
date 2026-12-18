@@ -15,6 +15,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@prismux/core-shared/Net";
 import { SshCommandError } from "@prismux/ssh/errors";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -2361,5 +2362,113 @@ describe("locating a device id across hosts", () => {
         ).toEqual(Option.none());
       }),
     ),
+  );
+
+  it.effect(
+    "releases agent control cleanly on thread completion and allows idle local emulator reclaim",
+    () =>
+      Effect.gen(function* () {
+        let booted = true;
+        const shutdownCalls: Array<string> = [];
+        const emuId = DeviceId.make("emulator-5554");
+        const localReady: DeviceHost.DeviceHostReady = {
+          nodePath: process.execPath,
+          hub: { origin: "http://127.0.0.1:1" },
+          devices: {
+            list: Effect.sync(() => ({
+              devices: [
+                {
+                  id: emuId,
+                  name: "prismux_pixel",
+                  platform: "android" as const,
+                  booted,
+                  physical: false,
+                  version: "Android 15",
+                },
+              ],
+              detail: undefined,
+            })),
+            boot: () => Effect.succeed(emuId),
+            attach: () => Effect.void,
+            shutdown: ({ id }) =>
+              Effect.sync(() => {
+                shutdownCalls.push(id);
+                booted = false;
+              }),
+            screenshot: () => Effect.die("unused"),
+          },
+          run: () => Effect.succeed({ code: 0, stdout: " V....D libx264", stderr: "" }),
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+        };
+        const localHost: DeviceHost.DeviceHost["Service"] = {
+          id: LOCAL_DEVICE_HOST_ID,
+          label: "This machine",
+          summary: Effect.succeed({
+            ...thisMachine,
+            kind: "local",
+            platforms: [{ platform: "android", available: true }],
+            hubInstalled: true,
+            agentDeviceInstalled: false,
+          }),
+          platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
+          ensureReady: () => Effect.succeed(localReady),
+          ensureAgentReady: () => Effect.die("Agent access is not used in this test"),
+          current: Effect.succeed(localReady),
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+
+        const service = yield* DeviceService.makeWithHosts(
+          new Map([[LOCAL_DEVICE_HOST_ID, localHost]]),
+        ).pipe(Effect.provide(NodeCrypto.layer));
+        yield* service.list;
+        yield* service.open({
+          threadId,
+          hostId: LOCAL_DEVICE_HOST_ID,
+          deviceId: emuId,
+          platform: "android",
+        });
+        yield* service.reportAgentActivity({
+          threadId,
+          hostId: LOCAL_DEVICE_HOST_ID,
+          deviceId: emuId,
+          aiActive: true,
+          agentName: "antigravity",
+          lastAction: "点击按钮",
+        });
+        expect(
+          (yield* service.getControlState({ hostId: LOCAL_DEVICE_HOST_ID, deviceId: emuId })).owner,
+        ).toBe("agent");
+
+        // While AI is actively running, idle reclaim does NOT shut down the emulator.
+        yield* TestClock.adjust(Duration.minutes(10));
+        expect(yield* service.reclaimIdleLocalEmulators()).toBe(0);
+
+        // Turn finishes -> releaseThreadControl clears control overlay & aiActive immediately.
+        yield* service.releaseThreadControl({ threadId });
+        const afterRelease = yield* service.state;
+        expect(
+          (yield* service.getControlState({ hostId: LOCAL_DEVICE_HOST_ID, deviceId: emuId })).owner,
+        ).toBe("unclaimed");
+        expect(afterRelease.sessionActivities ?? []).toEqual([]);
+
+        // Passive UI detail reads MUST NOT reset the 15-minute idle reclaim timer.
+        yield* TestClock.adjust(Duration.minutes(10));
+        yield* service
+          .detail({ hostId: LOCAL_DEVICE_HOST_ID, deviceId: emuId })
+          .pipe(Effect.ignore);
+        yield* TestClock.adjust(Duration.minutes(6));
+        const reclaimed = yield* service.reclaimIdleLocalEmulators();
+        expect(reclaimed).toBe(1);
+        expect(shutdownCalls).toEqual([emuId]);
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            enableDeviceSupport: true,
+            deviceIdleShutdownMinutes: 15,
+          }),
+        ),
+        Effect.scoped,
+      ),
   );
 });

@@ -1,0 +1,373 @@
+name: Release Desktop Installers (macOS & Linux)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & attach installers for (e.g. v1.0.0)"
+        required: true
+        type: string
+      skip_macos:
+        description: "Skip macOS DMG build (reuse already-uploaded macOS DMGs on the release)"
+        required: false
+        type: boolean
+        default: false
+      skip_linux:
+        description: "Skip Linux AppImage/deb build (reuse already-uploaded Linux packages on the release)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop-${{ inputs.tag || github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
+env:
+  VP_GIT_HOOKS: "0"
+  CI: "true"
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  resolve-tag:
+    name: Validate & Resolve Release Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Validate workflow_dispatch tag input
+        id: resolve
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${RELEASE_TAG}}"
+          if ! printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release tag '${TAG}'. Expected strict SemVer tag matching ^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "Resolved release tag: ${TAG} (version: ${VERSION})"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Build macOS Unsigned DMG (arm64 + x64)
+    needs: [resolve-tag]
+    if: ${{ !inputs.skip_macos }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    outputs:
+      checksums: ${{ steps.upload.outputs.checksums }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 12.3.4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Ensure Rust stable & macOS targets (arm64 + x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+          cargo --version
+          xcodebuild -version || true
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build core packages, daemon & desktop bundles
+        run: |
+          set -euo pipefail
+          pnpm \
+            --filter @prismux/protocol \
+            --filter @prismux/memory-core \
+            --filter @prismux/cordis-kernel \
+            --filter @prismux/sync-vault \
+            --filter @prismux/appearance \
+            --filter @prismux/wallpaper \
+            --filter @prismux/daemon \
+            build
+          pnpm exec vp run build:desktop
+
+      - name: Package macOS arm64 & x64 unsigned DMG installers
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ needs.resolve-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .work/ci-mac-out .work/ci-mac-stage/arm64 .work/ci-mac-stage/x64
+
+          for ARCH in arm64 x64; do
+            echo "=== Building macOS ${ARCH} unsigned DMG (v${BUILD_VERSION}) ==="
+            node scripts/build-desktop-artifact.ts \
+              --platform mac \
+              --target dmg \
+              --arch "${ARCH}" \
+              --build-version "${BUILD_VERSION}" \
+              --output-dir ".work/ci-mac-stage/${ARCH}" \
+              --skip-build
+
+            DMG_PATH=$(find ".work/ci-mac-stage/${ARCH}" -maxdepth 2 -type f -name '*.dmg' | sort | head -n 1)
+            if [ -z "${DMG_PATH}" ] || [ ! -f "${DMG_PATH}" ]; then
+              echo "::error::Missing produced .dmg for macOS ${ARCH}"
+              ls -la ".work/ci-mac-stage/${ARCH}" || true
+              exit 1
+            fi
+            TARGET_NAME="Prismux-${BUILD_VERSION}-mac-${ARCH}.dmg"
+            cp "${DMG_PATH}" ".work/ci-mac-out/${TARGET_NAME}"
+            echo "Prepared ${TARGET_NAME} ($(stat -f%z ".work/ci-mac-out/${TARGET_NAME}") bytes)"
+          done
+
+      - name: Upload macOS DMG assets to GitHub Release
+        id: upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          BUILD_VERSION: ${{ needs.resolve-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARM_FILE=".work/ci-mac-out/Prismux-${BUILD_VERSION}-mac-arm64.dmg"
+          X64_FILE=".work/ci-mac-out/Prismux-${BUILD_VERSION}-mac-x64.dmg"
+
+          gh release upload "${TAG}" "${ARM_FILE}" "${X64_FILE}" --clobber
+
+          {
+            echo "checksums<<EOF_MAC_SUMS"
+            (cd .work/ci-mac-out && shasum -a 256 "Prismux-${BUILD_VERSION}-mac-arm64.dmg" "Prismux-${BUILD_VERSION}-mac-x64.dmg")
+            echo "EOF_MAC_SUMS"
+          } >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build Linux Installers (x64 AppImage + deb)
+    needs: [resolve-tag]
+    if: ${{ !inputs.skip_linux }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      checksums: ${{ steps.upload.outputs.checksums }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install Linux desktop build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libsecret-1-dev \
+            imagemagick \
+            fakeroot \
+            dpkg \
+            rpm
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 12.3.4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Ensure Rust stable & Linux x64 target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build core packages, daemon & desktop bundles
+        run: |
+          set -euo pipefail
+          pnpm \
+            --filter @prismux/protocol \
+            --filter @prismux/memory-core \
+            --filter @prismux/cordis-kernel \
+            --filter @prismux/sync-vault \
+            --filter @prismux/appearance \
+            --filter @prismux/wallpaper \
+            --filter @prismux/daemon \
+            build
+          pnpm exec vp run build:desktop
+
+      - name: Package Linux x64 AppImage & deb installers
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ needs.resolve-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .work/ci-linux-out .work/ci-linux-stage
+
+          node scripts/build-desktop-artifact.ts \
+            --platform linux \
+            --target AppImage \
+            --arch x64 \
+            --build-version "${BUILD_VERSION}" \
+            --output-dir ".work/ci-linux-stage" \
+            --skip-build
+
+          APPIMAGE_PATH=$(find .work/ci-linux-stage -maxdepth 2 -type f -name '*.AppImage' | sort | head -n 1)
+          DEB_PATH=$(find .work/ci-linux-stage -maxdepth 2 -type f -name '*.deb' | sort | head -n 1)
+
+          if [ -z "${APPIMAGE_PATH}" ] || [ ! -f "${APPIMAGE_PATH}" ]; then
+            echo "::error::Missing produced .AppImage for Linux x64"
+            ls -la .work/ci-linux-stage || true
+            exit 1
+          fi
+          if [ -z "${DEB_PATH}" ] || [ ! -f "${DEB_PATH}" ]; then
+            echo "::error::Missing produced .deb for Linux x64"
+            ls -la .work/ci-linux-stage || true
+            exit 1
+          fi
+
+          TARGET_APPIMAGE="Prismux-${BUILD_VERSION}-linux-x64.AppImage"
+          TARGET_DEB="Prismux-${BUILD_VERSION}-linux-x64.deb"
+          cp "${APPIMAGE_PATH}" ".work/ci-linux-out/${TARGET_APPIMAGE}"
+          chmod +x ".work/ci-linux-out/${TARGET_APPIMAGE}"
+          cp "${DEB_PATH}" ".work/ci-linux-out/${TARGET_DEB}"
+          ls -lh .work/ci-linux-out/
+
+      - name: Upload Linux AppImage & deb assets to GitHub Release
+        id: upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          BUILD_VERSION: ${{ needs.resolve-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          APPIMAGE_FILE=".work/ci-linux-out/Prismux-${BUILD_VERSION}-linux-x64.AppImage"
+          DEB_FILE=".work/ci-linux-out/Prismux-${BUILD_VERSION}-linux-x64.deb"
+
+          gh release upload "${TAG}" "${APPIMAGE_FILE}" "${DEB_FILE}" --clobber
+
+          {
+            echo "checksums<<EOF_LINUX_SUMS"
+            (cd .work/ci-linux-out && sha256sum "Prismux-${BUILD_VERSION}-linux-x64.AppImage" "Prismux-${BUILD_VERSION}-linux-x64.deb")
+            echo "EOF_LINUX_SUMS"
+          } >> "$GITHUB_OUTPUT"
+
+  merge-checksums:
+    name: Merge Cross-Platform SHA256SUMS
+    needs: [resolve-tag, build-macos, build-linux]
+    if: ${{ always() && needs.resolve-tag.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Merge Windows, macOS & Linux entries into Prismux-SHA256SUMS.txt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          BUILD_VERSION: ${{ needs.resolve-tag.outputs.version }}
+          MAC_SUMS: ${{ needs.build-macos.outputs.checksums }}
+          LINUX_SUMS: ${{ needs.build-linux.outputs.checksums }}
+        run: |
+          set -euo pipefail
+          WORK_DIR=".work/merge-sums"
+          mkdir -p "${WORK_DIR}"
+          SUMS_FILE="Prismux-${BUILD_VERSION}-SHA256SUMS.txt"
+
+          gh release download "${TAG}" -p "${SUMS_FILE}" -D "${WORK_DIR}" || true
+          gh release view "${TAG}" --json assets > "${WORK_DIR}/release-assets.json"
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const crypto = require("node:crypto");
+            const workDir = process.argv[1];
+            const sumsName = process.argv[2];
+            const tag = process.argv[3];
+            const sumsPath = path.join(workDir, sumsName);
+            const byFile = new Map();
+            const ingest = (text) => {
+              for (const raw of String(text || "").split(/\r?\n/)) {
+                const line = raw.trim();
+                const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+                if (m) {
+                  byFile.set(m[2].trim(), m[1].toLowerCase());
+                }
+              }
+            };
+            if (fs.existsSync(sumsPath)) {
+              ingest(fs.readFileSync(sumsPath, "utf8"));
+            }
+            ingest(process.env.MAC_SUMS || "");
+            ingest(process.env.LINUX_SUMS || "");
+
+            const releaseData = JSON.parse(fs.readFileSync(path.join(workDir, "release-assets.json"), "utf8"));
+            const installerRe = /\.(exe|dmg|AppImage|deb)$/i;
+            for (const asset of releaseData.assets || []) {
+              const name = String(asset.name || "");
+              if (!installerRe.test(name) || byFile.has(name)) continue;
+              const digest = typeof asset.digest === "string" ? asset.digest.trim() : "";
+              const dm = /^sha256:([0-9a-fA-F]{64})$/i.exec(digest);
+              if (dm) {
+                byFile.set(name, dm[1].toLowerCase());
+                continue;
+              }
+              console.log("Computing SHA-256 for existing release asset: " + name);
+              execFileSync("gh", ["release", "download", tag, "-p", name, "-D", workDir, "--clobber"], { stdio: "inherit" });
+              const sha = crypto.createHash("sha256").update(fs.readFileSync(path.join(workDir, name))).digest("hex");
+              byFile.set(name, sha);
+            }
+
+            if (byFile.size === 0) {
+              console.error("No checksum entries found to merge.");
+              process.exit(1);
+            }
+            const lines = [...byFile.entries()]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([file, sha]) => `${sha}  ${file}`);
+            const content = `${lines.join("\n")}\n`;
+            fs.writeFileSync(sumsPath, content, "utf8");
+            console.log("=== Merged " + sumsName + " ===\n" + content);
+          ' "${WORK_DIR}" "${SUMS_FILE}" "${TAG}"
+
+          gh release upload "${TAG}" "${WORK_DIR}/${SUMS_FILE}" --clobber

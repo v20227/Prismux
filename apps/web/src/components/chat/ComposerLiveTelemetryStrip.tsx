@@ -758,11 +758,14 @@ export function ComposerLiveTelemetryStripView(props: {
     display.contextPercent !== null ? `${Math.round(display.contextPercent)}%` : "—";
   const contextLabel = copy.formatContextInline(contextPctText);
 
-  // Sync authoritative thread context fill ratio into the native seasonal buildup engine
-  // (snow / fallen leaves / petals grow with context and shake loose on compaction).
+  // Sync authoritative thread context fill ratio & completed compaction events into the native
+  // seasonal buildup engine (snow / fallen leaves / petals grow with context and shake loose immediately on compaction).
   useEffect(() => {
-    publishActiveContextPercent(display.contextPercent);
-  }, [display.contextPercent]);
+    publishActiveContextPercent(display.contextPercent, {
+      threadId: scopeThreadId,
+      compactionEventKey: display.latestCompletedCompactionKey,
+    });
+  }, [display.contextPercent, display.latestCompletedCompactionKey, scopeThreadId]);
 
   return (
     <div

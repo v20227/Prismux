@@ -384,14 +384,11 @@ function BrandingVerificationStage() {
                 inWorkspaceCard
                 variantAction="settle"
                 settlementSupported
-                snoozeSupported
                 pinningSupported
                 isPinned={false}
                 dropVerb={null}
                 dragOverPinned={false}
                 sweepAction={null}
-                snoozeWakeLabelText={null}
-                wokeAt={null}
                 isActive
                 isRouteThread
                 readOpensPullRequestsInRightPanel={() => true}
@@ -416,10 +413,7 @@ function BrandingVerificationStage() {
                 onDelete={vi.fn()}
                 onActionSweepStart={vi.fn()}
                 onUnsettle={vi.fn()}
-                onSnooze={vi.fn()}
-                onUnsnooze={vi.fn()}
                 onUnpin={vi.fn()}
-                onAcknowledgeWoke={vi.fn()}
                 delegatedChildren={children}
                 delegatedTreeExpanded
                 delegatedTreeHasRunning

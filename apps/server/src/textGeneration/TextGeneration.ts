@@ -1,8 +1,17 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type { ModelSelection, ProjectId, ProviderInstanceId } from "@prismux/core-contracts";
-import { isProviderAvailable, isProviderTextGenerationCapable } from "@prismux/core-contracts";
+import type {
+  ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  ServerProvider,
+} from "@prismux/core-contracts";
+import {
+  isProviderAvailable,
+  isProviderTextGenerationCapable,
+  TEXT_GENERATION_BLOCK_CODES,
+} from "@prismux/core-contracts";
 import * as HostProcess from "@prismux/core-shared/HostProcess";
 import type { ProviderTextGeneration } from "@prismux/provider-core/server/textGeneration";
 import { TextGenerationError } from "@prismux/core-contracts";
@@ -120,21 +129,45 @@ type TextGenerationOp =
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing";
 
+const GOOGLE_SUBSCRIPTION_SUB_PROVIDERS = new Set([
+  "google-ai-ultra",
+  "google-gemini-cli",
+  "antigravity",
+  "google-antigravity",
+  "google-oauth",
+]);
+
+function isAntigravityProviderSnapshot(snapshot: ServerProvider | undefined): boolean {
+  if (!snapshot) return false;
+  if (snapshot.driver === "antigravity") return true;
+  if (snapshot.driver !== "acpRegistry") return false;
+  return /antigravity|\bagy\b/iu.test(`${snapshot.instanceId} ${snapshot.displayName}`);
+}
+
+function isGoogleSubscriptionModel(snapshot: ServerProvider, modelSlug: string): boolean {
+  const model = snapshot.models.find((candidate) => candidate.slug === modelSlug);
+  const sub = model?.subProvider?.trim().toLowerCase();
+  if (sub && GOOGLE_SUBSCRIPTION_SUB_PROVIDERS.has(sub)) return true;
+  const slashIdx = modelSlug.indexOf("/");
+  if (slashIdx > 0) {
+    return GOOGLE_SUBSCRIPTION_SUB_PROVIDERS.has(modelSlug.slice(0, slashIdx).toLowerCase());
+  }
+  return false;
+}
+
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
   operation: TextGenerationOp,
   instanceId: ProviderInstanceId,
-): Effect.Effect<ProviderInstance["textGeneration"], TextGenerationError> =>
+): Effect.Effect<ProviderInstance, TextGenerationError> =>
   registry.getInstance(instanceId).pipe(
-    Effect.flatMap((instance) =>
-      instance
-        ? Effect.succeed(instance.textGeneration)
-        : Effect.fail(
-            new TextGenerationError({
-              operation,
-              detail: `No provider instance registered for id '${instanceId}'.`,
-            }),
-          ),
+    Effect.filterOrFail(
+      (instance): instance is ProviderInstance => instance !== undefined,
+      () =>
+        new TextGenerationError({
+          operation,
+          detail: `No provider instance registered for id '${instanceId}'.`,
+        }),
     ),
   );
 
@@ -176,7 +209,8 @@ export const make = Effect.gen(function* () {
     const environment = yield* HostProcess.Environment;
     const antigravityWaiverSigned = readAntigravitySubscriptionWaiverSignedSync({ environment });
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
-    if (selected?.driver === "antigravity" && !antigravityWaiverSigned) {
+    const isAntigravity = isAntigravityProviderSnapshot(selected);
+    if (isAntigravity && !antigravityWaiverSigned) {
       return yield* new TextGenerationError({
         operation,
         detail: ANTIGRAVITY_WAIVER_REQUIRED_DETAIL,
@@ -189,11 +223,38 @@ export const make = Effect.gen(function* () {
           "The selected model provider is disabled. Enable it or add a standalone text generator API in Settings → Agents → Defaults & policies → Text generation.",
       });
     }
+    const selectedModel = selected?.models.find((model) => model.slug === selection.model);
     if (
       selected !== undefined &&
+      selectedModel?.supportsTextGeneration === false &&
+      (selected.driver === "pi" || selected.driver === "opencode")
+    ) {
+      if (isGoogleSubscriptionModel(selected, selection.model)) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED (${TEXT_GENERATION_BLOCK_CODES.google_subscription_blocked}): Model '${selection.model}' runs via personal Google subscription / AI Ultra OAuth and cannot be used for background tool-disabled text generation. Configure a standalone text generator API or API-key model instead.`,
+        });
+      }
+      if (selected.driver === "pi") {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${TEXT_GENERATION_BLOCK_CODES.pi_extension_model_unsupported}: Pi extension model '${selection.model}' cannot run under --no-extensions for background text generation. Configure a standalone text generator API or non-extension model instead.`,
+        });
+      }
+    }
+    // AGY（原生与 ACP Registry）与 ACP Registry（含 Gemini CLI OAuth）在驱动运行期执行实时校验，
+    // 避免 Switch A 刚签署后因快照缓存 supportsTextGeneration: false 误拦或覆盖精准拦截原因码。
+    const deferCapabilityCheckToDriver =
+      selected !== undefined &&
+      selected.installed &&
+      selected.auth.status !== "unauthenticated" &&
+      isProviderAvailable(selected) &&
+      (isAntigravity || selected.driver === "acpRegistry");
+    if (
+      selected !== undefined &&
+      !deferCapabilityCheckToDriver &&
       (!isProviderTextGenerationCapable(selected) ||
-        selected.models.find((model) => model.slug === selection.model)?.supportsTextGeneration ===
-          false ||
+        selectedModel?.supportsTextGeneration === false ||
         (selected.status === "error" &&
           (!selected.installed || selected.auth.status === "unauthenticated")) ||
         !isProviderAvailable(selected))
@@ -206,7 +267,15 @@ export const make = Effect.gen(function* () {
     return yield* installationGate.execute(
       selection.instanceId,
       resolveInstance(registry, operation, selection.instanceId).pipe(
-        Effect.flatMap((service) => invoke(service, selection)),
+        Effect.flatMap((instance) =>
+          invoke(instance.textGeneration, selection).pipe(
+            Effect.tap(() =>
+              selected !== undefined && !isProviderTextGenerationCapable(selected)
+                ? Effect.forkDetach(instance.snapshot.refresh.pipe(Effect.ignore))
+                : Effect.void,
+            ),
+          ),
+        ),
       ),
     );
   });

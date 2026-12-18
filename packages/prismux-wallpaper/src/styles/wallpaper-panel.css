@@ -1286,6 +1286,13 @@ html[data-pmx-theme="light"] .pmx-wp-switch-thumb {
   width: 100%;
 }
 
+.pmx-wp-qp__tabs .pmx-wp-tabs__tab {
+  padding: 0 4px;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pmx-wp-qp__tabbody {
   display: flex;
   flex-direction: column;
@@ -1310,7 +1317,8 @@ html[data-pmx-theme="light"] .pmx-wp-switch-thumb {
   gap: 0;
 }
 
-.pmx-wp-qp__inline-appearance {
+.pmx-wp-qp__inline-appearance,
+.pmx-wp-qp__inline-extensions {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -1332,18 +1340,6 @@ html[data-pmx-theme="light"] .pmx-wp-switch-thumb {
   border-radius: 10px;
   border: 1px solid var(--pmx-wp-border);
   background: var(--pmx-wp-surface-1);
-}
-
-.pmx-wp-qp__inline-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pmx-wp-qp__inline-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--pmx-wp-ink);
 }
 
 /* ── Right-Sidebar Liquid Glass Surface Polish (Single-Pass, Zero Solid Sludge) ── */

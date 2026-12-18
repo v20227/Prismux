@@ -685,14 +685,11 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       inWorkspaceCard: true,
       variantAction: "settle" as const,
       settlementSupported: true,
-      snoozeSupported: true,
       pinningSupported: true,
       isPinned: false,
       dropVerb: null,
       dragOverPinned: false,
       sweepAction: null,
-      snoozeWakeLabelText: null,
-      wokeAt: null,
       isActive: true,
       isRouteThread: true,
       readOpensPullRequestsInRightPanel: () => true,
@@ -717,10 +714,7 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       onDelete: vi.fn(),
       onActionSweepStart: vi.fn(),
       onUnsettle: vi.fn(),
-      onSnooze: vi.fn(),
-      onUnsnooze: vi.fn(),
       onUnpin: vi.fn(),
-      onAcknowledgeWoke: vi.fn(),
       delegatedChildren: [childDone],
       delegatedTreeHasRunning: false,
       onToggleDelegatedTree: vi.fn(),
@@ -801,14 +795,11 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       inWorkspaceCard: true,
       variantAction: "settle" as const,
       settlementSupported: false,
-      snoozeSupported: false,
       pinningSupported: false,
       isPinned: false,
       dropVerb: null,
       dragOverPinned: false,
       sweepAction: null,
-      snoozeWakeLabelText: null,
-      wokeAt: null,
       isActive: false,
       isRouteThread: false,
       readOpensPullRequestsInRightPanel: () => true,
@@ -831,10 +822,7 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       onSettle: vi.fn(),
       onActionSweepStart: vi.fn(),
       onUnsettle: vi.fn(),
-      onSnooze: vi.fn(),
-      onUnsnooze: vi.fn(),
       onUnpin: vi.fn(),
-      onAcknowledgeWoke: vi.fn(),
       onToggleDelegatedTree: vi.fn(),
     };
 
@@ -1051,14 +1039,11 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       thread: parentThread,
       variantAction: "settle" as const,
       settlementSupported: false,
-      snoozeSupported: false,
       pinningSupported: false,
       isPinned: false,
       dropVerb: null,
       dragOverPinned: false,
       sweepAction: null,
-      snoozeWakeLabelText: null,
-      wokeAt: null,
       isActive: false,
       isRouteThread: false,
       readOpensPullRequestsInRightPanel: () => true,
@@ -1081,10 +1066,7 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       onSettle: vi.fn(),
       onActionSweepStart: vi.fn(),
       onUnsettle: vi.fn(),
-      onSnooze: vi.fn(),
-      onUnsnooze: vi.fn(),
       onUnpin: vi.fn(),
-      onAcknowledgeWoke: vi.fn(),
       delegatedChildren: [childDone],
       delegatedTreeHasRunning: false,
       onToggleDelegatedTree: vi.fn(),
@@ -1193,14 +1175,11 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       inWorkspaceCard: true,
       variantAction: "settle" as const,
       settlementSupported: true,
-      snoozeSupported: true,
       pinningSupported: true,
       isPinned: false,
       dropVerb: null,
       dragOverPinned: false,
       sweepAction: null,
-      snoozeWakeLabelText: null,
-      wokeAt: null,
       isActive: true,
       isRouteThread: true,
       readOpensPullRequestsInRightPanel: () => true,
@@ -1225,10 +1204,7 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
       onDelete: vi.fn(),
       onActionSweepStart: vi.fn(),
       onUnsettle: vi.fn(),
-      onSnooze: vi.fn(),
-      onUnsnooze: vi.fn(),
       onUnpin: vi.fn(),
-      onAcknowledgeWoke: vi.fn(),
       delegatedChildren: [childDone, childRunning],
       onToggleDelegatedTree: vi.fn(),
     };
@@ -1882,14 +1858,11 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
           inWorkspaceCard
           variantAction="settle"
           settlementSupported
-          snoozeSupported={false}
           pinningSupported={false}
           isPinned={false}
           dropVerb={null}
           dragOverPinned={false}
           sweepAction={null}
-          snoozeWakeLabelText={null}
-          wokeAt={null}
           isActive={false}
           isRouteThread={false}
           readOpensPullRequestsInRightPanel={() => true}
@@ -1912,10 +1885,7 @@ describe("DelegatedSubthreadTree & SidebarThreadRow SSR rendering", () => {
           onSettle={vi.fn()}
           onActionSweepStart={vi.fn()}
           onUnsettle={vi.fn()}
-          onSnooze={vi.fn()}
-          onUnsnooze={vi.fn()}
           onUnpin={vi.fn()}
-          onAcknowledgeWoke={vi.fn()}
           delegatedChildren={[delegatedChild]}
           delegatedTreeExpanded={false}
           delegatedTreeHasRunning={false}

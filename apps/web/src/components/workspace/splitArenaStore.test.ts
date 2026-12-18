@@ -5,7 +5,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@prismux/core-contracts";
-import { parseArenaCommand } from "@prismux/core-shared/composerTrigger";
+import * as composerTrigger from "@prismux/core-shared/composerTrigger";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   deriveArenaBranches,
@@ -33,15 +33,8 @@ describe("splitArenaStore helpers", () => {
     useWorkspaceTabsStore.getState().resetWorkspace();
   });
 
-  it("parses /arena and /vs slash commands with or without prompt text", () => {
-    expect(parseArenaCommand("/arena refactor state machine")).toEqual({
-      prompt: "refactor state machine",
-    });
-    expect(parseArenaCommand("/vs   fix race condition  ")).toEqual({
-      prompt: "fix race condition",
-    });
-    expect(parseArenaCommand("/arena")).toEqual({ prompt: "" });
-    expect(parseArenaCommand("not /arena")).toBeNull();
+  it("keeps Split Arena strictly UI-driven with no /arena or /vs slash parser exported", () => {
+    expect("parseArenaCommand" in composerTrigger).toBe(false);
   });
 
   it("derives readable model-based worktree branch names for 2–4 models and disambiguates duplicates", () => {

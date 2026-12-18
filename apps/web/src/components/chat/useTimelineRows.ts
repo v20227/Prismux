@@ -31,6 +31,8 @@ export function useStableHandoffRuns(
           ordinal: run.ordinal,
           providerInstanceId: run.providerInstanceId,
           modelSelection: run.modelSelection,
+          ...(run.status !== undefined ? { status: run.status } : {}),
+          ...(run.sourcePlanRef !== undefined ? { sourcePlanRef: run.sourcePlanRef } : {}),
         }));
   setState({ source: runs, signature, value });
   return value;

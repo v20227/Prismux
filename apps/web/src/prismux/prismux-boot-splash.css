@@ -232,6 +232,20 @@ html:not([data-pmx-cinematic-boot-splash="1"])
   will-change: opacity, transform;
 }
 
+@keyframes pmx-sig-ink {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.pmx-sig-svg[data-pmx-sig-ink-state="paused"] path {
+  opacity: 0;
+  animation-play-state: paused !important;
+}
+
 #pmx-boot-splash[data-splash-mode="minimal"] .pmx-sig-smoke,
 .pmx-boot-splash-overlay[data-splash-mode="minimal"] .pmx-sig-smoke,
 html:not([data-pmx-cinematic-boot-splash="1"])

@@ -11,7 +11,12 @@ import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { Combobox } from "../ui/combobox";
 import { TooltipProvider } from "../ui/tooltip";
-import { ComposerUnifiedOptionsFooter, describeComposerEffort } from "./ComposerModelEffort";
+import {
+  ComposerUnifiedOptionsFooter,
+  describeComposerEffort,
+  resolveToggledReasoningSliderPreference,
+} from "./ComposerModelEffort";
+import { CustomEffortGroupView } from "./CustomEffortGroupView";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import {
@@ -22,13 +27,16 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
   COMPOSER_PICKER_ANCHOR_CARD_SELECTORS,
   DockedPickerContext,
+  ProviderModelPicker,
   computeComposerPickerAlignOffset,
   findComposerPickerAnchorCard,
   resolveModelPickerPopupAlign,
 } from "./ProviderModelPicker";
 import {
   DEFAULT_AGENT_SCOPED_VISIBLE_MODELS,
+  MODEL_PICKER_EIGHT_ROW_VIEWPORT_HEIGHT_PX,
   MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX,
+  MODEL_PICKER_VISIBLE_MODEL_LIMIT,
   computeHarnessAnchorScrollTop,
   filterConcreteReasoningChoices,
   formatModelSourceSubtitle,
@@ -320,26 +328,41 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
     expect(resolveModelRowBrandId({ slug: "devstral-small", name: "Devstral Small" })).toBe(
       "mistral-vibe",
     );
+    expect(resolveModelRowBrandId({ slug: "hunyuan-t1", name: "Hunyuan T1" })).toBe("hunyuan");
+    expect(resolveModelRowBrandId({ slug: "hy4-f" })).toBe("hunyuan");
+    expect(resolveModelRowBrandId({ slug: "hy-4-flash", name: "Hunyuan4-Flash" })).toBe("hunyuan");
+    expect(resolveModelRowBrandId({ slug: "hy4" })).toBe("hunyuan");
+    expect(resolveModelRowBrandId({ slug: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" })).toBe(
+      "gemini",
+    );
+    expect(resolveModelRowBrandId({ slug: "mimo-v2-pro", name: "MiMo V2 Pro" })).toBe("mimo");
+    expect(resolveModelRowBrandId({ slug: "musespark-4", name: "MuseSpark 4" })).toBe("muse");
+    expect(resolveModelRowBrandId({ slug: "llama-4-maverick", name: "Llama 4 Maverick" })).toBe(
+      "meta",
+    );
     expect(resolveModelRowBrandId({ slug: "custom-local-7b", name: "Local Finetune" })).toBeNull();
 
-    // Anti-whitespace anchoring: top-anchor when enough content below, clamp to maxScrollTop for short tail (Pi)
-    expect(MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX).toBe(200);
-    const viewportHeight = MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX;
-    const totalHeight = 800;
+    // Anti-whitespace anchoring: fixed 8-row viewport (316px), top-anchor when enough content below, clamp to maxScrollTop for short tail (Pi)
+    expect(MODEL_PICKER_VISIBLE_MODEL_LIMIT).toBe(8);
+    expect(MODEL_PICKER_EIGHT_ROW_VIEWPORT_HEIGHT_PX).toBe(316);
+    expect(MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX).toBe(316);
+    const viewportHeight = MODEL_PICKER_EIGHT_ROW_VIEWPORT_HEIGHT_PX;
+    const totalHeight = 960;
+    const maxScrollTop = totalHeight - viewportHeight; // 644
     expect(computeHarnessAnchorScrollTop({ sectionTop: 0, totalHeight, viewportHeight })).toBe(0);
     expect(computeHarnessAnchorScrollTop({ sectionTop: 260, totalHeight, viewportHeight })).toBe(
       260,
     );
-    // Tail Harness Pi starts at y=660 (only 140px left < 200px viewport) -> clamps to maxScrollTop = 600!
-    expect(computeHarnessAnchorScrollTop({ sectionTop: 660, totalHeight, viewportHeight })).toBe(
-      600,
+    // Tail Harness Pi starts at y=820 (only 140px left < 316px viewport) -> clamps to maxScrollTop = 644!
+    expect(computeHarnessAnchorScrollTop({ sectionTop: 820, totalHeight, viewportHeight })).toBe(
+      maxScrollTop,
     );
 
     const sections = [
       { instanceId: ProviderInstanceId.make("codex"), top: 0 },
       { instanceId: ProviderInstanceId.make("antigravity"), top: 260 },
-      { instanceId: ProviderInstanceId.make("dsh"), top: 480 },
-      { instanceId: ProviderInstanceId.make("pi"), top: 660 },
+      { instanceId: ProviderInstanceId.make("dsh"), top: 520 },
+      { instanceId: ProviderInstanceId.make("pi"), top: 820 },
     ];
     expect(
       resolveActiveHarnessFromScroll({ sections, scrollTop: 0, totalHeight, viewportHeight }),
@@ -348,25 +371,30 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
       resolveActiveHarnessFromScroll({ sections, scrollTop: 255, totalHeight, viewportHeight }),
     ).toBe(ProviderInstanceId.make("antigravity"));
     expect(
-      resolveActiveHarnessFromScroll({ sections, scrollTop: 480, totalHeight, viewportHeight }),
+      resolveActiveHarnessFromScroll({ sections, scrollTop: 520, totalHeight, viewportHeight }),
     ).toBe(ProviderInstanceId.make("dsh"));
     // Reaching maxScrollTop highlights bottom tail Harness Pi
     expect(
-      resolveActiveHarnessFromScroll({ sections, scrollTop: 600, totalHeight, viewportHeight }),
+      resolveActiveHarnessFromScroll({
+        sections,
+        scrollTop: maxScrollTop,
+        totalHeight,
+        viewportHeight,
+      }),
     ).toBe(ProviderInstanceId.make("pi"));
-    // Clicking tail Harness Pi locks highlight on Pi at clamped targetScrollTop=600
+    // Clicking tail Harness Pi locks highlight on Pi at clamped targetScrollTop=maxScrollTop
     expect(
       resolveActiveHarnessFromScroll({
         sections,
-        scrollTop: 600,
+        scrollTop: maxScrollTop,
         totalHeight,
         viewportHeight,
-        lockedTarget: { instanceId: ProviderInstanceId.make("pi"), targetScrollTop: 600 },
+        lockedTarget: {
+          instanceId: ProviderInstanceId.make("pi"),
+          targetScrollTop: maxScrollTop,
+        },
       }),
     ).toBe(ProviderInstanceId.make("pi"));
-
-    // Verify ModelPickerContent source wires continuous cross-harness dividers, fixed 5-row height, and zero jump shortcuts
-    expect(MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX).toBe(200);
   });
 
   it("forces start alignment for composer-owned pickers even when caller passes popupAlign='end'", () => {
@@ -607,10 +635,13 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
     expect(dshDefaultHtml).not.toContain("Provider def");
     expect(dshDefaultHtml).not.toContain("Provider default");
     expect(dshDefaultHtml).not.toContain("_t3/empty");
-    // Model picker footer simplifies the bottom by hiding discrete text stop pills while keeping header + slider + chibi runner
+    // Model picker footer renders bottom-left Brain icon + live current effort label beside the compact runner slider (zero top header / zero bottom stop pills)
     expect(dshDefaultHtml).not.toContain("pmx-re-stops");
     expect(dshDefaultHtml).not.toContain("data-pmx-re-stop=");
-    expect(dshDefaultHtml).toContain('data-testid="pmx-re-current-label">High<');
+    expect(dshDefaultHtml).toContain('data-model-picker-brain-badge="true"');
+    expect(dshDefaultHtml).toContain('data-model-picker-brain-effort="High"');
+    expect(dshDefaultHtml).toContain('data-model-picker-brain-label="true"');
+    expect(dshDefaultHtml).toContain(">High<");
     expect(dshDefaultHtml).toContain("pmx-re-runner-strip");
     expect(dshDefaultHtml).toContain('data-pmx-re-value="high"');
     expect(dshDefaultHtml).toContain("--pmx-re-count:3");
@@ -764,5 +795,297 @@ describe("ProviderModelPicker.logic (Orca agent-scoped picker)", () => {
     );
     expect(unrestrictedHtml).not.toContain('data-model-picker-provider-blocked="true"');
     expect(unrestrictedHtml).not.toContain(AGY_WAIVER_REQUIRED_BADGE_TEXT);
+  });
+
+  it("renders CustomEffortGroupView with Prismux design-language Select triggers (zero native <select>) and right->up animated chevrons", () => {
+    const agyId = ProviderInstanceId.make("antigravity");
+    const model: ServerProviderModel = {
+      slug: "gemini-4-neon",
+      name: "Gemini 4 Neon",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          {
+            id: "reasoning_effort",
+            label: "Reasoning effort",
+            type: "select",
+            role: "reasoning",
+            currentValue: "high",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      }),
+    };
+    const entry: ProviderInstanceEntry = {
+      instanceId: agyId,
+      driverKind: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      enabled: true,
+      installed: true,
+      status: "ready",
+      isDefault: true,
+      isAvailable: true,
+      models: [model],
+      snapshot: {
+        instanceId: agyId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+        models: [model],
+        slashCommands: [],
+        skills: [],
+      } as unknown as ProviderInstanceEntry["snapshot"],
+    };
+
+    const html = renderToStaticMarkup(
+      <GTProvider locale="zh" translations={{}}>
+        <TooltipProvider>
+          <CustomEffortGroupView
+            instanceEntries={[entry]}
+            modelOptionsByInstance={new Map([[agyId, [{ slug: model.slug, name: model.name }]]])}
+            activeInstanceId={agyId}
+            activeModel={model.slug}
+            lockedProvider={null}
+            onBack={vi.fn()}
+          />
+        </TooltipProvider>
+      </GTProvider>,
+    );
+
+    expect(html).toContain('data-custom-effort-group-view="true"');
+    expect(html).toContain('data-custom-effort-tier-model="low"');
+    expect(html).toContain('data-custom-effort-select-chevron="true"');
+    expect(html).toContain('data-chevron-direction="right"');
+    expect(html).toContain("transition-transform duration-200");
+    // Must never fall back to raw browser OS <select> elements
+    expect(html).not.toContain("<select");
+  });
+
+  it("prevents Brain badge descender clipping and toggles reasoning slider style between runner & minimal orb", () => {
+    expect(resolveToggledReasoningSliderPreference("auto", "auto")).toBe("off");
+    expect(resolveToggledReasoningSliderPreference("claude", "claude")).toBe("off");
+    expect(resolveToggledReasoningSliderPreference("off", "claude")).toBe("claude");
+    expect(resolveToggledReasoningSliderPreference("off", "auto")).toBe("auto");
+    expect(resolveToggledReasoningSliderPreference(undefined, "auto")).toBe("off");
+
+    const claudeModel: ServerProviderModel = {
+      slug: "claude-opus-5-5",
+      name: "Claude Opus 5.5",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            role: "reasoning",
+            currentValue: "high",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      }),
+    };
+
+    const unifiedHtml = renderToStaticMarkup(
+      <GTProvider locale="zh" translations={{}}>
+        <TooltipProvider>
+          <DockedPickerContext.Provider
+            value={{ modelLabel: claudeModel.name, isUnifiedLayout: true }}
+          >
+            <ComposerUnifiedOptionsFooter
+              traits={{
+                provider: ProviderDriverKind.make("claudeAgent"),
+                instanceId: ProviderInstanceId.make("claude"),
+                models: [claudeModel],
+                model: claudeModel.slug,
+                modelOptions: [{ id: "effort", value: "high" }],
+                onModelOptionsChange: vi.fn(),
+              }}
+            />
+          </DockedPickerContext.Provider>
+        </TooltipProvider>
+      </GTProvider>,
+    );
+
+    expect(unifiedHtml).toContain('data-model-picker-brain-badge="true"');
+    expect(unifiedHtml).toContain('data-model-picker-slider-style="runner"');
+    expect(unifiedHtml).toContain('data-model-picker-brain-label="true"');
+    expect(unifiedHtml).toContain("leading-snug");
+    expect(unifiedHtml).not.toContain("leading-none");
+    expect(unifiedHtml).toContain("点击切换极简滑块");
+    expect(unifiedHtml).not.toContain("pmx-re-scale-notch");
+  });
+
+  it("centers Harness icons in embedded unified rail with zero left vertical indicator bar", () => {
+    const agyId = ProviderInstanceId.make("antigravity");
+    const entry: ProviderInstanceEntry = {
+      instanceId: agyId,
+      driverKind: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      enabled: true,
+      installed: true,
+      status: "ready",
+      isDefault: true,
+      isAvailable: true,
+      models: [],
+      snapshot: {
+        instanceId: agyId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      } as unknown as ProviderInstanceEntry["snapshot"],
+    };
+
+    const html = renderToStaticMarkup(
+      <GTProvider locale="zh" translations={{}}>
+        <TooltipProvider>
+          <ModelPickerSidebar
+            embeddedInRail
+            agentScoped
+            showFavorites={false}
+            selectedInstanceId={agyId}
+            onSelectInstance={vi.fn()}
+            onFocusSearch={vi.fn()}
+            instanceEntries={[entry]}
+          />
+        </TooltipProvider>
+      </GTProvider>,
+    );
+
+    expect(html).not.toContain('data-model-picker-selected-indicator="true"');
+    expect(html).toContain("flex w-full justify-center");
+  });
+
+  it("renders the actual model brand logo on the trigger pill matching ModelListRow (and falls back to provider icon for unknown models)", () => {
+    const agyId = ProviderInstanceId.make("antigravity");
+    const piId = ProviderInstanceId.make("pi");
+    const agyModels: ServerProviderModel[] = [
+      {
+        slug: "gemini-4-hydrogen",
+        name: "Gemini 4 Hydrogen",
+        shortName: "4 Hydrogen",
+        isCustom: false,
+        capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      },
+      {
+        slug: "gemini-pro-orchestrator-neon",
+        name: "Gemini Pro Orchestrator Neon",
+        isCustom: false,
+        capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      },
+    ];
+    const piModels: ServerProviderModel[] = [
+      {
+        slug: "qwen4-max",
+        name: "Qwen4-Max",
+        isCustom: false,
+        capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      },
+      {
+        slug: "glm-5-4-max",
+        name: "GLM5.4-Max",
+        isCustom: false,
+        capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      },
+      {
+        slug: "hunyuan-4-flash",
+        name: "Hunyuan4-Flash",
+        isCustom: false,
+        capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      },
+      {
+        slug: "mystery-internal-v1",
+        name: "Mystery Internal v1",
+        isCustom: true,
+        capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      },
+    ];
+    const makeEntry = (
+      instanceId: ProviderInstanceId,
+      driverKind: ProviderDriverKind,
+      displayName: string,
+      models: ServerProviderModel[],
+    ): ProviderInstanceEntry => ({
+      instanceId,
+      driverKind,
+      displayName,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      isDefault: true,
+      isAvailable: true,
+      models,
+      snapshot: {
+        instanceId,
+        driver: driverKind,
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-16T00:00:00.000Z",
+        models,
+        slashCommands: [],
+        skills: [],
+      } as unknown as ProviderInstanceEntry["snapshot"],
+    });
+    const entries = [
+      makeEntry(agyId, ProviderDriverKind.make("antigravity"), "Antigravity", agyModels),
+      makeEntry(piId, ProviderDriverKind.make("pi"), "Pi", piModels),
+    ];
+    const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<ServerProviderModel>>([
+      [agyId, agyModels],
+      [piId, piModels],
+    ]);
+
+    const renderTrigger = (instanceId: ProviderInstanceId, model: string) =>
+      renderToStaticMarkup(
+        <GTProvider locale="zh" translations={{}}>
+          <TooltipProvider>
+            <ProviderModelPicker
+              environmentId={null}
+              activeInstanceId={instanceId}
+              model={model}
+              lockedProvider={null}
+              instanceEntries={entries}
+              modelOptionsByInstance={modelOptionsByInstance}
+              onInstanceModelChange={vi.fn()}
+            />
+          </TooltipProvider>
+        </GTProvider>,
+      );
+
+    const hydrogenHtml = renderTrigger(agyId, "gemini-4-hydrogen");
+    expect(hydrogenHtml).toContain('data-agent-brand="gemini"');
+    expect(hydrogenHtml).toContain('data-model-trigger-brand="gemini"');
+    expect(hydrogenHtml).not.toContain('data-agent-brand="antigravity"');
+
+    const orchestratorHtml = renderTrigger(agyId, "gemini-pro-orchestrator-neon");
+    expect(orchestratorHtml).toContain('data-agent-brand="antigravity"');
+    expect(orchestratorHtml).toContain('data-model-trigger-brand="antigravity"');
+
+    expect(renderTrigger(piId, "qwen4-max")).toContain('data-agent-brand="qwen"');
+    expect(renderTrigger(piId, "glm-5-4-max")).toContain('data-agent-brand="glm"');
+    expect(renderTrigger(piId, "hunyuan-4-flash")).toContain('data-agent-brand="hunyuan"');
+
+    const unknownHtml = renderTrigger(piId, "mystery-internal-v1");
+    expect(unknownHtml).toContain('data-model-trigger-brand="provider"');
+    expect(unknownHtml).not.toContain("data-agent-brand=");
   });
 });

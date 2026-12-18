@@ -41,13 +41,21 @@ export interface QqRealtimeStatusView {
  * Returning users (already running, dependencies ready, or non-default mode/WSL configured)
  * start with mode confirmed; first-time users who only just accepted the license proceed to Step 2.
  */
+export type QqGuideRuntimeMode =
+  | "win-local"
+  | "win-isolated"
+  | "wsl-linux"
+  | "linux-native"
+  | "external-onebot";
+
 export function computeInitialModeConfirmed(input: {
   readonly licenseAccepted: boolean;
   readonly isInstanceRunning: boolean;
   readonly allActiveDepsReady?: boolean | undefined;
-  readonly activeMode?: "win-local" | "win-isolated" | "wsl-linux" | undefined;
+  readonly activeMode?: QqGuideRuntimeMode | undefined;
   readonly wslDistro?: string | undefined;
 }): boolean {
+  if (input.activeMode === "external-onebot") return true;
   if (input.isInstanceRunning) return true;
   if (!input.licenseAccepted) return false;
   if (input.allActiveDepsReady === true) return true;
@@ -58,16 +66,20 @@ export function computeInitialModeConfirmed(input: {
 
 /**
  * Ordered 4-step onboarding state machine:
- * 1. Confirm PolyForm non-commercial license (persisted until explicitly revoked)
- * 2. Select runtime mode (3-in-1)
- * 3. Prepare mode-specific dependencies
- * 4. Start instance & scan QR
+ * 1. Confirm PolyForm non-commercial license (persisted until explicitly revoked; bypassed in external-onebot mode)
+ * 2. Select runtime mode (4-in-1)
+ * 3. Prepare mode-specific dependencies (immediately ready in external-onebot mode)
+ * 4. Start instance & scan QR / Connect external OneBot
  */
 export function computeActiveGuideStep(input: {
   readonly licenseAccepted: boolean;
   readonly modeConfirmed: boolean;
   readonly allActiveDepsReady: boolean;
+  readonly activeMode?: QqGuideRuntimeMode | undefined;
 }): QqGuideStep {
+  if (input.activeMode === "external-onebot") {
+    return input.modeConfirmed ? 4 : 2;
+  }
   if (!input.licenseAccepted) return 1;
   if (!input.modeConfirmed) return 2;
   if (!input.allActiveDepsReady) return 3;
@@ -135,7 +147,7 @@ export function deriveQqRealtimeStatus(input: {
   readonly qrPhase?: string | null | undefined;
   readonly hasQrImage: boolean;
   readonly lastError?: string | null | undefined;
-  readonly activeMode: "win-local" | "win-isolated" | "wsl-linux";
+  readonly activeMode: QqGuideRuntimeMode;
   readonly currentGuideStep: QqGuideStep;
 }): QqRealtimeStatusView {
   if (!input.loaded) {
@@ -199,6 +211,21 @@ export function deriveQqRealtimeStatus(input: {
     };
   }
 
+  if (input.activeMode === "external-onebot" && !input.wsConnected) {
+    return {
+      kind: "stopped",
+      tone: "muted",
+      pulse: false,
+      badgeLabel: "等待外部 OneBot 连接",
+      headline: "外部 OneBot v11 模式就绪（全平台通用）",
+      description:
+        "请在右侧填写外部 NapCatQQ（Docker / 本机）或 Lagrange.Core 的 OneBot v11 WebSocket 地址与 Token，点击保存后自动建立连接。",
+      step4Done: false,
+      step4Detail: "等待外部连接",
+      shouldShowVirtualScreenTrigger: false,
+    };
+  }
+
   if (input.phase === "ready" && !input.wsConnected) {
     return {
       kind: "reconnecting",
@@ -228,7 +255,9 @@ export function deriveQqRealtimeStatus(input: {
       description:
         input.activeMode === "wsl-linux"
           ? "点击下方按钮即可弹出放大化交互式 WSL 虚拟屏，扫码并勾选「自动登录」后弹窗会自动关闭。"
-          : "点击下方按钮可放大查看登录二维码，扫码上线后将自动关闭并接通 OneBot v11。",
+          : input.activeMode === "linux-native"
+            ? "点击下方按钮即可弹出放大化交互式 Linux Xvfb 虚拟屏，扫码并勾选「自动登录」后弹窗会自动关闭。"
+            : "点击下方按钮可放大查看登录二维码，扫码上线后将自动关闭并接通 OneBot v11。",
       step4Done: false,
       step4Detail: "等待扫码登录",
       shouldShowVirtualScreenTrigger: true,
@@ -245,7 +274,9 @@ export function deriveQqRealtimeStatus(input: {
       description:
         input.activeMode === "wsl-linux"
           ? "正在 WSL2 内拉起 Xvfb 虚拟屏、Linux QQ 与 NeroNet，稍候下方将自动弹出虚拟屏扫码入口。"
-          : "正在拉起 NeroNet 运行时并探测本地 QQ 窗口，请稍候…",
+          : input.activeMode === "linux-native"
+            ? "正在本机 Linux 拉起 Xvfb 虚拟屏、Linux QQ 与 NeroNet，稍候下方将自动弹出虚拟屏扫码入口。"
+            : "正在拉起 NeroNet 运行时并探测本地 QQ 窗口，请稍候…",
       step4Done: false,
       step4Detail: "启动中…",
       shouldShowVirtualScreenTrigger: input.hasQrImage,
@@ -280,7 +311,9 @@ export function deriveQqRealtimeStatus(input: {
         ? "本机 QQ 模式：启动后自动挂载本机机器人 QQ 并建立 OneBot v11 实时通道。"
         : input.activeMode === "win-isolated"
           ? "独立隔离模式：启动后以沙箱目录拉起独立 QQ 并在下方弹出二维码预览按钮，登录后自动隐藏。"
-          : "WSL2 模式：启动后自动拉起 Xvfb 虚拟屏与 Linux QQ，需要扫码时会在下方自动弹出虚拟屏扫码按钮。",
+          : input.activeMode === "linux-native"
+            ? "Linux 原生托管模式：启动后在本机拉起 Xvfb 虚拟屏、Linux QQ 与 NeroNet，并在下方提供交互式虚拟屏扫码。"
+            : "WSL2 模式：启动后自动拉起 Xvfb 虚拟屏与 Linux QQ，需要扫码时会在下方自动弹出虚拟屏扫码按钮。",
     step4Done: false,
     step4Detail: input.currentGuideStep === 4 ? "可立即启动" : "等待前序完成",
     shouldShowVirtualScreenTrigger: false,

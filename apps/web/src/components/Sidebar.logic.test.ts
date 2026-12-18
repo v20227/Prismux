@@ -729,10 +729,6 @@ describe("getFallbackThreadIdAfterDelete", () => {
   });
 
   it.each([
-    [
-      "snoozed",
-      { snoozedUntil: "2099-01-01T00:00:00.000Z", snoozedAt: "2026-03-09T10:06:00.000Z" },
-    ],
     ["delegated", { id: ThreadId.make("thread-delegated") }],
     ["settled", { settledOverride: "settled", settledAt: "2026-03-09T10:06:00.000Z" }],
     [
@@ -987,24 +983,12 @@ describe("resolveSidebarSweepKeys", () => {
 
 describe("navigation after parking a thread", () => {
   it.each([
-    ["settle", "settled", null, "thread", true],
-    ["settle", "active", null, "thread", false],
-    ["settle", "settled", null, "other-thread", false],
-    ["snooze", null, "2099-01-01T00:00:00.000Z", "thread", true],
-    ["snooze", null, null, "thread", false],
-    ["snooze", null, "2026-09-12T09:00:00.000Z", "thread", false],
-    ["snooze", null, "2099-01-01T00:00:00.000Z", "thread", false, true],
-    ["snooze", null, "2099-01-01T00:00:00.000Z", "other-thread", false],
+    ["settle", "settled", "thread", true],
+    ["settle", "active", "thread", false],
+    ["settle", "settled", "other-thread", false],
   ] as const)(
-    "%s with state %s / %s on %s navigates: %s",
-    (
-      action,
-      settledOverride,
-      snoozedUntil,
-      currentThreadKey,
-      expected,
-      hasPendingApprovals: boolean = false,
-    ) => {
+    "%s with state %s on %s navigates: %s",
+    (action, settledOverride, currentThreadKey, expected) => {
       expect(
         shouldNavigateAfterThreadPark({
           threadKey: "thread",
@@ -1013,12 +997,6 @@ describe("navigation after parking a thread", () => {
           now: "2026-09-12T10:00:00.000Z",
           thread: {
             settledOverride,
-            snoozedUntil,
-            snoozedAt: null,
-            session: null,
-            latestTurn: null,
-            hasPendingApprovals,
-            hasPendingUserInput: false,
           },
         }),
       ).toBe(expected);
@@ -1544,7 +1522,6 @@ describe("Working shelf (beta)", () => {
         assignments: [],
         unpin: true,
         unsettle: false,
-        unsnooze: false,
       });
     });
   });

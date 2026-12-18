@@ -3,6 +3,7 @@ import {
   type DeviceActionInput,
   type DeviceActionType,
   type DeviceForegroundApp,
+  type DeviceNetworkDiagnostics,
   DeviceOperationError,
   DeviceActionUnavailableError,
   type DeviceOrientation,
@@ -14,9 +15,20 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import { detectHostHttpProxy, normalizeProxyForAndroidEmulator } from "./AndroidAvdManager.ts";
 import type { DeviceHostReady } from "./DeviceHost.ts";
 
 type Runner = DeviceHostReady["run"];
+
+export const AGENT_DEVICE_IME_HELPER =
+  "com.callstack.agentdevice.imehelper/.TestInputMethodService";
+const GBOARD_IME = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME";
+
+/** Tracks the most recent location applied via tools so Android/iOS detail reads echo it reliably. */
+const lastKnownLocations = new Map<
+  string,
+  { readonly latitude: number; readonly longitude: number } | null
+>();
 
 const decodeAxStatus = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
@@ -38,6 +50,8 @@ const IOS_ACTIONS: ReadonlySet<DeviceActionType> = new Set([
   "launchApp",
   "terminateApp",
   "sendPush",
+  "setLocale",
+  "inputText",
 ]);
 
 const ANDROID_ACTIONS: ReadonlySet<DeviceActionType> = new Set([
@@ -51,6 +65,14 @@ const ANDROID_ACTIONS: ReadonlySet<DeviceActionType> = new Set([
   "openUrl",
   "launchApp",
   "terminateApp",
+  "setLocale",
+  "setProxy",
+  "syncHostProxy",
+  "reversePort",
+  "removeReversePort",
+  "inputText",
+  "restoreIme",
+  "setIme",
 ]);
 
 const IOS_TOGGLES = new Set([
@@ -82,6 +104,82 @@ const ok = (operation: string) => (result: { code: number; stderr: string; stdou
           cause: result,
         }),
       );
+
+const LOCALE_DEFAULTS: Readonly<
+  Record<string, { readonly language: string; readonly country: string }>
+> = {
+  zh: { language: "zh", country: "CN" },
+  "zh-cn": { language: "zh", country: "CN" },
+  "zh-hans": { language: "zh", country: "CN" },
+  "zh-tw": { language: "zh", country: "TW" },
+  "zh-hant": { language: "zh", country: "TW" },
+  "zh-hk": { language: "zh", country: "HK" },
+  en: { language: "en", country: "US" },
+  "en-us": { language: "en", country: "US" },
+  "en-gb": { language: "en", country: "GB" },
+  ja: { language: "ja", country: "JP" },
+  ko: { language: "ko", country: "KR" },
+  de: { language: "de", country: "DE" },
+  fr: { language: "fr", country: "FR" },
+  es: { language: "es", country: "ES" },
+  pt: { language: "pt", country: "BR" },
+  "pt-br": { language: "pt", country: "BR" },
+  ru: { language: "ru", country: "RU" },
+  sv: { language: "sv", country: "SE" },
+};
+
+export interface NormalizedDeviceLocale {
+  readonly bcp47: string;
+  readonly language: string;
+  readonly country: string;
+  readonly iosLocale: string;
+}
+
+export function normalizeDeviceLocale(raw: string): NormalizedDeviceLocale {
+  const cleaned = raw.trim().replaceAll("_", "-");
+  const lower = cleaned.toLowerCase();
+  const preset = LOCALE_DEFAULTS[lower];
+  if (preset) {
+    return {
+      bcp47: `${preset.language}-${preset.country}`,
+      language: preset.language,
+      country: preset.country,
+      iosLocale: `${preset.language}_${preset.country}`,
+    };
+  }
+  const parts = cleaned.split("-").filter(Boolean);
+  const language = (parts[0] ?? "en").toLowerCase();
+  const regionPart = parts.find((part, idx) => idx > 0 && /^[a-z]{2}$/iu.test(part));
+  const fallback = LOCALE_DEFAULTS[language];
+  const country = (regionPart ?? fallback?.country ?? "US").toUpperCase();
+  return {
+    bcp47: `${language}-${country}`,
+    language,
+    country,
+    iosLocale: `${language}_${country}`,
+  };
+}
+
+export function parseAndroidActiveLocale(
+  amGetConfigOutput: string | undefined,
+): string | undefined {
+  if (!amGetConfigOutput) return undefined;
+  // Example: `config: mcc310-mnc260-zh-rCN-ldltr-sw411dp-w411dp-h890dp-normal-notlong-port-notnight-420dpi-...`
+  // Also handles BCP-47 tags like `b+zh+Hans+CN` emitted by Android 13+.
+  const bcpMatch = /\bb\+([a-z]{2,3})(?:\+[A-Za-z]{4})?\+([A-Z]{2})\b/u.exec(amGetConfigOutput);
+  if (bcpMatch) {
+    return `${bcpMatch[1]!.toLowerCase()}-${bcpMatch[2]!.toUpperCase()}`;
+  }
+  const regionMatch = /(?:^|-)([a-z]{2})-r([A-Z]{2})(?=-|$)/u.exec(amGetConfigOutput);
+  if (regionMatch) {
+    return `${regionMatch[1]!.toLowerCase()}-${regionMatch[2]!.toUpperCase()}`;
+  }
+  return undefined;
+}
+
+export function isAgentDeviceTestIme(imeId: string | undefined | null): boolean {
+  return typeof imeId === "string" && imeId.includes("agentdevice.imehelper");
+}
 
 const IOS_TEXT_SIZES: Record<DeviceTextSize, string> = {
   small: "small",
@@ -162,6 +260,12 @@ const ANDROID_ROTATION: Record<DeviceOrientation, string> = {
   portrait_upside_down: "2",
   landscape_right: "3",
 };
+const ROTATION_INDEX_TO_ORIENTATION: ReadonlyArray<DeviceOrientation> = [
+  "portrait",
+  "landscape_left",
+  "portrait_upside_down",
+  "landscape_right",
+];
 // A landscape-native tablet sits a quarter turn further along that sequence: its portrait is
 // rotation 3 and its landscape is rotation 0.
 const ANDROID_LANDSCAPE_NATIVE_ROTATION: Record<DeviceOrientation, DeviceOrientation> = {
@@ -170,6 +274,12 @@ const ANDROID_LANDSCAPE_NATIVE_ROTATION: Record<DeviceOrientation, DeviceOrienta
   portrait_upside_down: "landscape_left",
   landscape_right: "portrait_upside_down",
 };
+const ANDROID_LANDSCAPE_NATIVE_INVERSE: Record<DeviceOrientation, DeviceOrientation> = {
+  landscape_right: "portrait",
+  portrait: "landscape_left",
+  landscape_left: "portrait_upside_down",
+  portrait_upside_down: "landscape_right",
+};
 
 // `wm size` reports the natural-orientation size; an `Override size:` line is what the window
 // manager uses and is printed after `Physical size:`.
@@ -177,6 +287,145 @@ const isLandscapeNative = (wmSize: string | undefined) => {
   const size = wmSize ? [...wmSize.matchAll(/size: (\d+)x(\d+)/g)].at(-1) : undefined;
   return size !== undefined && Number(size[1]) > Number(size[2]);
 };
+
+export function parseAndroidOrientation(
+  dumpsysWindow: string | undefined,
+  landscapeNative = false,
+): DeviceOrientation | undefined {
+  if (!dumpsysWindow) return undefined;
+  let index: number | undefined;
+  const named = /mCurrentRotation=ROTATION_(0|90|180|270)/u.exec(dumpsysWindow);
+  if (named) {
+    index = Number(named[1]) / 90;
+  } else {
+    const numeric = /(?:mCurrentRotation|SurfaceOrientation)\s*[:=]\s*([0-3])\b/u.exec(
+      dumpsysWindow,
+    );
+    if (numeric) index = Number(numeric[1]);
+  }
+  if (index === undefined) return undefined;
+  const raw = ROTATION_INDEX_TO_ORIENTATION[index];
+  if (!raw) return undefined;
+  return landscapeNative ? ANDROID_LANDSCAPE_NATIVE_INVERSE[raw] : raw;
+}
+
+export function parseAndroidLocation(
+  dumpsysLocation: string | undefined,
+): { readonly latitude: number; readonly longitude: number } | undefined {
+  if (!dumpsysLocation) return undefined;
+  const match = /Location\[(?:gps|fused|network)\s+(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/iu.exec(
+    dumpsysLocation,
+  );
+  if (!match) return undefined;
+  const latitude = Number(match[1]);
+  const longitude = Number(match[2]);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180
+  ) {
+    return undefined;
+  }
+  return { latitude, longitude };
+}
+
+export function parseAndroidNetworkDiagnostics(input: {
+  readonly wifiOn?: string | undefined;
+  readonly mobileData?: string | undefined;
+  readonly airplaneMode?: string | undefined;
+  readonly connectivityDump?: string | undefined;
+  readonly httpProxy?: string | undefined;
+  readonly hostProxyDetected?: string | null | undefined;
+  readonly dns1?: string | undefined;
+  readonly dns2?: string | undefined;
+  readonly reverseList?: string | undefined;
+}): {
+  readonly networkEnabled: boolean | undefined;
+  readonly diagnostics: DeviceNetworkDiagnostics;
+} {
+  const wifiEnabled = input.wifiOn === "1" ? true : input.wifiOn === "0" ? false : undefined;
+  const mobileDataEnabled =
+    input.mobileData === "1" ? true : input.mobileData === "0" ? false : undefined;
+  const airplaneMode =
+    input.airplaneMode === "1" ? true : input.airplaneMode === "0" ? false : undefined;
+  const dump = input.connectivityDump ?? "";
+  let activeNetwork: DeviceNetworkDiagnostics["activeNetwork"] = "unknown";
+  if (airplaneMode === true) {
+    activeNetwork = "none";
+  } else if (/Active default network:\s*none/iu.test(dump)) {
+    activeNetwork = "none";
+  } else if (
+    /type:\s*WIFI\b[^\n]*CONNECTED/iu.test(dump) ||
+    /Transports:\s*WIFI\b[^\n]*CONNECTED/iu.test(dump)
+  ) {
+    activeNetwork = "wifi";
+  } else if (
+    /type:\s*MOBILE\b[^\n]*CONNECTED/iu.test(dump) ||
+    /Transports:\s*CELLULAR\b[^\n]*CONNECTED/iu.test(dump)
+  ) {
+    activeNetwork = "mobile";
+  } else if (/type:\s*ETHERNET\b[^\n]*CONNECTED/iu.test(dump)) {
+    activeNetwork = "ethernet";
+  } else if (wifiEnabled === true) {
+    activeNetwork = "wifi";
+  } else if (mobileDataEnabled === true) {
+    activeNetwork = "mobile";
+  } else if (wifiEnabled === false && mobileDataEnabled === false) {
+    activeNetwork = "none";
+  }
+
+  let networkEnabled: boolean | undefined;
+  if (airplaneMode === true) {
+    networkEnabled = false;
+  } else if (
+    activeNetwork === "wifi" ||
+    activeNetwork === "mobile" ||
+    activeNetwork === "ethernet"
+  ) {
+    networkEnabled = true;
+  } else if (wifiEnabled === true || mobileDataEnabled === true) {
+    networkEnabled = true;
+  } else if (
+    wifiEnabled === false &&
+    (mobileDataEnabled === false || mobileDataEnabled === undefined)
+  ) {
+    networkEnabled = false;
+  }
+
+  const rawProxy = input.httpProxy?.trim();
+  const httpProxy = rawProxy && rawProxy !== "null" && rawProxy !== ":0" ? rawProxy : null;
+  const dnsSet = new Set<string>();
+  for (const candidate of [input.dns1, input.dns2]) {
+    const trimmed = candidate?.trim();
+    if (trimmed && trimmed !== "null") dnsSet.add(trimmed);
+  }
+  const dnsMatch = /DnsAddresses:\s*\[\s*([^\]]+)\]/iu.exec(dump);
+  if (dnsMatch?.[1]) {
+    for (const entry of dnsMatch[1].split(/[,\s]+/u)) {
+      const cleaned = entry.replace(/^\//u, "").trim();
+      if (cleaned) dnsSet.add(cleaned);
+    }
+  }
+  const reversePorts = (input.reverseList ?? "")
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.includes("tcp:"));
+
+  return {
+    networkEnabled,
+    diagnostics: {
+      activeNetwork,
+      ...(wifiEnabled !== undefined ? { wifiEnabled } : {}),
+      ...(mobileDataEnabled !== undefined ? { mobileDataEnabled } : {}),
+      ...(airplaneMode !== undefined ? { airplaneMode } : {}),
+      httpProxy,
+      hostProxyDetected: input.hostProxyDetected ?? null,
+      ...(dnsSet.size > 0 ? { dnsServers: [...dnsSet] } : {}),
+      ...(reversePorts.length > 0 ? { reversePorts } : {}),
+    },
+  };
+}
 
 export const runDeviceAction = Effect.fn("DeviceActions.run")(function* (
   ready: DeviceHostReady,
@@ -259,9 +508,11 @@ const runIos = Effect.fn("DeviceActions.runIos")(function* (
         ["location", "set", `${input.latitude},${input.longitude}`],
         "location",
       );
+      lastKnownLocations.set(udid, { latitude: input.latitude, longitude: input.longitude });
       return;
     case "clearLocation":
       yield* simctl(run, udid, ["location", "clear"], "location");
+      lastKnownLocations.set(udid, null);
       return;
     case "setPermission": {
       if (input.permission === "notifications") {
@@ -303,8 +554,46 @@ const runIos = Effect.fn("DeviceActions.runIos")(function* (
       );
       return;
     }
+    case "setLocale": {
+      const normalized = normalizeDeviceLocale(input.locale);
+      yield* run("xcrun", [
+        "simctl",
+        "spawn",
+        udid,
+        "defaults",
+        "write",
+        "-g",
+        "AppleLanguages",
+        "-array",
+        normalized.bcp47,
+      ]).pipe(Effect.flatMap(ok("locale")));
+      yield* run("xcrun", [
+        "simctl",
+        "spawn",
+        udid,
+        "defaults",
+        "write",
+        "-g",
+        "AppleLocale",
+        "-string",
+        normalized.iosLocale,
+      ]).pipe(Effect.flatMap(ok("locale")));
+      return;
+    }
+    case "inputText": {
+      yield* run("xcrun", ["simctl", "pbcopy", udid], { stdin: input.text }).pipe(
+        Effect.flatMap(ok("input text")),
+      );
+      return;
+    }
     case "shake":
     case "setOrientation":
+    case "setProxy":
+    case "syncHostProxy":
+    case "reversePort":
+    case "removeReversePort":
+    case "restoreIme":
+    case "setIme":
       return yield* new DeviceActionUnavailableError({
         operation: input.type,
         platform: "ios",
@@ -345,6 +634,73 @@ const adb = (run: Runner, serial: string, args: ReadonlyArray<string>, operation
 const androidShellWord = (value: string) =>
   /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
+/** Resolves the best non-imehelper default IME on an Android device so soft keyboards never stay hidden. */
+export const resolveAndroidUserIme = Effect.fn("DeviceActions.resolveAndroidUserIme")(function* (
+  run: Runner,
+  serial: string,
+): Effect.fn.Return<string | null> {
+  const shell = (args: ReadonlyArray<string>) =>
+    quiet(
+      adb(run, serial, ["shell", ...args.map(androidShellWord)], "ime").pipe(
+        Effect.map((s) => s.trim()),
+      ),
+    );
+  const current = yield* shell(["settings", "get", "secure", "default_input_method"]);
+  if (current && current !== "null" && !isAgentDeviceTestIme(current)) {
+    return current;
+  }
+  const previous = yield* shell([
+    "settings",
+    "get",
+    "secure",
+    "agent_device_ime_helper_previous_ime",
+  ]);
+  if (previous && previous !== "null" && !isAgentDeviceTestIme(previous)) {
+    return previous;
+  }
+  const listed = yield* shell(["ime", "list", "-s"]);
+  const candidates = (listed ?? "")
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !isAgentDeviceTestIme(line));
+  return (
+    candidates.find((entry) => entry === GBOARD_IME || entry.includes("inputmethod.latin")) ??
+    candidates[0] ??
+    null
+  );
+});
+
+/** Restores the user's real IME whenever Android default_input_method is stuck on agent-device imehelper. */
+export const restoreAndroidUserIme = Effect.fn("DeviceActions.restoreAndroidUserIme")(function* (
+  run: Runner,
+  serial: string,
+  preferredIme?: string | null,
+): Effect.fn.Return<string | null> {
+  const shell = (args: ReadonlyArray<string>) =>
+    quiet(
+      adb(run, serial, ["shell", ...args.map(androidShellWord)], "ime").pipe(
+        Effect.map((s) => s.trim()),
+      ),
+    );
+  const current = yield* shell(["settings", "get", "secure", "default_input_method"]);
+  if (current && current !== "null" && !isAgentDeviceTestIme(current)) {
+    return current;
+  }
+  const target =
+    preferredIme && !isAgentDeviceTestIme(preferredIme)
+      ? preferredIme
+      : yield* resolveAndroidUserIme(run, serial);
+  if (!target) return null;
+  yield* shell(["ime", "enable", target]);
+  yield* shell(["ime", "set", target]);
+  return target;
+});
+
+function escapeAndroidInputTextAscii(text: string): string {
+  // `adb shell input text` treats `%s` as space and requires shell-safe escaping.
+  return text.replaceAll(" ", "%s");
+}
+
 const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
   run: Runner,
   input: DeviceActionInput,
@@ -365,6 +721,9 @@ const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
     case "setToggle":
       if (input.setting === "networkEnabled") {
         const state = input.value ? "enable" : "disable";
+        if (input.value) {
+          yield* quiet(shell(["settings", "put", "global", "airplane_mode_on", "0"], "network"));
+        }
         yield* shell(["svc", "wifi", state], "network");
         yield* shell(["svc", "data", state], "network");
         return;
@@ -417,9 +776,10 @@ const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
         ["emu", "geo", "fix", String(input.longitude), String(input.latitude)],
         "location",
       );
+      lastKnownLocations.set(serial, { latitude: input.latitude, longitude: input.longitude });
       return;
     case "clearLocation":
-      // The emulator cannot clear location; keep the fix and refresh the reading.
+      lastKnownLocations.set(serial, null);
       return;
     case "setPermission": {
       const permissions = ANDROID_PERMISSIONS[input.permission];
@@ -431,8 +791,6 @@ const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
         });
       }
       const verb = input.decision === "grant" ? "grant" : "revoke";
-      // `pm` rejects a permission the app or system image does not declare, and Photos lists both
-      // the Android 13 and the older storage permission, so fail only when none of them applied.
       const results = yield* Effect.forEach(permissions, (permission) =>
         shell(["pm", verb, input.appId, permission], "permission").pipe(Effect.result),
       );
@@ -454,6 +812,138 @@ const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
       return;
     case "terminateApp":
       yield* shell(["am", "force-stop", input.appId], "terminate");
+      return;
+    case "setLocale": {
+      const normalized = normalizeDeviceLocale(input.locale);
+      const currentConfigOut = yield* quiet(shell(["am", "get-config"], "locale"));
+      const activeBefore = parseAndroidActiveLocale(currentConfigOut);
+      const alreadyActive =
+        activeBefore !== undefined && activeBefore.toLowerCase() === normalized.bcp47.toLowerCase();
+
+      // Root is required on Android 8-15 to persist `persist.sys.locale` and restart zygote so
+      // SystemUI/Launcher/Settings immediately adopt the new locale.
+      let hasRoot = false;
+      const uidBefore = yield* quiet(shell(["id", "-u"], "locale"));
+      if (uidBefore?.trim() === "0") {
+        hasRoot = true;
+      } else {
+        const rootRes = yield* quiet(adb(run, serial, ["root"], "locale"));
+        if (rootRes !== undefined && !/cannot run as root/iu.test(rootRes)) {
+          yield* quiet(adb(run, serial, ["wait-for-device"], "locale"));
+          const uidAfter = yield* quiet(shell(["id", "-u"], "locale"));
+          hasRoot = uidAfter?.trim() === "0";
+        }
+      }
+
+      yield* quiet(shell(["setprop", "persist.sys.locale", normalized.bcp47], "locale"));
+      yield* quiet(shell(["setprop", "persist.sys.language", normalized.language], "locale"));
+      yield* quiet(shell(["setprop", "persist.sys.country", normalized.country], "locale"));
+      yield* shell(["settings", "put", "system", "system_locales", normalized.bcp47], "locale");
+
+      if (hasRoot && !alreadyActive) {
+        // Soft-restart Android framework (zygote) so running SystemUI/Launcher/Settings reload locale.
+        yield* quiet(shell(["setprop", "ctl.restart", "zygote"], "locale"));
+        for (let attempt = 0; attempt < 15; attempt += 1) {
+          yield* Effect.sleep("1 second");
+          const svc = yield* quiet(shell(["service", "check", "activity"], "locale"));
+          if (svc && /found/iu.test(svc)) {
+            const afterCfg = yield* quiet(shell(["am", "get-config"], "locale"));
+            if (parseAndroidActiveLocale(afterCfg) !== undefined) break;
+          }
+        }
+      } else {
+        yield* quiet(
+          shell(["am", "broadcast", "-a", "android.intent.action.LOCALE_CHANGED"], "locale"),
+        );
+      }
+      return;
+    }
+    case "setProxy": {
+      const normalized = normalizeProxyForAndroidEmulator(input.proxy);
+      yield* shell(["settings", "put", "global", "http_proxy", normalized ?? ":0"], "proxy");
+      return;
+    }
+    case "syncHostProxy": {
+      const hostProxy = yield* Effect.promise(() => detectHostHttpProxy()).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const normalized = normalizeProxyForAndroidEmulator(hostProxy);
+      yield* shell(["settings", "put", "global", "http_proxy", normalized ?? ":0"], "proxy");
+      return;
+    }
+    case "reversePort": {
+      const hostPort = input.hostPort ?? input.devicePort;
+      yield* adb(
+        run,
+        serial,
+        ["reverse", `tcp:${input.devicePort}`, `tcp:${hostPort}`],
+        "reverse port",
+      );
+      return;
+    }
+    case "removeReversePort": {
+      yield* adb(
+        run,
+        serial,
+        ["reverse", "--remove", `tcp:${input.devicePort}`],
+        "remove reverse port",
+      );
+      return;
+    }
+    case "inputText": {
+      const text = input.text;
+      if (!text) return;
+      // Fast ASCII path never switches default_input_method.
+      if (/^[\x20-\x7e]+$/u.test(text) && !/[&|;<>()`$"\\']/u.test(text)) {
+        yield* shell(["input", "text", escapeAndroidInputTextAscii(text)], "input text");
+        return;
+      }
+      // Unicode / CJK path temporarily uses imehelper base64 broadcast, then always restores the user IME.
+      const previousIme = yield* resolveAndroidUserIme(run, serial);
+      const encoded = Buffer.from(text, "utf8").toString("base64");
+      yield* Effect.gen(function* () {
+        yield* quiet(shell(["ime", "enable", AGENT_DEVICE_IME_HELPER], "input text"));
+        const setRes = yield* shell(["ime", "set", AGENT_DEVICE_IME_HELPER], "input text").pipe(
+          Effect.result,
+        );
+        if (Result.isSuccess(setRes)) {
+          yield* shell(
+            [
+              "am",
+              "broadcast",
+              "-p",
+              "com.callstack.agentdevice.imehelper",
+              "-a",
+              "com.callstack.agentdevice.imehelper.ACTION_INPUT_TEXT_B64",
+              "--es",
+              "protocol",
+              "android-ime-helper-v1",
+              "--es",
+              "text",
+              encoded,
+            ],
+            "input text",
+          );
+          return;
+        }
+        // Fallback if imehelper is not installed: set clipboard via cmd clipboard + send paste keycode (279).
+        yield* shell(["cmd", "clipboard", "set", "text", text], "input text");
+        yield* shell(["input", "keyevent", "279"], "input text");
+      }).pipe(
+        Effect.ensuring(
+          previousIme
+            ? quiet(shell(["ime", "set", previousIme], "restore ime")).pipe(Effect.asVoid)
+            : restoreAndroidUserIme(run, serial).pipe(Effect.asVoid),
+        ),
+      );
+      return;
+    }
+    case "restoreIme":
+      yield* restoreAndroidUserIme(run, serial);
+      return;
+    case "setIme":
+      yield* shell(["ime", "enable", input.imeId], "ime");
+      yield* shell(["ime", "set", input.imeId], "ime");
       return;
     case "setLiquidGlass":
     case "setColorFilter":
@@ -489,21 +979,32 @@ const readIos = Effect.fn("DeviceActions.readIos")(function* (
     quiet(
       simctl(run, udid, ["ui", option], option).pipe(Effect.map((out) => out.trim().toLowerCase())),
     );
-  const [appearance, contentSize, contrast, axStatus] = yield* Effect.all(
+  const [appearance, contentSize, contrast, axStatus, appleLocale] = yield* Effect.all(
     [
       uiValue("appearance"),
       uiValue("content_size"),
       uiValue("increase_contrast"),
       quiet(axSettings(ready, udid, ["status"]).pipe(Effect.flatMap(decodeAxStatus))),
+      quiet(
+        run("xcrun", ["simctl", "spawn", udid, "defaults", "read", "-g", "AppleLocale"]).pipe(
+          Effect.flatMap(ok("locale")),
+          Effect.map((out) => out.trim()),
+        ),
+      ),
     ],
-    { concurrency: 4 },
+    { concurrency: 5 },
   );
   const onOff = (value: string | undefined) =>
     value === "on" ? true : value === "off" ? false : undefined;
+  const cachedLocation = lastKnownLocations.get(udid);
+  const normalizedLocale =
+    appleLocale && appleLocale.length > 0 ? normalizeDeviceLocale(appleLocale).bcp47 : undefined;
   const settings: DeviceSettings = {
     ...(appearance === "light" || appearance === "dark" ? { appearance } : {}),
     ...(contentSize ? { textSize: textSizeFromIos(contentSize) } : {}),
     ...(contrast ? { increaseContrast: contrast === "enabled" } : {}),
+    ...(normalizedLocale ? { locale: normalizedLocale } : {}),
+    ...(cachedLocation !== undefined ? { location: cachedLocation } : {}),
     ...(axStatus
       ? {
           ...(onOff(axStatus["reduce-motion"]) === undefined
@@ -542,19 +1043,94 @@ const readAndroid = Effect.fn("DeviceActions.readAndroid")(function* (run: Runne
     quiet(
       adb(run, serial, ["shell", ...args], args[0] ?? "shell").pipe(Effect.map((s) => s.trim())),
     );
-  const [night, fontScale, animator, wifi, focus] = yield* Effect.all(
+  const [
+    night,
+    fontScale,
+    animator,
+    wifi,
+    mobileData,
+    airplaneMode,
+    focus,
+    wmSize,
+    persistLocale,
+    systemLocales,
+    productLocale,
+    amConfig,
+    httpProxy,
+    dns1,
+    dns2,
+    connectivityDump,
+    reverseList,
+    activeImeRaw,
+    uidOut,
+    hostProxyRaw,
+  ] = yield* Effect.all(
     [
       shell(["cmd", "uimode", "night"]),
       shell(["settings", "get", "system", "font_scale"]),
       shell(["settings", "get", "global", "animator_duration_scale"]),
       shell(["settings", "get", "global", "wifi_on"]),
+      shell(["settings", "get", "global", "mobile_data"]),
+      shell(["settings", "get", "global", "airplane_mode_on"]),
       // API 36 dropped focus from `dumpsys window windows`; use the unfiltered dump.
       shell(["dumpsys", "window"]),
+      shell(["wm", "size"]),
+      shell(["getprop", "persist.sys.locale"]),
+      shell(["settings", "get", "system", "system_locales"]),
+      shell(["getprop", "ro.product.locale"]),
+      shell(["am", "get-config"]),
+      shell(["settings", "get", "global", "http_proxy"]),
+      shell(["getprop", "net.dns1"]),
+      shell(["getprop", "net.dns2"]),
+      shell(["dumpsys", "connectivity"]),
+      quiet(adb(run, serial, ["reverse", "--list"], "reverse").pipe(Effect.map((s) => s.trim()))),
+      shell(["settings", "get", "secure", "default_input_method"]),
+      shell(["id", "-u"]),
+      Effect.promise(() => detectHostHttpProxy()).pipe(Effect.orElseSucceed(() => null)),
     ],
-    { concurrency: 5 },
+    { concurrency: 6 },
   );
+
+  // Self-heal hijacked agent-device test IME whenever discovered during inspection.
+  let activeIme = activeImeRaw && activeImeRaw !== "null" ? activeImeRaw : undefined;
+  if (isAgentDeviceTestIme(activeIme)) {
+    const restored = yield* restoreAndroidUserIme(run, serial);
+    if (restored) activeIme = restored;
+  }
+
   const scale = fontScale && fontScale !== "null" ? Number(fontScale) : Number.NaN;
   const focused = focus?.match(/m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)\//);
+  const orientation = parseAndroidOrientation(focus, isLandscapeNative(wmSize));
+
+  const activeConfigLocale = parseAndroidActiveLocale(amConfig);
+  const rawLocale =
+    activeConfigLocale ??
+    (persistLocale && persistLocale !== "null" ? persistLocale : undefined) ??
+    (systemLocales && systemLocales !== "null" ? systemLocales.split(",")[0]?.trim() : undefined) ??
+    (productLocale && productLocale !== "null" ? productLocale : undefined);
+  const locale = rawLocale ? normalizeDeviceLocale(rawLocale).bcp47 : undefined;
+
+  const network = parseAndroidNetworkDiagnostics({
+    wifiOn: wifi,
+    mobileData,
+    airplaneMode,
+    connectivityDump,
+    httpProxy,
+    hostProxyDetected: hostProxyRaw,
+    dns1,
+    dns2,
+    reverseList,
+  });
+
+  let location = lastKnownLocations.get(serial);
+  if (location === undefined) {
+    const locationDump = yield* shell(["dumpsys", "location"]);
+    const parsedLocation = parseAndroidLocation(locationDump);
+    if (parsedLocation) location = parsedLocation;
+  }
+
+  const rootEnabled = uidOut === "0" ? true : uidOut ? false : undefined;
+
   const settings: DeviceSettings = {
     ...(night?.includes("yes")
       ? { appearance: "dark" }
@@ -565,7 +1141,13 @@ const readAndroid = Effect.fn("DeviceActions.readAndroid")(function* (run: Runne
     ...(animator !== undefined && animator !== "null"
       ? { reduceMotion: Number(animator) === 0 }
       : {}),
-    ...(wifi === "1" || wifi === "0" ? { networkEnabled: wifi === "1" } : {}),
+    ...(orientation ? { orientation } : {}),
+    ...(locale ? { locale } : {}),
+    ...(activeIme ? { activeIme } : {}),
+    ...(rootEnabled !== undefined ? { rootEnabled } : {}),
+    ...(network.networkEnabled !== undefined ? { networkEnabled: network.networkEnabled } : {}),
+    networkDiagnostics: network.diagnostics,
+    ...(location !== undefined ? { location } : {}),
   };
   return {
     settings,

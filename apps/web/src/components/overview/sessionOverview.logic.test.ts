@@ -223,6 +223,61 @@ describe("sessionOverview.logic", () => {
     expect(overrideStats).toEqual({ insertions: 42, deletions: 7, fileCount: 4 });
   });
 
+  it("prioritizes non-zero branchChanges over smaller workingTree edits and falls through zero branchChanges to accumulated checkpoint totals", () => {
+    const branchAndWorkingTreeStatus = {
+      isRepo: true,
+      workingTree: {
+        files: [{ path: "src/tiny.ts", insertions: 5, deletions: 1 }],
+        insertions: 5,
+        deletions: 1,
+      },
+      branchChanges: {
+        baseRef: "main",
+        insertions: 10_420,
+        deletions: 310,
+      },
+    } as unknown as VcsStatusResult;
+
+    // Feature branch accumulated +10,420 changes; a tiny working tree edit after switching model/agent
+    // must NOT drop the review counter from +10,420 to +5.
+    expect(
+      resolveOverviewDiffStats({
+        gitStatus: branchAndWorkingTreeStatus,
+        modifiedFiles: [],
+      }),
+    ).toEqual({ insertions: 10_420, deletions: 310, fileCount: 1 });
+
+    // Clean git status with zero `{0, 0}` branchChanges (always returned on default branch / post-commit)
+    // must NOT block fallback to accumulated session checkpoint totals (`filesTotal`).
+    const cleanZeroBranchStatus = {
+      isRepo: true,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+      branchChanges: { baseRef: "main", insertions: 0, deletions: 0 },
+    } as unknown as VcsStatusResult;
+
+    const projectionWithLargeCheckpoint = createBaseProjection({
+      checkpoints: [
+        {
+          runId: RunId.make("run-1"),
+          status: "ready",
+          files: [{ path: "src/a.ts", kind: "modified", additions: 120, deletions: 15 }],
+          filesTotal: { count: 42, additions: 10_500, deletions: 410 },
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["checkpoints"],
+    });
+    const modifiedFiles = extractOverviewModifiedFiles({
+      gitStatus: cleanZeroBranchStatus,
+      projection: projectionWithLargeCheckpoint,
+    });
+    expect(
+      resolveOverviewDiffStats({
+        gitStatus: cleanZeroBranchStatus,
+        modifiedFiles,
+        projection: projectionWithLargeCheckpoint,
+      }),
+    ).toEqual({ insertions: 10_500, deletions: 410, fileCount: 42 });
+  });
+
   it("extracts subagents from projection and child shells while excluding sideChats", () => {
     const mainId = ThreadId.make("thread-main");
     const subChildId = ThreadId.make("thread-sub-1");

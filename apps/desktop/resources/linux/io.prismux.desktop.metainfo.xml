@@ -25,7 +25,32 @@
   <categories>
     <category>Development</category>
   </categories>
-  <url type="homepage">https://prismux.app</url>
+  <url type="homepage">https://github.com/Fish-under-sea/Prismux</url>
   <url type="bugtracker">https://github.com/Fish-under-sea/Prismux/issues</url>
   <url type="vcs-browser">https://github.com/Fish-under-sea/Prismux</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Prismux v1.0.0 8-zone Liquid Glass workbench, KaTeX math rendering, session overview, and winter seasonal companion</caption>
+      <image>https://raw.githubusercontent.com/Fish-under-sea/Prismux/main/assets/readme/02-glass-8zones-bubble-overview-v100.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>24 Solar Terms &amp; four-season context buildup across Spring, Summer, Autumn, and Winter</caption>
+      <image>https://raw.githubusercontent.com/Fish-under-sea/Prismux/main/assets/readme/07-seasonal-four-seasons-v100.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Option C cross-harness model picker, custom 5-tier effort console, and animated effort slider</caption>
+      <image>https://raw.githubusercontent.com/Fish-under-sea/Prismux/main/assets/readme/04-model-picker-5tier-effort-v100.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Recursive 2x2 Split Anything grid with multiple coding agents and integrated terminals</caption>
+      <image>https://raw.githubusercontent.com/Fish-under-sea/Prismux/main/assets/readme/03-split-anything-2x2-v100.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Seasonal and festival control panel with custom holiday wreath and greetings</caption>
+      <image>https://raw.githubusercontent.com/Fish-under-sea/Prismux/main/assets/readme/08-seasonal-festival-control-v100.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="1.0.0" date="2026-12-15"/>
+  </releases>
 </component>

@@ -23,7 +23,7 @@ describe("Prismux device instructions", () => {
     }
     assert.notInclude(PRISMUX_DEVICE_TOOL_INSTRUCTIONS, "ToolSearch");
     const loadLine =
-      " Load them with ToolSearch `select:mcp__prismux__device_list,mcp__prismux__device_open,mcp__prismux__device_screenshot,mcp__prismux__device_close`.";
+      " Load them with ToolSearch `select:mcp__prismux__device_list,mcp__prismux__device_open,mcp__prismux__device_status,mcp__prismux__device_inspect,mcp__prismux__device_act,mcp__prismux__device_shell,mcp__prismux__device_app,mcp__prismux__device_file,mcp__prismux__device_system,mcp__prismux__device_manage,mcp__prismux__device_screenshot,mcp__prismux__device_record,mcp__prismux__device_close`.";
     assert.include(PRISMUX_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, loadLine);
     assert.equal(
       PRISMUX_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replace(loadLine, ""),

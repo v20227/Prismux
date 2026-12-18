@@ -18,15 +18,23 @@ export interface LeadingSlashCommandToken {
 }
 
 const LEADING_SLASH_COMMAND_REGEX = /^\/([a-zA-Z][a-zA-Z0-9:_-]{0,63})(?=[ \t\r\n])/;
+const LEADING_SLASH_COMMAND_OR_EOF_REGEX = /^\/([a-zA-Z][a-zA-Z0-9:_-]{0,63})(?=[ \t\r\n]|$)/;
 
 /**
  * Collects confirmed leading slash-command tokens (`/goal `, `/swarm `, `/plan `, ...) at the
  * very beginning of a prompt. Only matches consecutive `/command` tokens separated by horizontal
- * whitespace and terminated by whitespace, so paths (`/etc/hosts`), unfinished typing (`/sw`),
- * and mid-sentence slashes never become chips.
+ * whitespace and terminated by whitespace (or end-of-text when `allowEndOfText` is true for
+ * rendered user message bubbles), so paths (`/etc/hosts`), unfinished typing (`/sw`), and
+ * mid-sentence slashes never become chips.
  */
-export function collectLeadingSlashCommandTokens(text: string): LeadingSlashCommandToken[] {
+export function collectLeadingSlashCommandTokens(
+  text: string,
+  options?: { readonly allowEndOfText?: boolean | undefined },
+): LeadingSlashCommandToken[] {
   if (!text) return [];
+  const matcher = options?.allowEndOfText
+    ? LEADING_SLASH_COMMAND_OR_EOF_REGEX
+    : LEADING_SLASH_COMMAND_REGEX;
   const tokens: LeadingSlashCommandToken[] = [];
   let cursor = 0;
 
@@ -37,7 +45,7 @@ export function collectLeadingSlashCommandTokens(text: string): LeadingSlashComm
     if (cursor >= text.length || text[cursor] !== "/") {
       break;
     }
-    const match = LEADING_SLASH_COMMAND_REGEX.exec(text.slice(cursor));
+    const match = matcher.exec(text.slice(cursor));
     if (!match) {
       break;
     }
@@ -191,6 +199,7 @@ export interface ComposerSlashCommandChipProps {
   readonly command: string;
   readonly onRemove?: (() => void) | undefined;
   readonly interactive?: boolean | undefined;
+  readonly variant?: "composer" | "bubble" | undefined;
   readonly className?: string | undefined;
 }
 
@@ -198,24 +207,32 @@ export function ComposerSlashCommandChip({
   command,
   onRemove,
   interactive = true,
+  variant = "composer",
   className,
 }: ComposerSlashCommandChipProps) {
   const normalized = normalizeSlashCommandKey(command);
   const presentation = resolveSlashCommandPresentation(command);
   const isSwarm = normalized === "swarm";
+  const isBubble = variant === "bubble";
 
   return (
     <span
       data-composer-slash-command={normalized || command}
       data-composer-slash-accent={isSwarm ? "dynamic" : "neutral"}
+      data-composer-slash-variant={variant}
       contentEditable={false}
       spellCheck={false}
       aria-label={`/${command}`}
       style={isSwarm ? SWARM_CHIP_ACCENT_STYLE : undefined}
       className={cn(
-        "group/slash-chip inline-flex select-none items-center gap-1 rounded-md border px-1.5 py-0.25 align-baseline text-xs font-medium leading-tight transition-colors",
+        "group/slash-chip inline-flex select-none items-center gap-1 rounded-md border font-medium leading-tight transition-colors",
+        isBubble
+          ? "px-1.5 py-[1px] align-[-0.1em] text-[12.5px]"
+          : "px-1.5 py-0.25 align-baseline text-xs",
         !isSwarm &&
-          "border-border/75 bg-foreground/[0.06] text-foreground dark:border-white/15 dark:bg-white/[0.09]",
+          (isBubble
+            ? "border-current/20 bg-foreground/[0.07] text-inherit dark:border-white/18 dark:bg-white/[0.11]"
+            : "border-border/75 bg-foreground/[0.06] text-foreground dark:border-white/15 dark:bg-white/[0.09]"),
         className,
       )}
     >

@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProviderFailureClass } from "@prismux/core-contracts";
+import type { OrchestrationV2ProviderFailureClass, ScopedThreadRef } from "@prismux/core-contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
@@ -11,10 +11,11 @@ import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { CircleAlertIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, CopyIcon, XIcon } from "lucide-react";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { LocalizedErrorCard } from "../../prismux/LocalizedErrorCard";
+import { TOAST_DEFAULT_TTL_MS } from "../ui/toastLifecycle";
 
 export function copyAdminRequest() {
   void writeTextToClipboard(CHATGPT_WORKSPACE_ADMIN_REQUEST, {
@@ -218,3 +219,126 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
     </div>
   );
 });
+
+function ThreadErrorToastBody({
+  error,
+  errorClass,
+  errorCode,
+  providerName,
+}: {
+  readonly error: string;
+  readonly errorClass?: OrchestrationV2ProviderFailureClass | null | undefined;
+  readonly errorCode?: string | null | undefined;
+  readonly providerName?: string | null | undefined;
+}) {
+  const gt = useGT();
+  const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
+  const variant = errorClass === "usage_limit" || chatGptLimit ? "warning" : "error";
+
+  const handleCopyError = () => {
+    void writeTextToClipboard(error, {
+      target: "error-message",
+      unavailableMessage: msg("Clipboard API is unavailable while copying error-message."),
+      failureMessage: msg("Failed to copy error-message to the clipboard."),
+    }).catch(() => undefined);
+  };
+
+  return (
+    <div className="min-w-0 flex-1 pr-5">
+      <div className="flex items-start gap-2">
+        <span
+          aria-hidden="true"
+          className={
+            variant === "warning"
+              ? "mt-0.5 shrink-0 text-warning"
+              : "mt-0.5 shrink-0 text-destructive"
+          }
+        >
+          {chatGptLimit ? (
+            <OpenAI className="size-4 text-foreground" />
+          ) : (
+            <CircleAlertIcon className="size-4" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          {chatGptLimit ? (
+            <div className="space-y-1 text-xs">
+              <p className="font-medium text-foreground">
+                <T>ChatGPT usage limit reached</T>
+              </p>
+              {workspaceLimit ? (
+                <p className="text-muted-foreground">
+                  {gt(
+                    "You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.",
+                  )}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <LocalizedErrorCard
+              error={error}
+              errorClass={errorClass}
+              errorCode={errorCode}
+              providerName={providerName}
+              variant={variant}
+            />
+          )}
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+        {workspaceLimit ? (
+          <Button variant="default" size="xs" onClick={copyAdminRequest}>
+            <T>Copy request for admin</T>
+          </Button>
+        ) : chatGptLimit ? (
+          <ChatGptUsageButton variant="default" size="xs" />
+        ) : (
+          <Button variant="ghost-muted" size="xs" onClick={handleCopyError}>
+            <CopyIcon className="size-3" />
+            <span>{gt("Copy error")}</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Surfaces a transient thread runtime error through the unified bottom-right
+ * notification center (8s auto-dismiss, paused on hover/focus/details expand).
+ */
+export function pushThreadErrorToast(input: {
+  readonly bannerKey: string;
+  readonly error: string;
+  readonly errorClass?: OrchestrationV2ProviderFailureClass | null;
+  readonly errorCode?: string | null;
+  readonly providerName?: string | null;
+  readonly threadRef?: ScopedThreadRef | null;
+  readonly onDismiss: () => void;
+}): string {
+  const workspaceLimit = input.errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  const chatGptLimit = workspaceLimit || input.errorCode === CHATGPT_USAGE_LIMIT_CODE;
+  const isWarning = input.errorClass === "usage_limit" || chatGptLimit;
+  return toastManager.add({
+    type: isWarning ? "warning" : "error",
+    title: m(msg("Thread error")),
+    description: getThreadErrorBannerMessage(input.error),
+    timeout: TOAST_DEFAULT_TTL_MS.error,
+    data: {
+      category: isWarning ? "warning" : "error",
+      dedupeKey: `thread-error:${input.bannerKey}`,
+      threadRef: input.threadRef ?? null,
+      hideCopyButton: true,
+      customContent: (
+        <ThreadErrorToastBody
+          error={input.error}
+          errorClass={input.errorClass}
+          errorCode={input.errorCode}
+          providerName={input.providerName}
+        />
+      ),
+      onClose: input.onDismiss,
+    },
+  });
+}

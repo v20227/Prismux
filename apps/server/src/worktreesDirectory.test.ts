@@ -8,12 +8,14 @@ import * as Path from "effect/Path";
 
 import {
   ensureInsideWorktreeGitExclude,
-  PROJECT_SIBLING_WORKTREES_DIRNAME,
+  LEGACY_PROJECT_SIBLING_WORKTREES_DIRNAME,
+  managedProjectWorktreesDirectories,
+  PROJECT_SIBLING_WORKTREES_DIR,
   resolveWorktreeCreationLocation,
 } from "./worktreesDirectory.ts";
 
 describe("worktreesDirectory", () => {
-  it.effect("defaults to project-sibling worktrees folder beside the project root", () =>
+  it.effect("defaults to project-sibling .prismux/worktrees folder beside the project root", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const defaultDir = path.resolve(NodeOS.homedir(), ".prismux", "worktrees");
@@ -29,10 +31,20 @@ describe("worktreesDirectory", () => {
       });
 
       assert.deepStrictEqual(resolved, {
-        parentDir: path.join(path.dirname(projectRoot), PROJECT_SIBLING_WORKTREES_DIRNAME),
+        parentDir: path.join(path.dirname(projectRoot), ...PROJECT_SIBLING_WORKTREES_DIR),
         includeRepoSubdir: true,
         mode: "project-sibling",
       });
+
+      const managed = managedProjectWorktreesDirectories([projectRoot], path);
+      assert.isTrue(
+        managed.includes(path.join(path.dirname(projectRoot), ...PROJECT_SIBLING_WORKTREES_DIR)),
+      );
+      assert.isTrue(
+        managed.includes(
+          path.join(path.dirname(projectRoot), LEGACY_PROJECT_SIBLING_WORKTREES_DIRNAME),
+        ),
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

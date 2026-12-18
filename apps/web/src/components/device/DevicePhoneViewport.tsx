@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
 import { useEffect, useRef } from "react";
-import type { PhoneViewer } from "@prismux/client-runtime/device/phone-viewer";
+import type { PhoneScreenRect, PhoneViewer } from "@prismux/client-runtime/device/phone-viewer";
 import type {
   DeviceAccessorySource,
   DeviceModelSource,
@@ -8,6 +8,7 @@ import type {
 import type { DeviceShapeProfile } from "@prismux/client-runtime/device/shape-profile";
 import type { createPhoneInteraction } from "@prismux/client-runtime/device/phone-interaction";
 import type { DeviceScreenSize, DeviceStreamClient } from "@prismux/client-runtime/device/stream";
+import { cn } from "~/lib/utils";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const loadPhoneViewer = () => import("@prismux/client-runtime/device/phone-viewer");
@@ -23,6 +24,8 @@ export function DevicePhoneViewport(props: {
   readonly client: DeviceStreamClient;
   readonly screen: DeviceScreenSize | null;
   readonly foldAngle: number | null;
+  readonly locked?: boolean | undefined;
+  readonly onScreenRect?: ((rect: PhoneScreenRect | null) => void) | undefined;
   readonly onUnavailable: () => void;
 }) {
   const gt = useGT();
@@ -33,7 +36,23 @@ export function DevicePhoneViewport(props: {
   const profileRef = useRef(props.profile);
   const modelRef = useRef(props.model);
   const accessoryRef = useRef(props.accessory);
+  const lockedRef = useRef(props.locked === true);
+  const onScreenRectRef = useRef(props.onScreenRect);
   const { source, onFrameListener, client, onInputCancel, onResetReady, onUnavailable } = props;
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- keeps latest screen rect callback ref fresh without remounting the 3D viewer
+  useEffect(() => {
+    onScreenRectRef.current = props.onScreenRect;
+  }, [props.onScreenRect]);
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- cancels active 3D touch/orbit and snaps front-facing when agent locks device control
+  useEffect(() => {
+    lockedRef.current = props.locked === true;
+    if (props.locked) {
+      interactionRef.current?.end();
+      viewerRef.current?.resetPose();
+    }
+  }, [props.locked]);
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- pushes the fold angle into the imperative 3D phone viewer
   useEffect(() => {
@@ -67,13 +86,17 @@ export function DevicePhoneViewport(props: {
                 source,
                 onUnavailable,
                 onModelError: (cause) => console.warn("Device 3D asset could not load", cause),
+                onScreenRect: (rect) => onScreenRectRef.current?.(rect),
                 profile: profileRef.current,
                 model: modelRef.current,
                 accessory: accessoryRef.current,
                 foldAngle: foldAngleRef.current,
               }),
         ),
-      touch: (phase, point) => client.sendTouch(phase, point.x, point.y),
+      touch: (phase, point) => {
+        if (lockedRef.current) return;
+        client.sendTouch(phase, point.x, point.y);
+      },
       viewerRef,
       interactionRef,
       onInputCancel,
@@ -106,16 +129,20 @@ export function DevicePhoneViewport(props: {
           aria-label={gt(
             "Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn.",
           )}
-          className="size-full touch-none"
+          className={cn("size-full touch-none", props.locked && "pointer-events-none")}
           onPointerDown={(event) => {
-            if (event.button !== 0) return;
+            if (props.locked || event.button !== 0) return;
             if (!interactionRef.current?.begin(event.pointerId, point(event), event.altKey)) return;
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
             (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
           }}
-          onPointerMove={(event) => interactionRef.current?.move(event.pointerId, point(event))}
+          onPointerMove={(event) => {
+            if (props.locked) return;
+            interactionRef.current?.move(event.pointerId, point(event));
+          }}
           onPointerUp={(event) => {
+            if (props.locked) return;
             interactionRef.current?.move(event.pointerId, point(event));
             interactionRef.current?.end(event.pointerId);
           }}

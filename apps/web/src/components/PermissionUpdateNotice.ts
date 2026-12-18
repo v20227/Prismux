@@ -47,13 +47,14 @@ function showPermissionNotice(
     toastManager.close(id);
   };
   const id = toastManager.add({
+    type: "warning",
     title: m(msg("Permissions have changed for {label}", { label })),
     description: m(
       msg(
         "This connection still uses the old permissions, so some actions may no longer be available. Pair again using a new link with the permissions you need.",
       ),
     ),
-    timeout: 0,
+    timeout: 6_000,
     onClose: persistDismissal,
     actionProps: {
       children: m(msg("Open Sharing & access")),

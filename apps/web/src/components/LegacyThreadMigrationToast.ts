@@ -28,7 +28,6 @@ export function startLegacyThreadMigrationToast(): () => void {
               },
             ),
           ),
-          timeout: 0,
         });
         return;
       }

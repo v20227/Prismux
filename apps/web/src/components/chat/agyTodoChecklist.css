@@ -101,30 +101,52 @@
   animation: pmx-todo-check-draw 260ms cubic-bezier(0.32, 0.72, 0, 1) 40ms both;
 }
 
-/* ── Continuous Expand / Collapse Container & Inner Card Motion ── */
+/* ── Smooth Preview Snippet Transition inside Toggle Pill (zero frame-0 width snap) ── */
+.pmx-todo-preview-snippet {
+  display: inline-block;
+  vertical-align: middle;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pmx-todo-preview-snippet[data-visible="true"] {
+  max-width: 24rem;
+  opacity: 1;
+  margin-left: 0.25rem;
+}
+
+.pmx-todo-preview-snippet[data-visible="false"] {
+  max-width: 0;
+  opacity: 0;
+  margin-left: 0;
+  pointer-events: none;
+}
+
+/* ── Continuous Expand / Collapse Container & Synchronized Inner Card Motion ── */
 .pmx-todo-disclosure {
   display: grid;
+  contain: layout style;
   transition:
-    grid-template-rows 260ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
 }
 
 .pmx-todo-disclosure[data-disclosure-panel="open"] {
   grid-template-rows: 1fr;
-  opacity: 1;
   visibility: visible;
 }
 
 .pmx-todo-disclosure[data-disclosure-panel="closed"] {
   grid-template-rows: 0fr;
-  opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition:
-    grid-template-rows 260ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    visibility 0s linear 260ms;
+    grid-template-rows 190ms cubic-bezier(0.4, 0, 0.2, 1),
+    visibility 0s linear 190ms;
 }
 
 /* Pause descendant infinite spin animations completely while collapsed */
@@ -136,16 +158,25 @@
 .pmx-todo-disclosure-inner {
   min-height: 0;
   overflow: hidden;
-  transition: transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
+  contain: layout style;
   transform-origin: top center;
+  will-change: transform, opacity;
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pmx-todo-disclosure[data-disclosure-panel="open"] .pmx-todo-disclosure-inner {
-  transform: none;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
 }
 
 .pmx-todo-disclosure[data-disclosure-panel="closed"] .pmx-todo-disclosure-inner {
-  transform: translate3d(0, -6px, 0);
+  opacity: 0;
+  transform: translate3d(0, -4px, 0) scale(0.992);
+  transition:
+    opacity 190ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 190ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* Subtle active row accent glow */
@@ -205,13 +236,18 @@
     animation: none;
   }
 
+  .pmx-todo-preview-snippet {
+    transition: none;
+  }
+
   .pmx-todo-disclosure {
-    transition: opacity 150ms ease;
+    transition: none;
   }
 
   .pmx-todo-disclosure-inner {
-    transition: none;
+    transition: opacity 150ms ease;
     transform: none !important;
+    will-change: auto;
   }
 }
 
@@ -230,11 +266,16 @@
   animation: none;
 }
 
+:root[data-pmx-reduced-motion="1"] .pmx-todo-preview-snippet {
+  transition: none;
+}
+
 :root[data-pmx-reduced-motion="1"] .pmx-todo-disclosure {
-  transition: opacity 150ms ease;
+  transition: none;
 }
 
 :root[data-pmx-reduced-motion="1"] .pmx-todo-disclosure-inner {
-  transition: none;
+  transition: opacity 150ms ease;
   transform: none !important;
+  will-change: auto;
 }

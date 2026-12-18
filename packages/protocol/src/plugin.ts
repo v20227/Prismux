@@ -61,6 +61,14 @@ export interface PluginSettingsEntrySpec {
   statusRoute?: string;
 }
 
+export type PluginPlatformOs = "win32" | "darwin" | "linux";
+
+export interface PluginPlatformSupport {
+  readonly os: readonly PluginPlatformOs[];
+  readonly summaryZh?: string;
+  readonly summaryEn?: string;
+}
+
 export interface PluginManifest {
   id: string;
   version: string;
@@ -71,6 +79,7 @@ export interface PluginManifest {
   modelVisible: boolean;
   behaviors?: PluginBehaviors;
   settingsEntry?: PluginSettingsEntrySpec;
+  platformSupport?: PluginPlatformSupport;
 }
 
 export interface PluginPackageEngines {
@@ -91,6 +100,7 @@ export interface OfficialPluginCatalogEntry {
   sha256: string | null;
   bytes?: number | null;
   status: PluginCatalogStatus;
+  platformSupport?: PluginPlatformSupport;
   downloadUrl?: string;
   downloadUrls?: string[];
 }

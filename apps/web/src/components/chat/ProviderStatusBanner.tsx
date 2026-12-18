@@ -16,6 +16,9 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { isProviderConfirmedNotInstalled } from "../settings/providerStatus";
+import { toastManager } from "../ui/toast";
+import { TOAST_DEFAULT_TTL_MS } from "../ui/toastLifecycle";
+import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 function getIncompatibleVersion(status: ServerProvider) {
   const compatibility = status.compatibilityAdvisory;
@@ -99,6 +102,173 @@ export function hasProviderSetup(status: ServerProvider): boolean {
     status.setup?.canAuthenticate === true ||
     status.setup?.canInstall === true
   );
+}
+
+/**
+ * Classifies whether a provider status genuinely blocks sending prompts
+ * (not installed, unauthenticated, broken CLI version, or hard error).
+ * Blocking statuses anchor inline above the composer (`ComposerBannerStack`);
+ * non-blocking warnings route to the 6s bottom-right notification center.
+ */
+export function isBlockingProviderStatus(status: ServerProvider | null): boolean {
+  if (!status || getProviderStatusBannerKey(status) === null) return false;
+  if (isProviderConfirmedNotInstalled(status)) return true;
+  if (status.auth.status === "unauthenticated") return true;
+  if (status.compatibilityAdvisory?.status === "broken") return true;
+  return status.status === "error";
+}
+
+function ProviderComposerRefreshButton({
+  environmentId,
+  instanceId,
+  providerName,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly providerName: string;
+}) {
+  const gt = useGT();
+  const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    label: "Refresh provider status",
+  });
+  const refreshingRef = useRef(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (!canRefresh || refreshingRef.current) return;
+    refreshingRef.current = true;
+    setIsRefreshing(true);
+    await refreshProviders({
+      environmentId,
+      input: { instanceId, refreshModels: true },
+    });
+    refreshingRef.current = false;
+    setIsRefreshing(false);
+  };
+
+  return (
+    <Button
+      aria-label={gt("Refresh {provider} provider status", { provider: providerName })}
+      disabled={!canRefresh || isRefreshing}
+      onClick={() => void handleRefresh()}
+      size="xs"
+      variant="outline"
+    >
+      <RefreshIcon />
+      {isRefreshing ? gt("Refreshing...") : gt("Refresh")}
+    </Button>
+  );
+}
+
+/**
+ * Builds an inline `ComposerBannerStackItem` for a blocking provider status
+ * (uninstalled, unauthenticated, broken version, or error).
+ */
+export function buildBlockingProviderComposerBannerItem(input: {
+  readonly environmentId: EnvironmentId;
+  readonly status: ServerProvider;
+  readonly onDismiss: () => void;
+  readonly onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
+  readonly resolve?: MessageResolver;
+}): ComposerBannerStackItem {
+  const resolve = input.resolve ?? m;
+  const { status } = input;
+  const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
+  const incompatible = getIncompatibleVersion(status);
+  const title = isUnauthenticated
+    ? resolve(msg("{provider} is unauthenticated", { provider: providerName }))
+    : incompatible
+      ? incompatible.status === "broken"
+        ? resolve(
+            msg("{provider} {version} is known to be broken", {
+              provider: providerName,
+              version: status.version ?? "",
+            }),
+          )
+        : resolve(
+            msg("{provider} {version} is unsupported", {
+              provider: providerName,
+              version: status.version ?? "",
+            }),
+          )
+      : resolve(msg("{provider} provider status", { provider: providerName }));
+  const message = incompatible?.message ?? getProviderStatusMessage(status, resolve);
+
+  return {
+    id: `provider-status:${status.instanceId}`,
+    variant: "error",
+    group: "attention",
+    icon: <InfoIcon />,
+    title,
+    description: message,
+    actions: (
+      <>
+        {input.onOpenProviderSetup && hasProviderSetup(status) ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => input.onOpenProviderSetup?.(status.instanceId)}
+          >
+            {resolve(msg("Open provider setup"))}
+          </Button>
+        ) : null}
+        <ProviderComposerRefreshButton
+          environmentId={input.environmentId}
+          instanceId={status.instanceId}
+          providerName={providerName}
+        />
+      </>
+    ),
+    onDismiss: input.onDismiss,
+  };
+}
+
+/**
+ * Surfaces a non-blocking provider warning through the unified 6s bottom-right notification center.
+ */
+export function pushNonBlockingProviderWarningToast(input: {
+  readonly dismissalKey: string;
+  readonly status: ServerProvider;
+  readonly onDismiss: () => void;
+  readonly onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
+  readonly resolve?: MessageResolver;
+}): string {
+  const resolve = input.resolve ?? m;
+  const { status } = input;
+  const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const incompatible = getIncompatibleVersion(status);
+  const title = incompatible
+    ? resolve(
+        msg("{provider} {version} is unsupported", {
+          provider: providerName,
+          version: status.version ?? "",
+        }),
+      )
+    : resolve(msg("{provider} provider status", { provider: providerName }));
+  const message = incompatible?.message ?? getProviderStatusMessage(status, resolve);
+
+  return toastManager.add({
+    type: "warning",
+    title,
+    description: message,
+    timeout: TOAST_DEFAULT_TTL_MS.warning,
+    ...(input.onOpenProviderSetup && hasProviderSetup(status)
+      ? {
+          actionProps: {
+            children: resolve(msg("Open provider setup")),
+            onClick: () => input.onOpenProviderSetup?.(status.instanceId),
+          },
+        }
+      : {}),
+    data: {
+      category: "warning",
+      dedupeKey: `provider-warning:${input.dismissalKey}`,
+      actionLayout: "stacked-end",
+      onClose: input.onDismiss,
+    },
+  });
 }
 
 /** Components pass `useMessages()` so the message follows a language switch. */

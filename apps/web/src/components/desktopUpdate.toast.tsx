@@ -1,11 +1,6 @@
-import type { DesktopBridge, DesktopUpdateState } from "@prismux/core-contracts";
-import { msg, T } from "gt-react";
-import { ArrowRightIcon } from "lucide-react";
+import type { DesktopBridge } from "@prismux/core-contracts";
+import { msg } from "gt-react";
 
-import {
-  getDesktopUpdateDownloadedVersion,
-  getDesktopUpdateReleaseUrl,
-} from "./desktopUpdate.logic";
 import { m } from "../i18n/messages";
 import { toastManager } from "./ui/toast";
 
@@ -19,46 +14,4 @@ export async function openDesktopUpdateReleaseNotes(
     if (shell && (await shell.openExternal(releaseUrl))) return;
   } catch {}
   toastManager.add({ type: "error", title: m(msg("Unable to open release notes")) });
-}
-
-function ReleaseNotesLink({
-  shell,
-  releaseUrl,
-}: {
-  shell: DesktopUpdateShell;
-  releaseUrl: string;
-}) {
-  return (
-    <button
-      className="ml-2 inline cursor-pointer text-muted-foreground underline decoration-dotted underline-offset-4 transition-colors hover:text-foreground"
-      onClick={() => {
-        void openDesktopUpdateReleaseNotes(shell, releaseUrl);
-      }}
-      type="button"
-    >
-      <T>Read more</T>
-      <ArrowRightIcon
-        aria-hidden
-        className="ml-1 inline size-3 -rotate-45 align-[-0.125em]"
-        strokeWidth={2.25}
-      />
-    </button>
-  );
-}
-
-export function showDesktopUpdateDownloadedToast(
-  shell: DesktopUpdateShell,
-  state: DesktopUpdateState,
-): void {
-  const releaseUrl = getDesktopUpdateReleaseUrl(getDesktopUpdateDownloadedVersion(state));
-  toastManager.add({
-    type: "success",
-    title: m(msg("Update downloaded")),
-    description: (
-      <>
-        <T>Restart the app from the update button to install it.</T>
-        {releaseUrl ? <ReleaseNotesLink releaseUrl={releaseUrl} shell={shell} /> : null}
-      </>
-    ),
-  });
 }

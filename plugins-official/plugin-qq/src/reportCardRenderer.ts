@@ -1189,11 +1189,16 @@ function execFilePromise(
   });
 }
 
-function findHeadlessBrowserExecutable(): string | null {
-  const envOverride = process.env["PRISMUX_HEADLESS_BROWSER"]?.trim();
-  if (envOverride && existsSync(envOverride)) {
-    return envOverride;
-  }
+function findHeadlessBrowserExecutables(): string[] {
+  const result: string[] = [];
+  const pushIfExists = (p: string | undefined) => {
+    const trimmed = p?.trim();
+    if (trimmed && existsSync(trimmed) && !result.includes(trimmed)) {
+      result.push(trimmed);
+    }
+  };
+  pushIfExists(process.env["PRISMUX_HEADLESS_BROWSER"]);
+  pushIfExists(process.env["EDGE_BINARY"]);
   const candidates =
     process.platform === "win32"
       ? [
@@ -1216,9 +1221,9 @@ function findHeadlessBrowserExecutable(): string | null {
           ];
 
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    pushIfExists(candidate);
   }
-  return null;
+  return result;
 }
 
 function readPngDimensions(buf: Buffer): { readonly widthPx?: number; readonly heightPx?: number } {
@@ -1512,57 +1517,61 @@ async function renderHtmlDocumentToPng(
   estimatedHeight: number,
   timeoutMs: number,
 ): Promise<ReportCardRenderResult | null> {
-  const browser = findHeadlessBrowserExecutable();
-  if (!browser) return null;
+  const browsers = findHeadlessBrowserExecutables();
+  if (browsers.length === 0) return null;
 
   const htmlPath = join(workDir, "card.html");
-  const profileDir = join(workDir, "browser-profile");
   writeFileSync(htmlPath, htmlDocument, "utf8");
 
-  // 1. Primary: Exact DOM-measured height via Chromium/Edge CDP (2x Retina, zero clipping, zero empty void)
-  const cdpResult = await renderHtmlWithChromiumCdp(
-    browser,
-    htmlPath,
-    profileDir,
-    widthDip,
-    timeoutMs,
-  );
-  if (cdpResult?.ok) {
-    return cdpResult;
-  }
+  for (let idx = 0; idx < browsers.length; idx += 1) {
+    const browser = browsers[idx]!;
+    const profileDir = join(workDir, `browser-profile-${idx}`);
 
-  // 2. Fallback: Single-shot `--headless=new --screenshot`
-  const pngPath = join(workDir, "card.png");
-  try {
-    await execFilePromise(
+    // 1. Primary: Exact DOM-measured height via Chromium/Edge CDP (2x Retina, zero clipping, zero empty void)
+    const cdpResult = await renderHtmlWithChromiumCdp(
       browser,
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--hide-scrollbars",
-        "--force-device-scale-factor=2",
-        `--window-size=${widthDip},${estimatedHeight}`,
-        `--screenshot=${pngPath}`,
-        `file:///${htmlPath.replaceAll("\\", "/").replace(/^\/+/, "")}`,
-      ],
+      htmlPath,
+      profileDir,
+      widthDip,
       timeoutMs,
     );
-    if (existsSync(pngPath)) {
-      const buf = readFileSync(pngPath);
-      if (buf.length > 64) {
-        const dims = readPngDimensions(buf);
-        return {
-          ok: true,
-          pngBase64: buf.toString("base64"),
-          ...(dims.widthPx ? { widthPx: dims.widthPx } : {}),
-          ...(dims.heightPx ? { heightPx: dims.heightPx } : {}),
-          engine: "chromium",
-        };
-      }
+    if (cdpResult?.ok) {
+      return cdpResult;
     }
-  } catch {
-    // Fall through to WPF fallback on Windows if available.
+
+    // 2. Fallback: Single-shot `--headless=new --screenshot`
+    const pngPath = join(workDir, `card-${idx}.png`);
+    try {
+      await execFilePromise(
+        browser,
+        [
+          "--headless=new",
+          "--disable-gpu",
+          "--no-sandbox",
+          "--hide-scrollbars",
+          "--force-device-scale-factor=2",
+          `--window-size=${widthDip},${estimatedHeight}`,
+          `--screenshot=${pngPath}`,
+          `file:///${htmlPath.replaceAll("\\", "/").replace(/^\/+/, "")}`,
+        ],
+        timeoutMs,
+      );
+      if (existsSync(pngPath)) {
+        const buf = readFileSync(pngPath);
+        if (buf.length > 64) {
+          const dims = readPngDimensions(buf);
+          return {
+            ok: true,
+            pngBase64: buf.toString("base64"),
+            ...(dims.widthPx ? { widthPx: dims.widthPx } : {}),
+            ...(dims.heightPx ? { heightPx: dims.heightPx } : {}),
+            engine: "chromium",
+          };
+        }
+      }
+    } catch {
+      // Try next browser candidate or fall through to WPF fallback on Windows if available.
+    }
   }
   return null;
 }

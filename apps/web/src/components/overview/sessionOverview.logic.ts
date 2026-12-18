@@ -722,12 +722,34 @@ export function resolveOverviewDiffStats(input: {
     | null
     | undefined;
   readonly modifiedFiles?: ReadonlyArray<OverviewModifiedFileItem> | undefined;
+  readonly projection?: OrchestrationV2ThreadProjection | null | undefined;
 }): { readonly insertions: number; readonly deletions: number; readonly fileCount: number } {
-  const fileCount =
-    input.modifiedFiles?.length ??
-    input.diffStats?.files?.length ??
-    input.gitStatus?.workingTree.files.length ??
-    0;
+  let maxCheckpointAdditions = 0;
+  let maxCheckpointDeletions = 0;
+  let maxCheckpointFileCount = 0;
+  for (const checkpoint of input.projection?.checkpoints ?? []) {
+    if (checkpoint.filesTotal) {
+      maxCheckpointAdditions = Math.max(
+        maxCheckpointAdditions,
+        clampNonNegativeInt(checkpoint.filesTotal.additions),
+      );
+      maxCheckpointDeletions = Math.max(
+        maxCheckpointDeletions,
+        clampNonNegativeInt(checkpoint.filesTotal.deletions),
+      );
+      maxCheckpointFileCount = Math.max(
+        maxCheckpointFileCount,
+        clampNonNegativeInt(checkpoint.filesTotal.count),
+      );
+    }
+  }
+
+  const fileCount = Math.max(
+    input.modifiedFiles?.length ?? 0,
+    input.diffStats?.files?.length ?? 0,
+    input.gitStatus?.workingTree.files.length ?? 0,
+    maxCheckpointFileCount,
+  );
 
   if (input.diffStats) {
     return {
@@ -749,17 +771,18 @@ export function resolveOverviewDiffStats(input: {
   }
 
   if (input.gitStatus) {
+    // `branchChanges` (`git diff --numstat <mergeBase>`) covers committed + tracked working-tree
+    // changes relative to merge-base, while `workingTree` also counts untracked files. Taking the
+    // max prevents small working-tree edits from shrinking branch totals AND prevents untracked
+    // files from being hidden by smaller branch totals; `{0, 0}` falls through to session checkpoints.
+    const branchIns = clampNonNegativeInt(input.gitStatus.branchChanges?.insertions);
+    const branchDel = clampNonNegativeInt(input.gitStatus.branchChanges?.deletions);
     const wtIns = clampNonNegativeInt(input.gitStatus.workingTree.insertions);
     const wtDel = clampNonNegativeInt(input.gitStatus.workingTree.deletions);
-    if (wtIns > 0 || wtDel > 0) {
-      return { insertions: wtIns, deletions: wtDel, fileCount };
-    }
-    if (input.gitStatus.branchChanges) {
-      return {
-        insertions: clampNonNegativeInt(input.gitStatus.branchChanges.insertions),
-        deletions: clampNonNegativeInt(input.gitStatus.branchChanges.deletions),
-        fileCount,
-      };
+    const liveIns = Math.max(branchIns, wtIns);
+    const liveDel = Math.max(branchDel, wtDel);
+    if (liveIns > 0 || liveDel > 0) {
+      return { insertions: liveIns, deletions: liveDel, fileCount };
     }
   }
 
@@ -771,8 +794,8 @@ export function resolveOverviewDiffStats(input: {
     { insertions: 0, deletions: 0 },
   );
   return {
-    insertions: summed.insertions,
-    deletions: summed.deletions,
+    insertions: Math.max(summed.insertions, maxCheckpointAdditions),
+    deletions: Math.max(summed.deletions, maxCheckpointDeletions),
     fileCount,
   };
 }

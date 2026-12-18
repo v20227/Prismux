@@ -148,7 +148,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
 
   return (
     <div
-      className="@container/changed-files pmx-step-card pmx-changed-files-card mt-4 rounded-xl text-foreground shadow-xs"
+      className="@container/changed-files pmx-changed-files-bar pmx-changed-files-card mt-2.5 rounded-xl text-foreground"
       data-changed-files-state={cardCollapsed ? "collapsed" : "tree"}
     >
       <div
@@ -215,15 +215,16 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
                 <Button
                   type="button"
                   size="xs"
-                  variant="ghost-muted"
-                  aria-label={gt("Open diff")}
+                  variant="outline"
+                  aria-label={gt("Review")}
+                  data-changed-files-review-button=""
                   onClick={() => onOpenTurnDiff(runId, firstFilePath)}
                 />
               }
             >
-              <FileDiffIcon className="size-3" />
-              <span className="hidden @[24rem]/changed-files:inline">
-                <T>Open diff</T>
+              <FileDiffIcon className="size-3.5" />
+              <span>
+                <T>Review</T>
               </span>
             </TooltipTrigger>
             <TooltipPopup side="top">

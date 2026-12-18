@@ -4,6 +4,7 @@ import type * as EffectAcpSchema from "@prismux/effect-acp/compat";
 import * as AcpWireSchema from "@prismux/effect-acp/schema-v1";
 
 import {
+  extractAntigravityProposedPlanMarkdown,
   extractAntigravityUserInputQuestion,
   antigravityApprovalOptions,
   antigravitySubagentOutput,
@@ -725,5 +726,60 @@ describe("Antigravity served reads", () => {
       toolCallId: "call_current",
       status: "completed",
     });
+  });
+});
+
+describe("extractAntigravityProposedPlanMarkdown", () => {
+  it("extracts executable plan markdown from RequestFeedback artifact writes and implementation_plan.md", () => {
+    const planMd = "# Refactor Auth\n\n## Steps\n1. Add token refresh\n2. Add regression tests";
+    expect(
+      extractAntigravityProposedPlanMarkdown({
+        toolCallId: "plan-artifact-1",
+        kind: "edit",
+        status: "completed",
+        title: "Running write_file",
+        data: {
+          rawInput: {
+            Path: "C:/Users/Fish/.gemini/antigravity/brain/conv-1/plan.md",
+            Content: planMd,
+            ArtifactMetadata: {
+              RequestFeedback: true,
+              UserFacing: true,
+              Summary: "Implementation plan",
+            },
+          },
+        },
+      }),
+    ).toBe(planMd);
+
+    expect(
+      extractAntigravityProposedPlanMarkdown({
+        toolCallId: "plan-artifact-2",
+        kind: "edit",
+        status: "completed",
+        title: "Running write_to_file",
+        data: {
+          rawInput: {
+            TargetFile: "/tmp/brain/conv-1/implementation_plan.md",
+            CodeContent: planMd,
+          },
+        },
+      }),
+    ).toBe(planMd);
+
+    expect(
+      extractAntigravityProposedPlanMarkdown({
+        toolCallId: "normal-file-write",
+        kind: "edit",
+        status: "completed",
+        title: "Running write_file",
+        data: {
+          rawInput: {
+            Path: "/workspace/src/index.ts",
+            Content: "export const ok = true;",
+          },
+        },
+      }),
+    ).toBeUndefined();
   });
 });

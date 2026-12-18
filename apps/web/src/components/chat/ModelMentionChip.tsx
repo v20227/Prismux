@@ -7,8 +7,10 @@ import { Atom } from "effect/reactivity";
 import { brandProviderInstanceEntries, deriveProviderInstanceEntries } from "~/providerInstances";
 import { serverEnvironment } from "~/state/server";
 import { contextChipAccentWithHueOf } from "~/themePalette";
+import { AgentBrandLogo } from "~/prismux/agentBrand";
 import { ContextChipPopover } from "../contextChipParts";
 import { ProviderInstanceIcon, providerLogoColor } from "./ProviderInstanceIcon";
+import { resolveModelRowBrandId } from "./ProviderModelPicker.logic";
 import { getDisplayModelName } from "./providerIconUtils";
 
 interface ModelMentionPresentation {
@@ -99,20 +101,33 @@ export function ModelMentionChip(props: {
   );
   if (!presentation) return props.source;
   const accent = logoAccent(presentation.driverKind);
+  const brandId = resolveModelRowBrandId({
+    slug: props.model,
+    name: presentation.label,
+  });
   return (
     <ContextChipPopover
       kind="neutral"
       accent={accent}
       icon={
-        <ProviderInstanceIcon
-          driverKind={presentation.driverKind}
-          displayName={presentation.providerDisplayName}
-          instanceId={props.instanceId}
-          acpRegistryAgentId={presentation.acpRegistryAgentId}
-          acpRegistryIconUrl={presentation.acpRegistryIconUrl}
-          className="z-auto"
-          iconClassName="size-[1em]"
-        />
+        brandId !== null ? (
+          <AgentBrandLogo
+            provider={brandId}
+            size={14}
+            className="z-auto shrink-0"
+            iconClassName="size-[1em] text-foreground"
+          />
+        ) : (
+          <ProviderInstanceIcon
+            driverKind={presentation.driverKind}
+            displayName={presentation.providerDisplayName}
+            instanceId={props.instanceId}
+            acpRegistryAgentId={presentation.acpRegistryAgentId}
+            acpRegistryIconUrl={presentation.acpRegistryIconUrl}
+            className="z-auto"
+            iconClassName="size-[1em]"
+          />
+        )
       }
       label={presentation.label}
       accessibleLabel={gt("Model {label}", { label: presentation.label })}

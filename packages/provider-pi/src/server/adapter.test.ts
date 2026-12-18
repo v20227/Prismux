@@ -5060,6 +5060,140 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "forwards custom instructions in compactThread and syncs providerThread contextUsage from RPC compact response",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const initialProviderThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const providerThreadWithStaleUsage = {
+          ...initialProviderThread,
+          contextUsage: { usedTokens: 150_000, maxTokens: 200_000 },
+        };
+        const appThread = yield* makeAppThread("default", THREAD_ID);
+        assert.isDefined(runtime.compactThread);
+        yield* runtime.compactThread!({
+          threadId: THREAD_ID,
+          runId: RunId.make("run:thread-pi-test:compact-custom"),
+          attemptId: RunAttemptId.make("attempt:thread-pi-test:compact-custom:1"),
+          rootNodeId: NodeId.make("node:thread-pi-test:compact-custom:root"),
+          providerThread: providerThreadWithStaleUsage,
+          providerTurnOrdinal: 2,
+          runOrdinal: 2,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          appThread,
+          message: {
+            messageId: "message:thread-pi-test:compact-custom" as never,
+            text: "/compact keep the architecture decisions",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        const compact = yield* fake.takeRequest("compact");
+        assert.equal(compact["customInstructions"], "keep the architecture decisions");
+        fake.queueState({ isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+        fake.queueStats({
+          contextUsage: { tokens: null, contextWindow: 200_000, percent: null },
+        });
+        yield* fake.emit({
+          type: "response",
+          command: "compact",
+          success: true,
+          data: {
+            summary: "Kept architecture decisions",
+            tokensBefore: 150_000,
+            estimatedTokensAfter: 14_000,
+          },
+        });
+        const compactionItem = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "compaction" &&
+            event.turnItem.status === "completed",
+        );
+        assert.equal(
+          compactionItem.type === "turn_item.updated" &&
+            compactionItem.turnItem.type === "compaction"
+            ? compactionItem.turnItem.afterTokenCount
+            : undefined,
+          14_000,
+        );
+        const settledThread = yield* takeEvent(
+          (event) =>
+            event.type === "provider_thread.updated" &&
+            event.providerThread.status === "idle" &&
+            event.providerThread.lastRunOrdinal === 2,
+        );
+        assert.deepEqual(
+          settledThread.type === "provider_thread.updated"
+            ? settledThread.providerThread.contextUsage
+            : undefined,
+          { usedTokens: 14_000, maxTokens: 200_000 },
+        );
+        const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "clears stale providerThread contextUsage when Pi compaction finishes without afterTokenCount",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const initialProviderThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const providerThreadWithStaleUsage = {
+          ...initialProviderThread,
+          contextUsage: { usedTokens: 160_000, maxTokens: 200_000 },
+        };
+        yield* startTurn(runtime, providerThreadWithStaleUsage, "default", [], "/compact");
+        yield* fake.takeRequest("compact");
+        yield* fake.emit({ type: "compaction_start", reason: "manual" });
+        fake.queueState({ isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+        fake.queueStats({
+          contextUsage: { tokens: null, contextWindow: 200_000, percent: null },
+        });
+        yield* fake.emit({
+          type: "compaction_end",
+          reason: "manual",
+          result: { summary: "Compacted", tokensBefore: 160_000 },
+          aborted: false,
+          willRetry: false,
+        });
+        yield* fake.emit({ type: "response", command: "compact", success: true });
+        yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "compaction" &&
+            event.turnItem.status === "completed",
+        );
+        const settledThread = yield* takeEvent(
+          (event) =>
+            event.type === "provider_thread.updated" &&
+            event.providerThread.status === "idle" &&
+            event.providerThread.lastRunOrdinal === 1,
+        );
+        assert.isNull(
+          settledThread.type === "provider_thread.updated"
+            ? settledThread.providerThread.contextUsage
+            : undefined,
+        );
+        const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { toolName: "bash", exitCode: 0, legacy: false },
     { toolName: "powershell", exitCode: 2, legacy: false },

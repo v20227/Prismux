@@ -34,7 +34,6 @@ function recordEffect(action: string) {
   state.completed.resolve();
 }
 
-vi.mock("../components/CustomSnoozeHost", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useCallback: (callback: unknown) => callback,
@@ -99,12 +98,6 @@ vi.mock("../components/ui/toast", () => ({
   stackedThreadToast: (toast: unknown) => toast,
   toastManager: { add: () => state.completed.resolve() },
 }));
-vi.mock("../components/Sidebar.snooze", () => ({
-  resolveSnoozePresets: () => [
-    { id: "hour", label: "In 1 hour", whenLabel: "3 PM", snoozedUntil: "2099-01-01T00:00:00Z" },
-  ],
-  snoozeWakeDescription: () => "later",
-}));
 vi.mock("./useCopyToClipboard", () => ({
   useCopyToClipboard: () => ({ copyToClipboard: () => recordEffect("copy") }),
 }));
@@ -127,8 +120,6 @@ vi.mock("./useThreadActions", () => ({
         "markThreadUnread",
         "settleThread",
         "unsettleThread",
-        "snoozeThread",
-        "unsnoozeThread",
         "pinThread",
         "confirmAndUnpinThread",
         "archiveThread",

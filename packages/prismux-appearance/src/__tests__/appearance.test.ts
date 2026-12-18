@@ -81,6 +81,8 @@ import {
   InlineAppearanceStudio,
   type InlineAppearanceStudioProps,
 } from "../InlineAppearanceStudio.js";
+import { InlineExtensionsStudio } from "../InlineExtensionsStudio.js";
+import { DEFAULT_SEASONAL_ATMOSPHERE_CONFIG, SeasonalAtmosphereCard } from "../seasonal/index.js";
 import {
   BootSplashCard,
   LiquidGlassCard,
@@ -164,6 +166,7 @@ import {
   REASONING_RUNNER_SPRITES,
   computeReasoningEffortFillScale,
   computeReasoningEffortFillWidth,
+  computeReasoningEffortScaleTickRatio,
   computeReasoningEffortStopPercent,
   computeReasoningEffortStopProgress,
   computeReasoningEffortThumbAnchorX,
@@ -186,6 +189,7 @@ import {
   loadReasoningRunnerSprite,
   normalizeDeepSeekDefaultRunner,
   normalizeReasoningEffortOptions,
+  preloadReasoningRunnerSprites,
   resolveEffortStopIndex,
   resolveReasoningEffortContinuousIndexFromPointer,
   resolveReasoningEffortStopIndexFromPointer,
@@ -2693,11 +2697,10 @@ describe("Unified 5-zone liquid-glass architecture (shellFrame + rightSidebar), 
     assert.equal(typeof GlassZoneConfigurator, "function");
     // Compile-time verification of InlineAppearanceStudioProps contract without requiring optional peer react-dom at node:test runtime.
     const _studioContractCheck: Partial<InlineAppearanceStudioProps> = {
-      backLabel: "返回壁纸",
-      title: "外观与玻璃",
-      fullSettingsLabel: "打开完整外观设置 ↗",
+      systemAccent: "#5e9bff",
+      className: "custom-inline-studio",
     };
-    assert.equal(_studioContractCheck.title, "外观与玻璃");
+    assert.equal(_studioContractCheck.systemAccent, "#5e9bff");
 
     const here = path.dirname(fileURLToPath(import.meta.url));
     const indexSource = fs.readFileSync(path.resolve(here, "../index.js"), "utf8");
@@ -6000,7 +6003,6 @@ describe("Light, Dark & Liquid Glass accent color propagation & WCAG contrast", 
       createElement(InlineAppearanceStudio, {
         config: customConfig,
         onChange: noop,
-        thinkingGifUrls: urls,
       }),
     );
 
@@ -6081,6 +6083,16 @@ describe("Light, Dark & Liquid Glass accent color propagation & WCAG contrast", 
       fullGlassHtml.includes("底图压暗"),
       false,
       "LiquidGlassCard must not render redundant 底图压暗 slider",
+    );
+    assert.equal(
+      fullGlassHtml.includes("全局继承基准与思考块"),
+      false,
+      "LiquidGlassCard must not render superseded legacy 全局继承基准与思考块 drawer",
+    );
+    assert.equal(
+      fullGlassHtml.includes("data-pmx-per-surface-toggle"),
+      false,
+      "LiquidGlassCard must not render hollow data-pmx-per-surface-toggle button",
     );
 
     // Verify .wb-theme export/import strips non-portable binary/revision fields while keeping portable preferences
@@ -6541,5 +6553,146 @@ describe("Light, Dark & Liquid Glass accent color propagation & WCAG contrast", 
     assert.ok(denseHtml.includes('data-pmx-re-dense="1"'));
     assert.ok(denseHtml.includes("Persistent"));
     assert.ok(denseHtml.includes("Persist"));
+  });
+
+  it("exposes preloadReasoningRunnerSprites and GPU-composited multi-character handoff morph CSS", () => {
+    assert.equal(typeof preloadReasoningRunnerSprites, "function");
+    // Safe no-op / clean completion with empty or mixed targets
+    preloadReasoningRunnerSprites([
+      { modelId: "gpt-5.4", provider: "codex" },
+      { modelId: "claude-opus-4-6", provider: "claudeAgent" },
+      { modelId: "gemini-3-pro", provider: "antigravity" },
+    ]);
+
+    const cardsCss = fs.readFileSync(
+      new URL("../../src/styles/appearance-cards.css", import.meta.url),
+      "utf8",
+    );
+    assert.ok(cardsCss.includes(".pmx-re-runner-viewport"));
+    assert.ok(cardsCss.includes(".pmx-re-runner-morph"));
+    assert.ok(cardsCss.includes("@keyframes pmx-re-runner-handoff"));
+  });
+
+  it("renders non-interactive Monolith Console scale ticks at mathematically equidistant ratios", () => {
+    for (const count of [2, 3, 5, 8]) {
+      const ratios = Array.from({ length: count }, (_, idx) =>
+        computeReasoningEffortScaleTickRatio(idx, count),
+      );
+      assert.equal(ratios[0], 0);
+      assert.equal(ratios[count - 1], 1);
+      const expectedStep = 1 / (count - 1);
+      for (let i = 1; i < count; i += 1) {
+        assert.ok(
+          Math.abs(ratios[i]! - ratios[i - 1]! - expectedStep) < 1e-12,
+          `count=${count} gap[${i}] must equal ${expectedStep}`,
+        );
+      }
+    }
+    assert.equal(computeReasoningEffortScaleTickRatio(0, 1), 0.5);
+
+    const html = renderToStaticMarkup(
+      createElement(PrismuxReasoningEffortSlider, {
+        options: [
+          { value: "low", label: "Low", accentColorDark: "#38bdf8", accentColorLight: "#0284c7" },
+          { value: "med", label: "Med", accentColorDark: "#34d399", accentColorLight: "#059669" },
+          { value: "high", label: "High", accentColorDark: "#818cf8", accentColorLight: "#4f46e5" },
+          { value: "max", label: "Max", accentColorDark: "#fbbf24", accentColorLight: "#d97706" },
+          {
+            value: "ultra",
+            label: "Ultra",
+            accentColorDark: "#fb7185",
+            accentColorLight: "#e11d48",
+          },
+        ],
+        value: "max",
+        onChange: () => {},
+        modelId: "gpt-6.3-astra",
+        provider: "codex",
+        label: null,
+        showStops: false,
+        showScaleTicks: true,
+        compact: true,
+      }),
+    );
+    assert.ok(html.includes('data-pmx-re-scale="1"'));
+    assert.ok(html.includes('data-pmx-re-scale-ratio="0.000000"'));
+    assert.ok(html.includes('data-pmx-re-scale-ratio="0.250000"'));
+    assert.ok(html.includes('data-pmx-re-scale-ratio="0.500000"'));
+    assert.ok(html.includes('data-pmx-re-scale-ratio="0.750000"'));
+    assert.ok(html.includes('data-pmx-re-scale-ratio="1.000000"'));
+    assert.equal(
+      html.includes("pmx-re-scale-notch"),
+      false,
+      "vertical tick notches must be removed",
+    );
+    assert.equal(html.includes("<button"), false, "scale ticks must be non-interactive");
+  });
+
+  it("hides 恢复时区自动 when already in timezone auto mode and removes redundant inline studio headers", () => {
+    const autoHtml = renderToStaticMarkup(
+      createElement(SeasonalAtmosphereCard, {
+        config: {
+          ...DEFAULT_APPEARANCE_CONFIG,
+          seasonalAtmosphere: {
+            ...DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
+            enabled: true,
+            previewOverride: null,
+          },
+        },
+        onChange: () => {},
+      }),
+    );
+    assert.equal(
+      autoHtml.includes('data-pmx-seasonal-preview="auto"'),
+      false,
+      "恢复时区自动 button must be hidden when already in timezone auto mode",
+    );
+    assert.equal(autoHtml.includes("恢复时区自动"), false);
+
+    const previewHtml = renderToStaticMarkup(
+      createElement(SeasonalAtmosphereCard, {
+        config: {
+          ...DEFAULT_APPEARANCE_CONFIG,
+          seasonalAtmosphere: {
+            ...DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
+            enabled: true,
+            previewOverride: "season:winter",
+          },
+        },
+        onChange: () => {},
+      }),
+    );
+    assert.ok(previewHtml.includes('data-pmx-seasonal-preview="auto"'));
+    assert.ok(previewHtml.includes("恢复时区自动"));
+
+    const appearanceHtml = renderToStaticMarkup(
+      createElement(InlineAppearanceStudio, {
+        config: DEFAULT_APPEARANCE_CONFIG,
+        onChange: () => {},
+      }),
+    );
+    assert.equal(appearanceHtml.includes("pmx-inline-studio__head"), false);
+    assert.equal(appearanceHtml.includes("pmx-inline-studio__foot"), false);
+    assert.equal(appearanceHtml.includes("返回壁纸"), false);
+    assert.equal(appearanceHtml.includes("打开完整外观设置"), false);
+
+    const extensionsHtml = renderToStaticMarkup(
+      createElement(InlineExtensionsStudio, {
+        config: DEFAULT_APPEARANCE_CONFIG,
+        onChange: () => {},
+      }),
+    );
+    assert.equal(extensionsHtml.includes("pmx-inline-studio__head"), false);
+    assert.equal(extensionsHtml.includes("pmx-inline-studio__foot"), false);
+    assert.equal(extensionsHtml.includes("返回壁纸"), false);
+    assert.equal(extensionsHtml.includes("季节 · Pet · 思考动图"), false);
+    assert.equal(extensionsHtml.includes("在设置中查看完整拓展"), false);
+
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const cardsCss = fs.readFileSync(path.resolve(here, "../styles/appearance-cards.css"), "utf8");
+    assert.equal(cardsCss.includes("pmx-inline-studio__head"), false);
+    assert.equal(cardsCss.includes("pmx-inline-studio__foot"), false);
+    assert.equal(cardsCss.includes("pmx-inline-back-btn"), false);
+    assert.equal(cardsCss.includes("pmx-inline-full-btn"), false);
   });
 });

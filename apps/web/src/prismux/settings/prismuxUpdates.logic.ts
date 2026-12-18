@@ -149,18 +149,20 @@ function asSourceId(value: unknown): UpdateSourceId {
 
 /**
  * Converges update channel strictly to `"stable" | "prerelease"`.
- * Legacy `"nightly"` or invalid inputs are never surfaced; `"nightly"` maps to `"prerelease"`.
+ * Defaults to `"stable"`; legacy `"nightly"` and `"beta"` map cleanly to `"prerelease"`.
  */
 export function normalizeUpdateChannel(
   rawChannel: unknown,
   includePrereleaseFallback?: unknown,
 ): DaemonUpdateChannel {
   if (rawChannel === "stable") return "stable";
-  if (rawChannel === "prerelease" || rawChannel === "nightly") return "prerelease";
+  if (rawChannel === "prerelease" || rawChannel === "beta" || rawChannel === "nightly") {
+    return "prerelease";
+  }
   if (typeof includePrereleaseFallback === "boolean") {
     return includePrereleaseFallback ? "prerelease" : "stable";
   }
-  return "prerelease";
+  return "stable";
 }
 
 /**
@@ -439,6 +441,10 @@ export function selectRecommendedUpdateAsset(
   return (
     assets.find((a) => a.kind === "setup-exe") ??
     assets.find((a) => a.kind === "split-7z-exe") ??
+    assets.find((a) => a.kind === "mac-dmg") ??
+    assets.find((a) => a.kind === "mac-zip") ??
+    assets.find((a) => a.kind === "linux-appimage") ??
+    assets.find((a) => a.kind === "linux-deb") ??
     assets.find((a) => a.kind === "portable-zip") ??
     assets[0] ??
     null

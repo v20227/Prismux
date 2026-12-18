@@ -1,26 +1,15 @@
 /* oxlint-disable prismux/no-untranslated-copy -- Prismux-native Chinese updater toast and flight overlay copy */
-import {
-  memo,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-} from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpIcon, ChevronDownIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon } from "lucide-react";
 
 import { APP_VERSION } from "../../branding";
 import { PrismuxAppIcon } from "../../components/PrismuxAppIcon";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { toastManager } from "../../components/ui/toast";
+import { TOAST_DEFAULT_TTL_MS } from "../../components/ui/toastLifecycle";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { cn } from "../../lib/utils";
-import {
-  computeBottomRightQueueLayout,
-  useBottomRightToastQueueStore,
-} from "../bottomRightToastQueue";
 import { prismuxDaemonClient, type PrismuxDaemonClient } from "../daemonClient";
 import { useOptionalPrismuxRuntime } from "../PrismuxRuntimeProvider";
 import {
@@ -337,192 +326,137 @@ function PrismuxUpdateFlyOverlay({ transition }: { readonly transition: UpdateFl
   );
 }
 
-const UPDATE_TOAST_QUEUE_ID = "prismux-update-toast";
+const UPDATE_TOAST_DOM_ID = "prismux-update-toast";
 
-function PrismuxUpdateToastCardPortal({ update }: { readonly update: UpdateCheckView }) {
-  const toastRef = useRef<HTMLDivElement>(null);
-  const [entered, setEntered] = useState(false);
-  const [mountedAt] = useState(() => Date.now());
-  const registerQueueItem = useBottomRightToastQueueStore((s) => s.register);
-  const unregisterQueueItem = useBottomRightToastQueueStore((s) => s.unregister);
-  const queueItems = useBottomRightToastQueueStore((s) => s.items);
-  const queueExpanded = useBottomRightToastQueueStore((s) => s.expanded);
-  const setQueueHovered = useBottomRightToastQueueStore((s) => s.setHovered);
-  const toggleQueueExpanded = useBottomRightToastQueueStore((s) => s.toggleExpanded);
-
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- schedules one requestAnimationFrame tick to trigger CSS entrance transition on mounted portal
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => setEntered(true));
-    return () => window.cancelAnimationFrame(raf);
-  }, []);
-
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- registers the update toast in the shared bottom-right AGYLM queue
-  useEffect(() => {
-    const measured = toastRef.current?.getBoundingClientRect().height;
-    registerQueueItem({
-      id: UPDATE_TOAST_QUEUE_ID,
-      priority: 10,
-      createdAt: mountedAt,
-      heightPx: measured && measured > 40 ? Math.round(measured) : 148,
-    });
-    return () => {
-      unregisterQueueItem(UPDATE_TOAST_QUEUE_ID);
-    };
-  }, [mountedAt, registerQueueItem, unregisterQueueItem]);
-
-  const queueLayout = computeBottomRightQueueLayout(queueItems, queueExpanded);
-  const queueSlot = queueLayout.get(UPDATE_TOAST_QUEUE_ID);
-  const hasQueuedPeers = Boolean(queueSlot && queueSlot.total > 1);
-  const isStackedBehind = Boolean(queueSlot && !queueSlot.expanded && queueSlot.index > 0);
-  const showExpandedCollapsePill = Boolean(
-    queueSlot &&
-    queueSlot.expanded &&
-    queueSlot.index === queueSlot.total - 1 &&
-    queueSlot.total > 1,
-  );
-
-  const queueStyle: CSSProperties | undefined = queueSlot
-    ? {
-        bottom: `calc(var(--pmx-status-bar-height, 20px) + ${queueSlot.bottomOffsetPx}px)`,
-        transform: entered
-          ? `translateY(0) scale(${queueSlot.scale})`
-          : `translateY(12px) scale(${Number((queueSlot.scale * 0.97).toFixed(3))})`,
-        transformOrigin: "top center",
-        opacity: entered ? queueSlot.opacity : 0,
-        zIndex: queueSlot.zIndex,
-        pointerEvents: queueSlot.visible ? "auto" : "none",
-      }
-    : undefined;
-
+function PrismuxUpdateToastCardContent({
+  update,
+  onOpen,
+}: {
+  readonly update: UpdateCheckView;
+  readonly onOpen: () => void;
+}) {
   const versionBadge = formatVersionBadge(update.latestVersion);
   const preview = extractReleaseNotesPreview(update.releaseNotes);
   const sourceBadge = update.sourceUsed === "gitee" ? "Gitee" : "GitHub";
 
-  const handleDismiss = () => {
-    const fromRect = measureRect(toastRef.current);
-    prismuxUpdateNotifierStore.collapseToCapsule(fromRect, prefersReducedMotionNow());
-  };
+  return (
+    <div data-testid="prismux-update-toast" className="min-w-0 flex-1">
+      <div className="flex items-start gap-2.5">
+        <PrismuxAppIcon className="mt-0.5 size-7 shrink-0 rounded-lg object-contain ring-1 ring-border/35 [[data-pmx-glass='1']_&]:ring-foreground/15" />
 
-  const handleOpen = () => {
-    prismuxUpdateNotifierStore.openReleaseModal();
-  };
-
-  return createPortal(
-    <aside
-      ref={toastRef}
-      role="status"
-      aria-live="polite"
-      aria-label={`发现新版本 ${versionBadge}`}
-      data-testid="prismux-update-toast"
-      data-queue-index={queueSlot ? String(queueSlot.index) : undefined}
-      data-queue-expanded={queueSlot?.expanded ? "true" : "false"}
-      data-pmx-glass-zone="overlays"
-      style={queueStyle}
-      onClick={
-        hasQueuedPeers
-          ? (event) => {
-              if (isStackedBehind) {
-                toggleQueueExpanded();
-                return;
-              }
-              const target = event.target as HTMLElement | null;
-              if (target?.closest("button, a, [role='button']")) return;
-              toggleQueueExpanded();
-            }
-          : undefined
-      }
-      onMouseEnter={() => setQueueHovered(true)}
-      onMouseLeave={() => setQueueHovered(false)}
-      className={cn(
-        "dialog-glass fixed right-4 bottom-[calc(var(--pmx-status-bar-height,20px)+12px)] z-[65] w-[328px] max-w-[calc(100vw-2rem)] overflow-visible rounded-2xl border p-3.5 text-popover-foreground shadow-2xl/45 transition-[opacity,transform,bottom] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] [-webkit-app-region:no-drag] motion-reduce:transition-none",
-        queueSlot?.expanded &&
-          "after:pointer-events-auto after:absolute after:inset-x-0 after:-top-3 after:h-3 after:content-['']",
-        hasQueuedPeers && "cursor-pointer",
-        !queueSlot &&
-          (entered
-            ? "translate-y-0 scale-100 opacity-100"
-            : "translate-y-3 scale-[0.97] opacity-0"),
-      )}
-    >
-      {showExpandedCollapsePill ? (
-        <button
-          type="button"
-          data-testid="bottom-right-queue-collapse-pill"
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleQueueExpanded();
-          }}
-          className="dialog-glass absolute -top-8 right-0 inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/75 px-2.5 py-1 text-2xs font-medium text-foreground shadow-md transition-colors hover:bg-foreground/[0.08]"
-        >
-          <ChevronDownIcon className="size-3" aria-hidden="true" />
-          <span>收起队列</span>
-        </button>
-      ) : null}
-
-      <div className={cn(isStackedBehind && "pointer-events-none")}>
-        <div className="flex items-start gap-2.5">
-          <PrismuxAppIcon className="mt-0.5 size-7 shrink-0 rounded-lg object-contain ring-1 ring-border/35 [[data-pmx-glass='1']_&]:ring-foreground/15" />
-
-          <div className="min-w-0 flex-1 cursor-pointer space-y-1" onClick={handleOpen}>
-            <div className="flex flex-wrap items-center gap-1.5 pr-6">
-              <span className="text-sm font-semibold tracking-tight text-foreground">
-                发现新版本 {versionBadge}
-              </span>
-              <Badge variant="outline" size="sm">
-                {sourceBadge}
-              </Badge>
-            </div>
-
-            <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{preview}</p>
+        <div className="min-w-0 flex-1 cursor-pointer space-y-1 pr-5" onClick={onOpen}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-semibold tracking-tight text-foreground">
+              发现新版本 {versionBadge}
+            </span>
+            <Badge variant="outline" size="sm">
+              {sourceBadge}
+            </Badge>
           </div>
 
-          <button
-            type="button"
-            data-testid="prismux-update-toast-close"
-            aria-label="关闭更新提醒并收拢至侧边栏"
-            onClick={handleDismiss}
-            className="absolute top-2.5 right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.1]"
-          >
-            <XIcon className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-          <span className="truncate font-mono text-2xs tabular-nums text-muted-foreground">
-            {update.currentVersion
-              ? `当前 ${formatVersionBadge(update.currentVersion)}`
-              : "软件内直连升级"}
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            data-testid="prismux-update-toast-open"
-            onClick={handleOpen}
-          >
-            查看更新
-          </Button>
+          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{preview}</p>
         </div>
       </div>
-    </aside>,
-    document.body,
+
+      <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+        <span className="truncate font-mono text-2xs tabular-nums text-muted-foreground">
+          {update.currentVersion
+            ? `当前 ${formatVersionBadge(update.currentVersion)}`
+            : "软件内直连升级"}
+        </span>
+        <Button type="button" size="xs" data-testid="prismux-update-toast-open" onClick={onOpen}>
+          查看更新
+        </Button>
+      </div>
+    </div>
   );
 }
 
 /**
- * Bottom-right liquid glass notification card hovering cleanly above the 20px status bar.
+ * Headless bridge projecting the available-update notification into the unified
+ * bottom-right `toastManager` stack with a 10s auto-collapse timer (paused on hover)
+ * that FLIP-flies smoothly into the left sidebar update capsule.
  */
 export function PrismuxUpdateToastCard() {
   const state = useUpdateNotifierState();
-
   const visible =
     state.presentation === "toast" &&
     Boolean(state.availableUpdate?.hasUpdate && state.availableUpdate.latestVersion);
+  const update = visible ? state.availableUpdate : null;
+  const activeToastRef = useRef<{ readonly toastId: string; readonly version: string } | null>(
+    null,
+  );
 
-  if (!visible || !state.availableUpdate || typeof document === "undefined") {
-    return null;
-  }
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- syncs update toast lifecycle into the unified bottom-right toastManager
+  useEffect(() => {
+    if (!update || typeof document === "undefined") {
+      if (activeToastRef.current) {
+        toastManager.close(activeToastRef.current.toastId);
+        activeToastRef.current = null;
+      }
+      return;
+    }
 
-  return <PrismuxUpdateToastCardPortal update={state.availableUpdate} />;
+    const versionBadge = formatVersionBadge(update.latestVersion);
+    const collapseIntoCapsule = () => {
+      const cardEl = document.querySelector<HTMLElement>(
+        `[data-toast-id="${UPDATE_TOAST_DOM_ID}"]`,
+      );
+      const fromRect = measureRect(cardEl);
+      if (activeToastRef.current) {
+        const closingId = activeToastRef.current.toastId;
+        activeToastRef.current = null;
+        toastManager.close(closingId);
+      }
+      prismuxUpdateNotifierStore.collapseToCapsule(fromRect, prefersReducedMotionNow());
+    };
+    const handleOpen = () => {
+      if (activeToastRef.current) {
+        const closingId = activeToastRef.current.toastId;
+        activeToastRef.current = null;
+        toastManager.close(closingId);
+      }
+      prismuxUpdateNotifierStore.openReleaseModal();
+    };
+
+    const versionKey = update.latestVersion ?? versionBadge;
+    const payload = {
+      type: "info" as const,
+      title: `发现新版本 ${versionBadge}`,
+      timeout: TOAST_DEFAULT_TTL_MS.update,
+      data: {
+        category: "update" as const,
+        toastDomId: UPDATE_TOAST_DOM_ID,
+        dedupeKey: `prismux-update-toast:${versionKey}`,
+        hideCopyButton: true,
+        customContent: <PrismuxUpdateToastCardContent onOpen={handleOpen} update={update} />,
+        onClose: collapseIntoCapsule,
+        onAutoDismiss: collapseIntoCapsule,
+      },
+    };
+
+    if (activeToastRef.current?.version === versionKey) {
+      toastManager.update(activeToastRef.current.toastId, payload);
+      return;
+    }
+    if (activeToastRef.current) {
+      toastManager.close(activeToastRef.current.toastId);
+    }
+    const toastId = toastManager.add(payload);
+    activeToastRef.current = { toastId, version: versionKey };
+  }, [update]);
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- cleans up active update toast on host unmount
+  useEffect(() => {
+    return () => {
+      if (activeToastRef.current) {
+        toastManager.close(activeToastRef.current.toastId);
+        activeToastRef.current = null;
+      }
+    };
+  }, []);
+
+  return null;
 }
 
 export interface PrismuxAutoUpdateHostProps {

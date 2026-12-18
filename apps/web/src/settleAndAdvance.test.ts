@@ -3,15 +3,17 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@prismux/client-runtime/environment";
-import { EnvironmentId, ProjectId, ThreadId } from "@prismux/core-contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@prismux/core-contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { DraftId } from "./composerDraftStore";
+import { NO_PROVIDER_MODEL_SELECTION } from "./providerInstances";
 import {
   navigateToEphemeralNewSession,
   planPostSettleNavigation,
   planPostSettleTarget,
   registerSettleAndAdvance,
+  resolvePostSettleModelSelection,
   settleAndAdvance,
 } from "./settleAndAdvance";
 
@@ -156,5 +158,42 @@ describe("settleAndAdvance", () => {
       replace: true,
       ephemeral: true,
     });
+  });
+
+  it("preserves the settled AGY provider/model (stripping reasoning effort) instead of flashing stale sticky Pi", async () => {
+    const agySelection = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "claude-opus-4-6-thinking",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+
+    expect(resolvePostSettleModelSelection(NO_PROVIDER_MODEL_SELECTION)).toBeNull();
+    expect(resolvePostSettleModelSelection(agySelection)).toEqual({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "claude-opus-4-6-thinking",
+    });
+
+    const handleNewThread = vi.fn(async () => ({
+      draftId: DraftId.make("draft-agy-settle"),
+      threadId: ThreadId.make("thread-agy-settle"),
+    }));
+    const navigateToIndex = vi.fn();
+    const closeThreadTab = vi.fn();
+
+    await navigateToEphemeralNewSession(
+      { kind: "ephemeral-new-session", projectRef },
+      { handleNewThread, navigateToIndex, closeThreadTab },
+      { closedThreadRef: threadRef, modelSelection: agySelection },
+    );
+
+    expect(handleNewThread).toHaveBeenCalledWith(projectRef, {
+      replace: true,
+      ephemeral: true,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "claude-opus-4-6-thinking",
+      },
+    });
+    expect(closeThreadTab).toHaveBeenCalledWith(threadRef);
   });
 });

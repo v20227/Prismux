@@ -84,7 +84,12 @@ import {
   type QqVirtualScreenBounds,
 } from "./qqGuideStepperModel";
 
-type QqRuntimeMode = "win-local" | "win-isolated" | "wsl-linux";
+type QqRuntimeMode =
+  | "win-local"
+  | "win-isolated"
+  | "wsl-linux"
+  | "linux-native"
+  | "external-onebot";
 
 interface QqProcessInfo {
   readonly pid: number;
@@ -131,6 +136,7 @@ interface QqEnvironmentReport {
   readonly wslAvailable: boolean;
   readonly wslDistros: readonly WslDistroInfo[];
   readonly selectedWslReport: WslDependencyReport | null;
+  readonly linuxNativeReport?: WslDependencyReport | null;
   readonly modes: Readonly<Record<QqRuntimeMode, QqModeAvailability>>;
 }
 
@@ -296,9 +302,23 @@ const MODE_CARDS: ReadonlyArray<{
   {
     mode: "wsl-linux",
     title: "WSL2 Linux 隔离运行",
-    badge: "24h 挂机 · 彻底隔离",
-    desc: "在 WSL2 发行版内通过 Xvfb 虚拟屏幕运行 Linux QQ 与 NeroNet，全程无 Windows 窗口打扰，内置虚拟屏扫码同步。",
+    badge: "Win · 24h 挂机隔离",
+    desc: "在 Windows WSL2 发行版内通过 Xvfb 虚拟屏幕运行 Linux QQ 与 NeroNet，全程无窗口打扰，内置虚拟屏扫码同步。",
     icon: TerminalIcon,
+  },
+  {
+    mode: "linux-native",
+    title: "Linux 原生托管运行",
+    badge: "Linux · 一键内置托管",
+    desc: "在原生 Linux 宿主机直接通过 Xvfb 虚拟屏托管 Linux QQ 与 NeroNet（无需 WSL），支持一键补齐依赖与交互式虚拟屏扫码。",
+    icon: TerminalIcon,
+  },
+  {
+    mode: "external-onebot",
+    title: "外部 OneBot v11 接入",
+    badge: "全平台 · Win / macOS / Linux",
+    desc: "跳过本机 NeroNet 托管与非商协议，直接连接外部 NapCatQQ（Docker / 本机）或 Lagrange.Core 等 OneBot v11 服务；macOS 首选。",
+    icon: GlobeIcon,
   },
 ];
 
@@ -789,7 +809,12 @@ export function QqBotPluginWorkspace() {
     }
     await runAction(`mode:${mode}`, async () => {
       await postJson(`${API_BASE}/mode/settings`, { activeMode: mode });
-      const defaultPort = mode === "win-isolated" ? 3011 : mode === "wsl-linux" ? 3021 : 3001;
+      const defaultPort =
+        mode === "win-isolated"
+          ? 3011
+          : mode === "wsl-linux" || mode === "linux-native"
+            ? 3021
+            : 3001;
       setWsUrl(`ws://127.0.0.1:${defaultPort}`);
       setModeConfirmed(true);
       setManualStepOverride(null);
@@ -993,7 +1018,13 @@ export function QqBotPluginWorkspace() {
   };
 
   const handleVirtualScreenClick = async (event: MouseEvent<HTMLImageElement>) => {
-    if (activeMode !== "wsl-linux" || qrInteractBusy || busyAction !== null) return;
+    if (
+      (activeMode !== "wsl-linux" && activeMode !== "linux-native") ||
+      qrInteractBusy ||
+      busyAction !== null
+    ) {
+      return;
+    }
     const rect = event.currentTarget.getBoundingClientRect();
     const mapped = mapVirtualScreenClickToX11({
       clientX: event.clientX,
@@ -1171,7 +1202,27 @@ export function QqBotPluginWorkspace() {
 
   const activeModeAvailability = envReport?.modes[activeMode] ?? null;
   const activeModeCard = MODE_CARDS.find((c) => c.mode === activeMode) ?? MODE_CARDS[0]!;
-  const licenseAccepted = settings?.licenseAccepted === true;
+  const isExternalOneBotMode = activeMode === "external-onebot";
+  const isLinuxHeadlessMode = activeMode === "wsl-linux" || activeMode === "linux-native";
+  const isLinuxHost = envReport?.platform === "linux";
+  const isNonWindowsHost = Boolean(envReport?.platform && envReport.platform !== "win32");
+  const orderedModeCards = isLinuxHost
+    ? [
+        ...MODE_CARDS.filter((c) => c.mode === "linux-native"),
+        ...MODE_CARDS.filter((c) => c.mode === "external-onebot"),
+        ...MODE_CARDS.filter((c) => c.mode !== "linux-native" && c.mode !== "external-onebot"),
+      ]
+    : isNonWindowsHost
+      ? [
+          ...MODE_CARDS.filter((c) => c.mode === "external-onebot"),
+          ...MODE_CARDS.filter((c) => c.mode === "linux-native"),
+          ...MODE_CARDS.filter((c) => c.mode !== "external-onebot" && c.mode !== "linux-native"),
+        ]
+      : [
+          ...MODE_CARDS.filter((c) => c.mode !== "linux-native"),
+          ...MODE_CARDS.filter((c) => c.mode === "linux-native"),
+        ];
+  const licenseAccepted = isExternalOneBotMode || settings?.licenseAccepted === true;
 
   const stableRestartRuntime = useStableCallback(async () => {
     await runAction("restart-mode", async () => {
@@ -1190,6 +1241,46 @@ export function QqBotPluginWorkspace() {
     readonly actionKind?: "install-win-qq" | "install-win-neronet";
     readonly disabledReason?: string;
   }> = (() => {
+    if (activeMode === "external-onebot") {
+      return [
+        {
+          id: "external-onebot-ready",
+          label: "外部 OneBot v11 模式无需本机 NeroNet / WSL 依赖（全平台通用）",
+          ready: true,
+        },
+      ];
+    }
+    if (activeMode === "linux-native") {
+      const linuxReport = envReport?.linuxNativeReport ?? null;
+      return [
+        {
+          id: "linux-host",
+          label:
+            envReport?.platform === "linux"
+              ? "当前宿主机为原生 Linux（无需 WSL2）"
+              : `当前宿主机为 ${envReport?.platform ?? "非 Linux"}（本模式仅限 Linux 宿主机）`,
+          ready: envReport?.platform === "linux",
+        },
+        {
+          id: "linux-qq",
+          label:
+            (linuxReport?.linuxQqMissingLibs?.length ?? 0) > 0
+              ? `本机 Linux QQ 缺少系统运行库（${linuxReport!.linuxQqMissingLibs!.join(", ")}）`
+              : "本机已安装 Linux 版官方 QQ",
+          ready: linuxReport?.hasLinuxQq === true,
+        },
+        {
+          id: "linux-xvfb",
+          label: "本机已安装 Xvfb 虚拟屏幕与截图组件",
+          ready: linuxReport?.hasXvfb === true && linuxReport?.hasCaptureTool === true,
+        },
+        {
+          id: "linux-neronet",
+          label: `本机已部署 NeroNet ${attribution.recommendedVersion} Linux 运行时`,
+          ready: linuxReport?.hasNeroNet === true,
+        },
+      ];
+    }
     if (activeMode === "wsl-linux") {
       const wslReport = envReport?.selectedWslReport ?? null;
       const hasDistro = (envReport?.wslDistros.length ?? 0) > 0;
@@ -1278,6 +1369,7 @@ export function QqBotPluginWorkspace() {
     licenseAccepted,
     modeConfirmed: effectiveModeConfirmed,
     allActiveDepsReady: effectiveAllDepsReady,
+    activeMode,
   });
   const realtimeStatus = deriveQqRealtimeStatus({
     loaded: status !== null,
@@ -1747,6 +1839,33 @@ export function QqBotPluginWorkspace() {
 
         {/* 4-Step Interactive Progressive-Disclosure Stepper + Card-Anchored Animated Drawer */}
         <div className="space-y-2.5">
+          {isExternalOneBotMode ? (
+            <section
+              data-qq-external-onebot-guide="true"
+              className="pmx-step-card flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.06] px-4 py-3 text-xs"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2 font-semibold text-foreground">
+                  <GlobeIcon className="size-3.5 shrink-0 text-emerald-400" />
+                  <span>外部 OneBot v11 接入已启用（全平台 Win / macOS / Linux 通用）</span>
+                </div>
+                <p className="leading-relaxed text-muted-foreground">
+                  在 macOS / Linux 或远程服务器上运行 <strong>NapCatQQ（Docker / 原生）</strong> 或{" "}
+                  <strong>Lagrange.Core</strong> 并开启 OneBot v11 正向 / 反向 WebSocket
+                  后，在下方填写 WebSocket 地址与 Access Token 保存即可直连主秘书（支持表情包、免
+                  ffmpeg 语音条与信息图卡片）。
+                </p>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => setManualStepOverride(2)}
+                className="shrink-0"
+              >
+                切换运行模式
+              </Button>
+            </section>
+          ) : null}
           <section
             aria-label="QQBOT 安装与启动步骤"
             data-qq-guide-stepper="true"
@@ -1759,7 +1878,14 @@ export function QqBotPluginWorkspace() {
                     step: 1 as const,
                     title: "确认非商业许可",
                     done: licenseAccepted,
-                    detail: status === null ? "同步中…" : licenseAccepted ? "已永久确认" : "待确认",
+                    detail:
+                      status === null
+                        ? "同步中…"
+                        : isExternalOneBotMode
+                          ? "外部接入免签"
+                          : licenseAccepted
+                            ? "已永久确认"
+                            : "待确认",
                   },
                   {
                     step: 2 as const,
@@ -1774,13 +1900,15 @@ export function QqBotPluginWorkspace() {
                     detail:
                       status === null || (!effectiveAllDepsReady && !envDetectSettled)
                         ? "检测环境中…"
-                        : effectiveAllDepsReady
-                          ? "依赖已齐"
-                          : `待完成 ${activeDepsChecklist.filter((d) => !d.ready).length} 项`,
+                        : isExternalOneBotMode
+                          ? "全平台免依赖"
+                          : effectiveAllDepsReady
+                            ? "依赖已齐"
+                            : `待完成 ${activeDepsChecklist.filter((d) => !d.ready).length} 项`,
                   },
                   {
                     step: 4 as const,
-                    title: "启动并扫码登录",
+                    title: isExternalOneBotMode ? "连接外部 OneBot" : "启动并扫码登录",
                     done: realtimeStatus.step4Done,
                     detail: realtimeStatus.step4Detail,
                   },
@@ -1934,10 +2062,11 @@ export function QqBotPluginWorkspace() {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h2 className="text-sm font-semibold text-foreground">
-                              第 2 步 · 选择运行模式（三模式合一）
+                              第 2 步 · 选择运行模式（Windows 托管 / 全平台外部接入）
                             </h2>
                             <span className="text-xs text-muted-foreground">
-                              选择后将回收至上方卡片并展开下一步；随时可点击顶部「选择运行模式」卡片切换
+                              Windows 支持内置三模式一键托管；macOS / Linux 推荐使用「外部 OneBot
+                              v11 接入」（Linux 原生一键托管将于 v1.0.0 补齐）
                             </span>
                           </div>
                           {effectiveModeConfirmed ? (
@@ -1951,8 +2080,8 @@ export function QqBotPluginWorkspace() {
                             </Button>
                           ) : null}
                         </div>
-                        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-                          {MODE_CARDS.map((card) => {
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                          {orderedModeCards.map((card) => {
                             const Icon = card.icon;
                             const selected = activeMode === card.mode;
                             const availability = envReport?.modes[card.mode];
@@ -2088,7 +2217,7 @@ export function QqBotPluginWorkspace() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {activeMode === "wsl-linux" ? (
+                            {isLinuxHeadlessMode ? (
                               <Button
                                 size="sm"
                                 variant={currentGuideStep === 3 ? "default" : "outline"}
@@ -2099,7 +2228,9 @@ export function QqBotPluginWorkspace() {
                                   !licenseAccepted
                                     ? "请先完成第 1 步确认非商业许可"
                                     : isInstallingNow
-                                      ? "后台正在部署 WSL 依赖，请等待完成"
+                                      ? activeMode === "linux-native"
+                                        ? "后台正在部署 Linux 依赖，请等待完成"
+                                        : "后台正在部署 WSL 依赖，请等待完成"
                                       : undefined
                                 }
                                 className="active:scale-[0.98] transition-transform"
@@ -2111,10 +2242,16 @@ export function QqBotPluginWorkspace() {
                                   <DownloadCloudIcon className="size-3.5" />
                                 )}
                                 {busyAction === "provision-wsl" || isInstallingNow
-                                  ? "正在自动补齐 WSL 依赖…"
+                                  ? activeMode === "linux-native"
+                                    ? "正在自动补齐 Linux 依赖…"
+                                    : "正在自动补齐 WSL 依赖…"
                                   : allActiveDepsReady
-                                    ? "重新校验 WSL 依赖"
-                                    : "一键补齐 WSL 全部依赖"}
+                                    ? activeMode === "linux-native"
+                                      ? "重新校验 Linux 依赖"
+                                      : "重新校验 WSL 依赖"
+                                    : activeMode === "linux-native"
+                                      ? "一键补齐 Linux 全部依赖"
+                                      : "一键补齐 WSL 全部依赖"}
                               </Button>
                             ) : !allActiveDepsReady ? (
                               <Button
@@ -2459,13 +2596,15 @@ export function QqBotPluginWorkspace() {
                           <div className="min-w-0">
                             <div className="truncate text-xs font-semibold text-foreground">
                               {qr?.imageDataUrl
-                                ? activeMode === "wsl-linux"
-                                  ? "WSL 虚拟屏二维码已就绪"
+                                ? isLinuxHeadlessMode
+                                  ? activeMode === "linux-native"
+                                    ? "Linux 虚拟屏二维码已就绪"
+                                    : "WSL 虚拟屏二维码已就绪"
                                   : "QQ 登录二维码已就绪"
                                 : "虚拟屏正在等待二维码加载…"}
                             </div>
                             <div className="truncate text-[11px] text-muted-foreground">
-                              {activeMode === "wsl-linux"
+                              {isLinuxHeadlessMode
                                 ? "点击右侧按钮放大交互并勾选「自动登录」，扫码后自动关闭"
                                 : "点击右侧按钮弹出高清大图扫码，登录成功后自动关闭"}
                             </div>
@@ -2482,7 +2621,7 @@ export function QqBotPluginWorkspace() {
                           }}
                         >
                           <Maximize2Icon className="size-3.5" />
-                          {activeMode === "wsl-linux" ? "弹出虚拟屏扫码" : "放大二维码扫码"}
+                          {isLinuxHeadlessMode ? "弹出虚拟屏扫码" : "放大二维码扫码"}
                         </Button>
                       </div>
                     ) : null}
@@ -2831,29 +2970,44 @@ export function QqBotPluginWorkspace() {
                 </>
               ) : null}
 
-              {activeMode === "wsl-linux" ? (
+              {isLinuxHeadlessMode ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                       <TerminalIcon className="size-3.5 text-primary" />
-                      <span>WSL2 Linux 隔离环境配置</span>
+                      <span>
+                        {activeMode === "linux-native"
+                          ? "Linux 原生托管环境配置"
+                          : "WSL2 Linux 隔离环境配置"}
+                      </span>
                     </div>
-                    {envReport?.selectedWslReport ? (
+                    {activeMode === "wsl-linux" && envReport?.selectedWslReport ? (
                       <span className="font-mono text-[11px] text-muted-foreground">
                         {envReport.selectedWslReport.distro}
                       </span>
+                    ) : activeMode === "linux-native" ? (
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        ~/.prismux-qq-linux
+                      </span>
                     ) : null}
                   </div>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-muted-foreground">目标 WSL 发行版</label>
-                      <Input
-                        value={wslDistroInput}
-                        onChange={(e) => setWslDistroInput(e.target.value)}
-                        placeholder={envReport?.wslDistros[0]?.name ?? "Ubuntu"}
-                        className="font-mono text-xs"
-                      />
-                    </div>
+                  <div
+                    className={cn(
+                      "grid grid-cols-1 gap-2.5",
+                      activeMode === "wsl-linux" ? "sm:grid-cols-2" : "sm:grid-cols-1",
+                    )}
+                  >
+                    {activeMode === "wsl-linux" ? (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">目标 WSL 发行版</label>
+                        <Input
+                          value={wslDistroInput}
+                          onChange={(e) => setWslDistroInput(e.target.value)}
+                          placeholder={envReport?.wslDistros[0]?.name ?? "Ubuntu"}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    ) : null}
                     <div className="space-y-1">
                       <label className="text-[11px] text-muted-foreground">Xvfb 虚拟显示编号</label>
                       <Input
@@ -2864,54 +3018,61 @@ export function QqBotPluginWorkspace() {
                       />
                     </div>
                   </div>
-                  {envReport?.selectedWslReport ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(
-                        [
-                          {
-                            label: "Node 24",
-                            value: envReport.selectedWslReport.nodeVersion ?? "缺失",
-                            ok: envReport.selectedWslReport.hasNode24,
-                          },
-                          {
-                            label: "Xvfb",
-                            value: envReport.selectedWslReport.hasXvfb ? "已就绪" : "缺失",
-                            ok: envReport.selectedWslReport.hasXvfb,
-                          },
-                          {
-                            label: "Linux QQ",
-                            value: envReport.selectedWslReport.hasLinuxQq ? "已安装" : "未安装",
-                            ok: envReport.selectedWslReport.hasLinuxQq,
-                          },
-                          {
-                            label: "截屏工具",
-                            value: envReport.selectedWslReport.hasCaptureTool ? "已就绪" : "缺失",
-                            ok: envReport.selectedWslReport.hasCaptureTool,
-                          },
-                          {
-                            label: "NeroNet Linux",
-                            value: envReport.selectedWslReport.hasNeroNet ? "已部署" : "未部署",
-                            ok: envReport.selectedWslReport.hasNeroNet,
-                          },
-                        ] as const
-                      ).map((chip) => (
-                        <span
-                          key={chip.label}
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px]",
-                            chip.ok
-                              ? "border-emerald-500/25 bg-emerald-500/8 text-foreground"
-                              : "border-amber-500/35 bg-amber-500/10 text-foreground",
-                          )}
-                        >
-                          <span className="text-muted-foreground">{chip.label}:</span>
-                          <b className={chip.ok ? "text-emerald-400" : "text-amber-400"}>
-                            {chip.value}
-                          </b>
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
+                  {(() => {
+                    const linuxDepReport =
+                      activeMode === "linux-native"
+                        ? (envReport?.linuxNativeReport ?? null)
+                        : (envReport?.selectedWslReport ?? null);
+                    if (!linuxDepReport) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            {
+                              label: "Node 24",
+                              value: linuxDepReport.nodeVersion ?? "缺失",
+                              ok: linuxDepReport.hasNode24,
+                            },
+                            {
+                              label: "Xvfb",
+                              value: linuxDepReport.hasXvfb ? "已就绪" : "缺失",
+                              ok: linuxDepReport.hasXvfb,
+                            },
+                            {
+                              label: "Linux QQ",
+                              value: linuxDepReport.hasLinuxQq ? "已安装" : "未安装",
+                              ok: linuxDepReport.hasLinuxQq,
+                            },
+                            {
+                              label: "截屏工具",
+                              value: linuxDepReport.hasCaptureTool ? "已就绪" : "缺失",
+                              ok: linuxDepReport.hasCaptureTool,
+                            },
+                            {
+                              label: "NeroNet Linux",
+                              value: linuxDepReport.hasNeroNet ? "已部署" : "未部署",
+                              ok: linuxDepReport.hasNeroNet,
+                            },
+                          ] as const
+                        ).map((chip) => (
+                          <span
+                            key={chip.label}
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px]",
+                              chip.ok
+                                ? "border-emerald-500/25 bg-emerald-500/8 text-foreground"
+                                : "border-amber-500/35 bg-amber-500/10 text-foreground",
+                            )}
+                          >
+                            <span className="text-muted-foreground">{chip.label}:</span>
+                            <b className={chip.ok ? "text-emerald-400" : "text-amber-400"}>
+                              {chip.value}
+                            </b>
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </>
               ) : null}
 
@@ -3430,12 +3591,14 @@ export function QqBotPluginWorkspace() {
               <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
                 <div>
                   <DialogTitle className="text-base">
-                    {activeMode === "wsl-linux"
-                      ? "WSL Xvfb 虚拟屏幕交互视图"
+                    {isLinuxHeadlessMode
+                      ? activeMode === "linux-native"
+                        ? "Linux Xvfb 虚拟屏幕交互视图"
+                        : "WSL Xvfb 虚拟屏幕交互视图"
                       : "QQ 登录画面放大预览"}
                   </DialogTitle>
                   <DialogDescription className="mt-0.5 text-xs">
-                    {activeMode === "wsl-linux"
+                    {isLinuxHeadlessMode
                       ? "直接点击下方虚拟屏画面即可操作 Linux QQ（如勾选「自动登录」、点击过期二维码刷新按钮）；弹窗打开期间每 4 秒自动同步最新画面。"
                       : "高清放大查看 QQ 扫码登录窗口，点击右上角或按 Esc 即可关闭。"}
                   </DialogDescription>
@@ -3480,16 +3643,14 @@ export function QqBotPluginWorkspace() {
                       alt="QQ 虚拟屏放大画面"
                       draggable={false}
                       onClick={
-                        activeMode === "wsl-linux"
-                          ? (e) => void handleVirtualScreenClick(e)
-                          : undefined
+                        isLinuxHeadlessMode ? (e) => void handleVirtualScreenClick(e) : undefined
                       }
                       className={cn(
                         "rounded-lg object-contain select-none transition-all duration-150",
                         qrLightboxZoomed
                           ? "w-[min(80vw,780px)] max-w-none"
                           : "max-h-[66vh] max-w-full",
-                        activeMode === "wsl-linux" && !qrInteractBusy && "cursor-crosshair",
+                        isLinuxHeadlessMode && !qrInteractBusy && "cursor-crosshair",
                         qrInteractBusy && "cursor-wait opacity-85",
                       )}
                     />
@@ -3518,9 +3679,9 @@ export function QqBotPluginWorkspace() {
                   {qrInteractBusy ? (
                     <>
                       <Loader2Icon className="size-3.5 animate-spin text-primary" />
-                      <span>正在向 WSL 虚拟屏发送点击并刷新画面…</span>
+                      <span>正在向虚拟屏发送点击并刷新画面…</span>
                     </>
-                  ) : activeMode === "wsl-linux" ? (
+                  ) : isLinuxHeadlessMode ? (
                     <>
                       <MousePointerClickIcon className="size-3.5 text-primary" />
                       <span>支持直接点击交互 · 已自动裁剪黑边并对齐 Xvfb 坐标</span>

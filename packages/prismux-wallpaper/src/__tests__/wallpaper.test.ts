@@ -839,17 +839,28 @@ describe("@prismux/wallpaper — Store, Filtering, Module Reset, Virtual Window 
     closeInlineAppearanceInStore(store, "playback");
     assert.equal(resolveQuickPanelTab(store.getSnapshot().ui.qpTab), "playback");
 
-    // Verify WallpaperQuickPanel routes top 3-tab "外观与玻璃" to handleOpenInlineAppearance
-    // and removes duplicate bottom trigger, 壁纸属性 button, and duplicate audio section on wallpaper tab
+    // Verify WallpaperQuickPanel routes top 4-tab "外观" & "拓展" in-place,
+    // aligns footer with 更多外观设置 ↗ / 更多拓展设置 ↗, and leaves zero dead inline header/footer code
     const testDir = dirname(fileURLToPath(import.meta.url));
     const pkgRoot = join(testDir, "..", "..");
     const panelSrc = await readFile(join(pkgRoot, "src", "WallpaperQuickPanel.tsx"), "utf8");
-    assert.match(panelSrc, /id:\s*"appearance",\s*label:\s*"外观与玻璃"/);
+    assert.match(panelSrc, /id:\s*"appearance",\s*label:\s*"外观"/);
+    assert.doesNotMatch(panelSrc, /label:\s*"外观与玻璃"/);
+    assert.match(panelSrc, /id:\s*"extensions",\s*label:\s*"拓展"/);
     assert.match(panelSrc, /if \(t\.id === "appearance"\)\s*\{\s*handleOpenInlineAppearance\(\);/);
+    assert.match(
+      panelSrc,
+      /else if \(t\.id === "extensions"\)\s*\{\s*handleOpenInlineExtensions\(\);/,
+    );
+    assert.match(panelSrc, /data-pmx-inline-extensions="1"/);
+    assert.match(panelSrc, /data-pmx-open-full-extensions="1"/);
+    assert.match(panelSrc, /更多拓展设置 ↗/);
+    assert.match(panelSrc, /openSettingsSection\?\.\("extensions"\)/);
+    assert.equal(resolveQuickPanelTab("extensions"), "extensions");
     assert.doesNotMatch(
       panelSrc,
       /data-pmx-inline-appearance-trigger="1"/,
-      "duplicate bottom 外观与玻璃 button must be removed",
+      "duplicate bottom appearance trigger button must be removed",
     );
     assert.doesNotMatch(
       panelSrc,
@@ -863,10 +874,16 @@ describe("@prismux/wallpaper — Store, Filtering, Module Reset, Virtual Window 
     );
     assert.match(panelSrc, /data-pmx-inline-appearance="1"/);
     assert.match(panelSrc, /data-pmx-open-wallpaper-settings="1"/);
-    assert.match(panelSrc, /← 返回壁纸/);
+    assert.doesNotMatch(panelSrc, /← 返回壁纸/);
+    assert.doesNotMatch(panelSrc, /pmx-wp-qp__inline-head/);
+    assert.doesNotMatch(panelSrc, /handleBackToWallpaper/);
+    assert.doesNotMatch(panelSrc, /handleOpenFullAppearanceSettings/);
+    assert.doesNotMatch(panelSrc, /lastMediaTabRef/);
 
     // Verify stylesheet keeps QuickPanel transparent over rightSidebar glass & provides light/dark contrast tokens
     const panelCss = await readFile(join(pkgRoot, "src", "styles", "wallpaper-panel.css"), "utf8");
+    assert.doesNotMatch(panelCss, /pmx-wp-qp__inline-head/);
+    assert.doesNotMatch(panelCss, /pmx-wp-qp__inline-title/);
     assert.match(
       panelCss,
       /html\[data-pmx-glass=['"]1['"]\] \.pmx-wp-qp\s*\{[\s\S]*?background:\s*transparent/,

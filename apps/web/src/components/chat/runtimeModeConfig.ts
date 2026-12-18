@@ -16,22 +16,30 @@ export const runtimeModeConfig: Record<
 > = {
   "approval-required": {
     label: msg("Ask for approval"),
-    description: msg("Asks before edits and commands your settings don't allow"),
+    description: msg(
+      "Auto-allows read-only inspection; asks before workspace edits, shell commands, and mutating tools",
+    ),
     icon: HandIcon,
   },
   "auto-accept-edits": {
     label: msg("Accept edits"),
-    description: msg("Approves file edits and file commands; asks for the rest"),
+    description: msg(
+      "Auto-allows reads and workspace file edits; asks before shell commands, out-of-workspace writes, and external mutations",
+    ),
     icon: FilePenLineIcon,
   },
   auto: {
     label: msg("Approve for me"),
-    description: msg("Reviews approval requests for you"),
+    description: msg(
+      "Auto-allows reads and workspace edits; reviews shell commands and external mutations automatically",
+    ),
     icon: ShieldCheckIcon,
   },
   "full-access": {
     label: msg("Full access"),
-    description: msg("Never asks before edits or commands"),
+    description: msg(
+      "Auto-allows workspace edits, commands, and tools without prompts; child agents and BTW inherit up to this ceiling",
+    ),
     icon: ShieldAlertIcon,
   },
 };

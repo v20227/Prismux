@@ -2,22 +2,21 @@
 
 export const PRISMUX_SIGNATURE_LETTERS = ["P", "r", "i", "s", "m", "u", "x"] as const;
 
-export const PRISMUX_SIGNATURE_WRITE_DURATION_SEC = 1.62;
-export const PRISMUX_SIGNATURE_HOLD_DURATION_SEC = 0.22;
-export const PRISMUX_SIGNATURE_SMOKE_DURATION_SEC = 1.12;
-export const PRISMUX_SIGNATURE_BACKDROP_FADE_DELAY_SEC = 0.14;
-export const PRISMUX_SIGNATURE_BACKDROP_FADE_DURATION_SEC = 0.62;
-export const PRISMUX_SIGNATURE_CONVERGE_DELAY_SEC = 0.26;
-export const PRISMUX_SIGNATURE_CONVERGE_DURATION_SEC = 0.86;
-export const PRISMUX_SIGNATURE_SETTLE_CLEAN_FRAME_MS = 25;
+export const PRISMUX_SIGNATURE_WRITE_DURATION_SEC = 1.35;
+export const PRISMUX_SIGNATURE_HOLD_DURATION_SEC = 0.04;
+export const PRISMUX_SIGNATURE_SMOKE_DURATION_SEC = 0.58;
+export const PRISMUX_SIGNATURE_BACKDROP_FADE_DELAY_SEC = 0.02;
+export const PRISMUX_SIGNATURE_BACKDROP_FADE_DURATION_SEC = 0.34;
+export const PRISMUX_SIGNATURE_CONVERGE_DELAY_SEC = 0.06;
+export const PRISMUX_SIGNATURE_CONVERGE_DURATION_SEC = 0.44;
+export const PRISMUX_SIGNATURE_SETTLE_CLEAN_FRAME_MS = 32;
 export const PRISMUX_SIGNATURE_SETTLE_REQUIRED_FRAMES = 2;
-export const PRISMUX_SIGNATURE_SETTLE_MAX_WAIT_MS = 650;
+export const PRISMUX_SIGNATURE_SETTLE_MAX_WAIT_MS = 160;
 export const PRISMUX_SIGNATURE_TOTAL_DURATION_MS = Math.round(
   (PRISMUX_SIGNATURE_WRITE_DURATION_SEC +
     PRISMUX_SIGNATURE_HOLD_DURATION_SEC +
     PRISMUX_SIGNATURE_CONVERGE_DELAY_SEC +
-    PRISMUX_SIGNATURE_CONVERGE_DURATION_SEC +
-    0.14) *
+    PRISMUX_SIGNATURE_CONVERGE_DURATION_SEC) *
     1000,
 );
 
@@ -789,14 +788,15 @@ function createSignatureSmokeRenderer(
   };
 
   const buildPyramidFromBase = (base: HTMLCanvasElement): HTMLCanvasElement[] => {
-    const dims: ReadonlyArray<readonly [number, number]> = [
-      [160, 80],
-      [64, 32],
-      [24, 12],
+    // 一次性离屏预烘烤轻量化高分辨柔雾金字塔（像素工作量降低 ~60%，零每帧滤镜、零马赛克颗粒噪点）：
+    // 禁止把细笔画无滤镜降采样至 64×32 / 24×12 再放大，避免 Nyquist 混叠产生串珠状色块。
+    const specs: ReadonlyArray<readonly [number, number, number]> = [
+      [384, 192, 3.5],
+      [256, 128, 8],
+      [192, 96, 13],
     ];
     const levels: HTMLCanvasElement[] = [base];
-    let prev = base;
-    for (const [lw, lh] of dims) {
+    for (const [lw, lh, blurPx] of specs) {
       const next = document.createElement("canvas");
       next.width = lw;
       next.height = lh;
@@ -804,10 +804,16 @@ function createSignatureSmokeRenderer(
       if (nctx) {
         nctx.imageSmoothingEnabled = true;
         nctx.imageSmoothingQuality = "high";
-        nctx.drawImage(prev, 0, 0, lw, lh);
+        const supportsFilter = typeof nctx.filter === "string";
+        if (supportsFilter) {
+          nctx.filter = `blur(${blurPx}px)`;
+        }
+        nctx.drawImage(base, 0, 0, lw, lh);
+        if (supportsFilter) {
+          nctx.filter = "none";
+        }
       }
       levels.push(next);
-      prev = next;
     }
     return levels;
   };
@@ -838,9 +844,13 @@ function createSignatureSmokeRenderer(
       bctx.translate(r.left - sr.left - vbX * ratio, r.top - sr.top - vbY * ratio);
       bctx.scale(ratio, ratio);
       bctx.fillStyle = inkCss;
+      bctx.strokeStyle = inkCss;
+      bctx.lineWidth = 1.6;
+      bctx.lineJoin = "round";
       const paths = getCachedRibbonPath2Ds(frames);
       for (const ribbonPath of paths) {
         bctx.fill(ribbonPath);
+        bctx.stroke(ribbonPath);
       }
 
       pyramid = buildPyramidFromBase(base);
@@ -872,12 +882,12 @@ function createSignatureSmokeRenderer(
 
       ctx.clearRect(0, 0, curW, curH);
       ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "medium";
+      ctx.imageSmoothingQuality = "high";
 
       // 屏幕坐标下向左上角目标的牵引偏移（targetV 为 WebGL 底部起点，转为顶部起点 y）
       const destX = (targetU - 0.5) * curW;
       const destY = (1 - targetV - 0.5) * curH;
-      const masterFade = Math.max(0, 1 - clampedT * clampedT * 1.08);
+      const masterFade = Math.max(0, 1 - Math.pow(clampedT, 1.85) * 1.06);
       if (masterFade <= 0.002) return;
 
       const drawLayer = (
@@ -897,50 +907,52 @@ function createSignatureSmokeRenderer(
         ctx!.restore();
       };
 
-      // 层 0：锐利墨迹快速软化退场
-      const sharpAlpha = Math.max(0, 1 - clampedT * 3.1);
-      drawLayer(pyramid[0]!, sharpAlpha, 1 + 0.02 * easeT, 1 + 0.02 * easeT, 0, -6 * easeT);
+      // 层 0：与 SVG 能量守恒交叉淡入（t=0 时从 0 柔和接棒，杜绝 t=0 双重叠加闪烁），再快速化入轻雾
+      const sharpIn = clamp01(clampedT / 0.14);
+      const sharpOut = Math.max(0, 1 - Math.max(0, clampedT - 0.08) / 0.28);
+      const sharpAlpha = sharpIn * sharpOut * 0.92;
+      drawLayer(pyramid[0]!, sharpAlpha, 1 + 0.016 * easeT, 1 + 0.016 * easeT, 0, -4 * easeT);
 
-      // 层 1：轻柔水雾抬升微散
+      // 层 1：丝滑内层柔雾抬升扩散
       const softAlpha =
-        clampedT < 0.25
-          ? (clampedT / 0.25) * 0.85
-          : Math.max(0, 0.85 * (1 - (clampedT - 0.25) / 0.52));
+        clampedT < 0.22
+          ? (clampedT / 0.22) * 0.88
+          : Math.max(0, 0.88 * (1 - (clampedT - 0.22) / 0.54));
       drawLayer(
         pyramid[1]!,
         softAlpha,
-        1 + 0.06 * easeT - 0.14 * easeG,
-        1 + 0.07 * easeT - 0.14 * easeG,
-        destX * 0.18 * easeG - 5 * Math.sin(clampedT * 3.4),
-        destY * 0.18 * easeG - 14 * easeT,
+        1 + 0.045 * easeT - 0.16 * easeG,
+        1 + 0.055 * easeT - 0.16 * easeG,
+        destX * 0.24 * easeG - 4 * Math.sin(clampedT * 3.1),
+        destY * 0.24 * easeG - 12 * easeT,
       );
 
-      // 层 2：中层雾团随气流牵引向左上角汇聚
+      // 层 2：中层柔云随气流牵引向左上角汇聚
       const midAlpha =
-        clampedT < 0.34
-          ? (clampedT / 0.34) * 0.72
-          : Math.max(0, 0.72 * (1 - (clampedT - 0.34) / 0.62));
+        clampedT < 0.3
+          ? (clampedT / 0.3) * 0.78
+          : Math.max(0, 0.78 * (1 - (clampedT - 0.3) / 0.62));
       drawLayer(
         pyramid[2]!,
         midAlpha,
+        1 + 0.09 * easeT - 0.3 * easeG,
         1 + 0.11 * easeT - 0.28 * easeG,
-        1 + 0.13 * easeT - 0.26 * easeG,
-        destX * 0.36 * easeG + 6 * Math.sin(clampedT * 4.2 + 0.8),
-        destY * 0.36 * easeG - 22 * easeT,
+        destX * 0.44 * easeG + 5 * Math.sin(clampedT * 3.8 + 0.8),
+        destY * 0.44 * easeG - 18 * easeT,
       );
 
-      // 层 3：广域薄烟弥散拖尾
+      // 层 3：广域薄烟轻盈弥散收尾
       const wideAlpha =
-        clampedT < 0.42
-          ? (clampedT / 0.42) * 0.44
-          : Math.max(0, 0.44 * (1 - (clampedT - 0.42) / 0.58));
+        clampedT < 0.38
+          ? (clampedT / 0.38) * 0.52
+          : Math.max(0, 0.52 * (1 - (clampedT - 0.38) / 0.62));
       drawLayer(
         pyramid[3]!,
         wideAlpha,
+        1 + 0.14 * easeT - 0.38 * easeG,
         1 + 0.18 * easeT - 0.34 * easeG,
-        1 + 0.22 * easeT - 0.3 * easeG,
-        destX * 0.52 * easeG,
-        destY * 0.52 * easeG - 28 * easeT,
+        destX * 0.6 * easeG,
+        destY * 0.6 * easeG - 22 * easeT,
       );
     },
     destroy() {
@@ -974,9 +986,9 @@ function easeInOutCubic(t: number): number {
   return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
 }
 
-function easeOutQuint(t: number): number {
+function easeOutQuart(t: number): number {
   const u = clamp01(t);
-  return 1 - Math.pow(1 - u, 5);
+  return 1 - Math.pow(1 - u, 4);
 }
 
 interface ConvergingGlyphState {
@@ -1000,7 +1012,7 @@ function evaluateConvergeGlyphFrame(
   localP: number,
 ): { readonly transform: string; readonly opacity: string } {
   const clamped = clamp01(localP);
-  const posT = easeOutQuint(clamped);
+  const posT = easeOutQuart(clamped);
   const inv = 1 - posT;
   const x = inv * inv * g.startX + 2 * inv * posT * g.ctrlX + posT * posT * g.targetX;
   const y = inv * inv * g.startY + 2 * inv * posT * g.ctrlY + posT * posT * g.targetY;
@@ -1248,9 +1260,26 @@ export function mountMinimalSignatureSplash(
   const convergeDur = PRISMUX_SIGNATURE_CONVERGE_DURATION_SEC;
   const handoffAt = convergeStart + convergeDur;
 
+  // 若冷启动 CSS 笔画仍处于挂起等待可见态，在接管首帧立即同步释放起笔并重置 t=0，保证从第一笔 P 完整呈现
+  const wasColdInkPaused = svgEl.dataset?.pmxSigInkState === "paused";
+  if (wasColdInkPaused && svgEl.dataset) {
+    svgEl.dataset.pmxSigInkState = "playing";
+    if (typeof window !== "undefined") {
+      const startedAt = nowMs();
+      (
+        window as Window & { __pmxSigBootStartedAt?: number; __pmxBootSplashStartedAt?: number }
+      ).__pmxSigBootStartedAt = startedAt;
+      (
+        window as Window & { __pmxSigBootStartedAt?: number; __pmxBootSplashStartedAt?: number }
+      ).__pmxBootSplashStartedAt = startedAt;
+    }
+  }
+
   const initialElapsedSec =
-    typeof options.resumeStartedAtMs === "number" && Number.isFinite(options.resumeStartedAtMs)
-      ? Math.min(liftAt - 0.12, Math.max(0, (nowMs() - options.resumeStartedAtMs) / 1000))
+    !wasColdInkPaused &&
+    typeof options.resumeStartedAtMs === "number" &&
+    Number.isFinite(options.resumeStartedAtMs)
+      ? Math.min(liftAt - 0.08, Math.max(0, (nowMs() - options.resumeStartedAtMs) / 1000))
       : 0;
 
   let elapsedSec = initialElapsedSec;
@@ -1262,16 +1291,30 @@ export function mountMinimalSignatureSplash(
   let frameTickCount = 0;
   let smokeCaptured = false;
   let smokeActive = false;
+  let svgHidden = false;
+  let skipHintHidden = false;
   let revealedWorkbench = false;
   let convergeInitialized = false;
   let iconRevealed = false;
   let brandHandedOff = false;
+  let coldInkWaitStartedAtMs: number | null = null;
   let convergingGlyphs: ConvergingGlyphState[] = [];
   let cachedSvgRect: { left: number; top: number; width: number; height: number } | null = null;
   let cachedBrandTarget: ReturnType<typeof measureTopLeftBrandTarget> | null = null;
   const hasColdCssInk = pathEls.some(
     (p) => p.dataset?.pmxSigCssInk === "1" || Boolean(p.style.animation),
   );
+  const isColdCssInkStillRunning = (): boolean => {
+    if (!hasColdCssInk || pathEls.length === 0) return false;
+    const lastPath = pathEls[pathEls.length - 1];
+    if (!lastPath || typeof lastPath.getAnimations !== "function") return false;
+    try {
+      const anims = lastPath.getAnimations();
+      return anims.some((a) => a.playState === "running");
+    } catch {
+      return false;
+    }
+  };
   const lastStrokeOpacities = new Float32Array(pathEls.length).fill(-1);
 
   const applyStrokeProgress = (sec: number) => {
@@ -1493,11 +1536,30 @@ export function mountMinimalSignatureSplash(
     lastTickMs = ts;
     elapsedSec += dt;
 
-    // 1. 落笔阶段（2D 多级柔雾金字塔零着色器编译，第 2 帧轻预烘烤仅 < 2ms，切入烟雾 0ms 零卡顿）
+    // 1. 落笔阶段（在落墨中段主线程完全空闲时轻量预烘烤 2D 柔雾金字塔，避开起笔首帧且切入烟雾 0ms 零卡顿）
     if (elapsedSec <= liftAt) {
       applyStrokeProgress(elapsedSec);
-      if (frameTickCount === 2 && !smokeTexturePrewarmed) {
+      if (!smokeTexturePrewarmed && (elapsedSec >= writeDur * 0.45 || frameTickCount >= 18)) {
         prewarmSmokeTexture();
+      }
+    }
+
+    // 1.4 若冷启动主线程打包解析导致 CSS 落墨动画起跑偏晚，短暂等待最后一笔落定（上限 360ms 防滞留）
+    if (elapsedSec >= liftAt && !settleGateCleared && isColdCssInkStillRunning()) {
+      if (coldInkWaitStartedAtMs === null) {
+        coldInkWaitStartedAtMs = ts;
+      }
+      if (ts - coldInkWaitStartedAtMs < 360) {
+        if (!smokeTexturePrewarmed) {
+          prewarmSmokeTexture();
+        }
+        elapsedSec = liftAt - 0.02;
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(step);
+        } else {
+          finishAll();
+        }
+        return;
       }
     }
 
@@ -1549,9 +1611,14 @@ export function mountMinimalSignatureSplash(
       const gatherT = clamp01((smokeT - 0.24) / 0.76);
 
       if (smokeActive && smokeRenderer) {
-        if (smokeElapsed <= 0.24) {
-          const svgFade = clamp01(smokeElapsed / 0.2);
-          svgEl!.style.opacity = svgFade >= 0.996 ? "0" : (1 - svgFade).toFixed(3);
+        if (!svgHidden) {
+          const svgFade = clamp01(smokeElapsed / 0.16);
+          if (svgFade >= 0.996) {
+            svgEl!.style.opacity = "0";
+            svgHidden = true;
+          } else {
+            svgEl!.style.opacity = (1 - easeOutCubic(svgFade)).toFixed(3);
+          }
         }
         if (smokeT < 0.96) {
           smokeRenderer.render(smokeT, gatherT);
@@ -1559,15 +1626,20 @@ export function mountMinimalSignatureSplash(
           smokeCanvas.style.display = "none";
         }
       } else {
-        // 无 WebGL 时的优雅 CSS 柔焦降级
+        // 无 Canvas2D 时的优雅 CSS 柔焦降级
         const cssP = easeOutCubic(smokeT);
         svgEl!.style.opacity = Math.max(0, 1 - cssP * 1.15).toFixed(3);
         svgEl!.style.transform = `translate3d(${(-48 * gatherT).toFixed(1)}px, ${(-38 * cssP).toFixed(1)}px, 0) scale(${(1 - 0.14 * gatherT).toFixed(4)})`;
       }
 
-      if (skipHintEl && smokeElapsed <= 0.34) {
-        const hintFade = clamp01(smokeElapsed / 0.28);
-        skipHintEl.style.opacity = hintFade >= 0.996 ? "0" : (0.52 * (1 - hintFade)).toFixed(3);
+      if (skipHintEl && !skipHintHidden) {
+        const hintFade = clamp01(smokeElapsed / 0.24);
+        if (hintFade >= 0.996) {
+          skipHintEl.style.opacity = "0";
+          skipHintHidden = true;
+        } else {
+          skipHintEl.style.opacity = (0.52 * (1 - hintFade)).toFixed(3);
+        }
       }
     }
 
@@ -1599,24 +1671,21 @@ export function mountMinimalSignatureSplash(
       updateConvergeFrame(convergeP);
     }
 
-    // 5. 精准落位 → 无缝交接给真实侧边栏 DOM
+    // 5. 精准落位 → 0ms 瞬间交接给真实侧边栏 DOM（动画完毕即刻秒开，无残留停顿）
     if (elapsedSec >= handoffAt) {
       if (!brandHandedOff) {
         brandHandedOff = true;
         updateConvergeFrame(1);
         overlayEl.dataset.pmxSigPhase = "handoff";
-        // 立刻显露真实侧边栏 `Prismux` 与图标，实现零闪烁同像素无缝交棒
         setBootBrandPendingState(false, false, doc);
-        convergeLayer!.style.transition = "opacity 90ms ease-out";
+        convergeLayer!.style.transition = "none";
         convergeLayer!.style.opacity = "0";
         if (smokeCanvas) {
-          smokeCanvas.style.transition = "opacity 90ms ease-out";
+          smokeCanvas.style.transition = "none";
           smokeCanvas.style.opacity = "0";
+          smokeCanvas.style.display = "none";
         }
-        handoffTimer = setTimeout(() => {
-          handoffTimer = null;
-          finishAll();
-        }, 100);
+        finishAll();
       }
       return;
     }

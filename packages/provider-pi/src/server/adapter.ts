@@ -27,6 +27,7 @@ import {
   type ProviderInstanceId,
   type MessageId,
   type OrchestrationV2ProviderTurnTokenUsage,
+  type ThreadTokenUsageSnapshot,
   type TurnTokenUsage,
 } from "@prismux/core-contracts";
 import { PiSettings } from "../settings.ts";
@@ -93,7 +94,16 @@ import {
   materializePiPrismuxMcpExtension,
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
-import { PI_FILE_CHANGE_TOOLS, PI_PRISMUX_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  extractProposedPlanFromAssistantText,
+  parseLeadingPlanCommand,
+  stripLeadingPlanCommandForProvider,
+} from "@prismux/provider-core/server/proposedPlanExtraction";
+import {
+  PI_FILE_CHANGE_TOOLS,
+  PI_PRISMUX_INTERACTION_MODE_COMMAND,
+  PI_PRISMUX_SERVICE_TIER_COMMAND,
+} from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
@@ -414,6 +424,8 @@ interface ActivePiTurn {
   sawAgentActivity: boolean;
   adoptedWake: boolean;
   promptMayBeCommandOnly: boolean;
+  compactedThisTurn: boolean;
+  completedCompactionEmitted: boolean;
   latestCompactionAfterTokens: number | null;
   lastLiveUsedTokens: number | null;
   lastLiveUsageSignature: string | null;
@@ -917,6 +929,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // Pi reloads extensions (resetting the tier) on paths the adapter cannot see, so a chosen tier
       // is resent every turn; Standard sends a clear only when an earlier tier may still be set.
       let serviceTierMayBeSet = false;
+      let interactionModeMayBePlan = false;
       let appliedSessionName: string | null = null;
       const outOfTurnExtensionErrors: Array<PiRpcRecord> = [];
       let lastKnownLeaf: string | null = null;
@@ -1313,15 +1326,23 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         fallbackUsedTokens: number | null,
         messageUsage: PiMessageTokenUsage | undefined,
         updatedAt: DateTime.Utc,
+        compactedThisTurn = false,
       ): OrchestrationV2ProviderTurnTokenUsage | undefined => {
         const contextUsage = recordField(stats, "contextUsage");
         const maxTokens = nonNegativeInteger(contextUsage, "contextWindow");
-        const usedTokens =
-          nonNegativeInteger(contextUsage, "tokens") ?? fallbackUsedTokens ?? undefined;
+        const reportedTokens = nonNegativeInteger(contextUsage, "tokens");
+        const usedTokens = reportedTokens ?? fallbackUsedTokens ?? undefined;
         if (usedTokens === undefined || maxTokens === undefined || maxTokens === 0)
           return undefined;
         // Stats `tokens` are whole-session totals; the breakdown comes from the turn's last message.
-        return { usedTokens, maxTokens, ...messageUsage, updatedAt: DateTime.formatIso(updatedAt) };
+        // After compaction, omit pre-compaction message breakdown when falling back to estimatedTokensAfter.
+        const includeMessageUsage = !compactedThisTurn || reportedTokens !== undefined;
+        return {
+          usedTokens,
+          maxTokens,
+          ...(includeMessageUsage ? messageUsage : undefined),
+          updatedAt: DateTime.formatIso(updatedAt),
+        };
       };
 
       const readTokenUsage = (turn: ActivePiTurn, updatedAt: DateTime.Utc) =>
@@ -1332,6 +1353,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.latestCompactionAfterTokens,
               turn.lastMessageUsage,
               updatedAt,
+              turn.compactedThisTurn,
             ),
           ),
           Effect.orElseSucceed(() => undefined),
@@ -2499,6 +2521,65 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const interrupted = turn.interrupted || turn.nativeAborted;
         const completedAt = yield* DateTime.now;
         yield* completeOpenStreamItems(turn);
+        const turnFailure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        if (
+          !interrupted &&
+          turnFailure === null &&
+          turn.turnInput.runtimePolicy.interactionMode === "plan"
+        ) {
+          const assistantText = Array.from(turn.streamItems.values())
+            .filter((item) => item.kind === "assistant_message" && item.text.trim().length > 0)
+            .map((item) => item.text)
+            .join("\n\n")
+            .trim();
+          const extractedPlan = extractProposedPlanFromAssistantText(assistantText);
+          if (extractedPlan !== null) {
+            const proposedPlanId = yield* idAllocator.allocate
+              .plan({
+                threadId: turn.turnInput.threadId,
+                runId: turn.turnInput.runId,
+                driver: PI_PROVIDER,
+              })
+              .pipe(Effect.orDie);
+            const nativeItemId = `${turn.providerTurn.id}:proposed-plan`;
+            const base = baseItemFields(turn, nativeItemId, turn.startedAt, completedAt);
+            yield* emitItemNode(
+              turn,
+              nativeItemId,
+              "plan",
+              "completed",
+              turn.startedAt,
+              completedAt,
+            );
+            yield* emit({
+              type: "plan.updated",
+              driver: PI_PROVIDER,
+              plan: {
+                id: proposedPlanId,
+                threadId: turn.turnInput.threadId,
+                runId: turn.turnInput.runId,
+                nodeId: base.nodeId,
+                kind: "proposed_plan",
+                status: "active",
+                markdown: extractedPlan,
+              },
+            });
+            yield* emit({
+              type: "turn_item.updated",
+              driver: PI_PROVIDER,
+              turnItem: {
+                ...base,
+                status: "completed",
+                title: null,
+                completedAt,
+                type: "proposed_plan",
+                planId: proposedPlanId,
+                markdown: extractedPlan,
+                streaming: false,
+              },
+            });
+          }
+        }
         if (turn.activeCompaction !== null) {
           const status = interrupted ? "cancelled" : turn.failure === null ? "completed" : "failed";
           yield* emitCompaction(turn, turn.activeCompaction, status);
@@ -2576,10 +2657,33 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
           },
         });
+        const knownContextMax =
+          enrichedTokenUsage?.maxTokens ??
+          state.providerThread.contextUsage?.maxTokens ??
+          runtime.getModelContextWindow?.(turn.turnInput.modelSelection);
+        const nextContextUsage: ThreadTokenUsageSnapshot | null | undefined =
+          enrichedTokenUsage !== undefined
+            ? {
+                usedTokens: enrichedTokenUsage.usedTokens,
+                ...(knownContextMax != null && knownContextMax > 0
+                  ? { maxTokens: knownContextMax }
+                  : {}),
+              }
+            : turn.compactedThisTurn
+              ? turn.latestCompactionAfterTokens !== null
+                ? {
+                    usedTokens: turn.latestCompactionAfterTokens,
+                    ...(knownContextMax != null && knownContextMax > 0
+                      ? { maxTokens: knownContextMax }
+                      : {}),
+                  }
+                : null
+              : undefined;
         yield* updateProviderThread(
           state,
           {
             status: "idle",
+            ...(nextContextUsage === undefined ? {} : { contextUsage: nextContextUsage }),
             ...(treeRefs === null
               ? {}
               : {
@@ -3005,16 +3109,37 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             // Clear overflow failures only when compaction will retry; ordinary compaction must retain exhausted retries.
             if (event["willRetry"] === true) turn.failure = null;
-            turn.latestCompactionAfterTokens =
-              nonNegativeInteger(result, "estimatedTokensAfter") ?? null;
+            turn.compactedThisTurn = true;
+            turn.completedCompactionEmitted = true;
             const summary = recordString(result, "summary");
             const beforeTokenCount = nonNegativeInteger(result, "tokensBefore");
             const afterTokenCount = nonNegativeInteger(result, "estimatedTokensAfter");
+            turn.latestCompactionAfterTokens = afterTokenCount ?? null;
             yield* emitCompaction(turn, compaction, "completed", {
               ...(summary === undefined ? {} : { summary }),
               ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
               ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
             });
+            if (state !== null) {
+              const knownMaxTokens =
+                state.providerThread.contextUsage?.maxTokens ??
+                runtime.getModelContextWindow?.(turn.turnInput.modelSelection);
+              const postCompactionContextUsage: ThreadTokenUsageSnapshot | null =
+                afterTokenCount !== undefined
+                  ? {
+                      usedTokens: afterTokenCount,
+                      ...(knownMaxTokens != null && knownMaxTokens > 0
+                        ? { maxTokens: knownMaxTokens }
+                        : {}),
+                    }
+                  : null;
+              if (
+                state.providerThread.contextUsage !== postCompactionContextUsage &&
+                (state.providerThread.contextUsage !== null || postCompactionContextUsage !== null)
+              ) {
+                yield* updateProviderThread(state, { contextUsage: postCompactionContextUsage });
+              }
+            }
             if (
               (turn.settleWhenIdle || !turn.sawAgentActivity) &&
               releasedPromptTurnId !== turn.providerTurn.id
@@ -3138,6 +3263,53 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 pendingCompact?.providerTurnId === turn?.providerTurn.id ? turn : null;
               if (compactTurn !== null) compactTurn.manualCompactInFlight = false;
               if (event["success"] === true) {
+                if (compactTurn !== null) {
+                  const data = recordField(event, "data");
+                  const summary = recordString(data, "summary");
+                  const beforeTokenCount = nonNegativeInteger(data, "tokensBefore");
+                  const afterTokenCount = nonNegativeInteger(data, "estimatedTokensAfter");
+                  compactTurn.compactedThisTurn = true;
+                  if (afterTokenCount !== undefined) {
+                    compactTurn.latestCompactionAfterTokens = afterTokenCount;
+                  }
+                  if (!compactTurn.completedCompactionEmitted) {
+                    const observedAt = yield* DateTime.now;
+                    const compaction = compactTurn.activeCompaction ?? {
+                      nativeItemId: compactionNativeItemId(compactTurn),
+                      startedAt: compactTurn.startedAt ?? observedAt,
+                    };
+                    compactTurn.activeCompaction = null;
+                    compactTurn.completedCompactionEmitted = true;
+                    yield* emitCompaction(compactTurn, compaction, "completed", {
+                      ...(summary === undefined ? {} : { summary }),
+                      ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
+                      ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
+                    });
+                    if (state !== null) {
+                      const knownMaxTokens =
+                        state.providerThread.contextUsage?.maxTokens ??
+                        runtime.getModelContextWindow?.(compactTurn.turnInput.modelSelection);
+                      const postCompactionContextUsage: ThreadTokenUsageSnapshot | null =
+                        afterTokenCount !== undefined
+                          ? {
+                              usedTokens: afterTokenCount,
+                              ...(knownMaxTokens != null && knownMaxTokens > 0
+                                ? { maxTokens: knownMaxTokens }
+                                : {}),
+                            }
+                          : null;
+                      if (
+                        state.providerThread.contextUsage !== postCompactionContextUsage &&
+                        (state.providerThread.contextUsage !== null ||
+                          postCompactionContextUsage !== null)
+                      ) {
+                        yield* updateProviderThread(state, {
+                          contextUsage: postCompactionContextUsage,
+                        });
+                      }
+                    }
+                  }
+                }
                 if (
                   compactTurn !== null &&
                   (compactTurn.settleWhenIdle ||
@@ -3860,6 +4032,23 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
       });
 
+      const applyInteractionMode = Effect.fnUntraced(function* (
+        interactionMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"],
+      ) {
+        const wantPlan = interactionMode === "plan";
+        if (!wantPlan && !interactionModeMayBePlan) return;
+        interactionModeMayBePlan = true;
+        const result = yield* request({
+          type: "prompt",
+          message: `/${PI_PRISMUX_INTERACTION_MODE_COMMAND} ${wantPlan ? "plan" : "default"}`,
+        });
+        const disposition = recordString(result, "disposition");
+        if (disposition !== undefined && disposition !== "handled") {
+          return yield* protocolError("Prismux's Pi extension did not apply the interaction mode");
+        }
+        interactionModeMayBePlan = wantPlan;
+      });
+
       const resolvePromptPayload = Effect.fnUntraced(function* (
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
@@ -3939,11 +4128,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 }),
             ),
           ),
-        compactThread: (turnInput) =>
-          runtime.startTurn({
+        compactThread: (turnInput) => {
+          const trimmed = turnInput.message.text.trim();
+          const compactText =
+            parsePiCompactCommand(trimmed) !== null
+              ? trimmed
+              : trimmed.length > 0
+                ? `/compact ${trimmed}`
+                : "/compact";
+          return runtime.startTurn({
             ...turnInput,
-            message: { ...turnInput.message, text: "/compact" },
-          }),
+            message: { ...turnInput.message, text: compactText },
+          });
+        },
         startTurn: Effect.fn("PiAdapter.startTurn")(
           function* (turnInput) {
             if (registrationInProgress)
@@ -3974,7 +4171,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const continuation =
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
-            if (!continuation) yield* applySelection(turnInput.modelSelection);
+            if (!continuation) {
+              yield* applySelection(turnInput.modelSelection);
+              yield* applyInteractionMode(turnInput.runtimePolicy.interactionMode);
+            }
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({
                 type: "set_session_name",
@@ -3991,9 +4191,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const compactCommand = continuation
               ? null
               : parsePiCompactCommand(turnInput.message.text);
+            const effectiveUserText =
+              turnInput.runtimePolicy.interactionMode === "plan" &&
+              parseLeadingPlanCommand(turnInput.message.text).matched
+                ? stripLeadingPlanCommandForProvider(turnInput.message.text)
+                : turnInput.message.text;
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
+                ? yield* resolvePromptPayload(effectiveUserText, turnInput.message.attachments)
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -4031,6 +4236,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               adoptedWake: false,
               promptMayBeCommandOnly:
                 compactCommand !== null || (payload?.message.trimStart().startsWith("/") ?? false),
+              compactedThisTurn: false,
+              completedCompactionEmitted: false,
               latestCompactionAfterTokens: null,
               lastLiveUsedTokens: null,
               lastLiveUsageSignature: null,

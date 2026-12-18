@@ -7,8 +7,9 @@ import {
   AgentBrandLogo,
   DEVIN_BRAND_COLOR,
   DSH_BRAND_COLOR,
-  GLM_BRAND_COLOR,
   KIRO_BRAND_COLOR,
+  META_BRAND_COLOR,
+  MIMO_BRAND_COLOR,
   MINIMAX_BRAND_COLOR,
   MISTRAL_BRAND_COLOR,
   OPENHANDS_BRAND_COLOR,
@@ -88,6 +89,14 @@ describe("resolveAcpAgentBrandKey", () => {
       { input: { agentId: "kilo" }, expected: "kilo" },
       { input: { agentId: "junie" }, expected: "junie" },
       { input: { agentId: "amp-acp" }, expected: "amp" },
+      { input: { agentId: "hunyuan-acp" }, expected: "hunyuan" },
+      { input: { displayName: "Tencent Hunyuan" }, expected: "hunyuan" },
+      { input: { agentId: "mimo-code" }, expected: "mimo" },
+      { input: { displayName: "Xiaomi MiMo" }, expected: "mimo" },
+      { input: { agentId: "muse-spark" }, expected: "muse" },
+      { input: { displayName: "Meta Llama" }, expected: "meta" },
+      { input: { displayName: "Doubao Code" }, expected: "doubao" },
+      { input: { displayName: "StepFun" }, expected: "stepfun" },
     ];
 
     for (const { input, expected } of cases) {
@@ -141,7 +150,9 @@ describe("ProviderInstanceIcon official ACP brand icons", () => {
     for (const html of [registryGlm, localGlmByName, localGlmByCmd]) {
       expect(html).toContain('data-acp-brand="glm"');
       expect(html).toContain('data-acp-brand-icon="glm"');
-      expect(html).toContain(`fill="${GLM_BRAND_COLOR}"`);
+      // Official Z.AI dark rounded-square badge with crisp white Z glyph
+      expect(html).toContain('fill="#1C1F2B"');
+      expect(html).toContain('fill="#FFFFFF"');
       expect(html).not.toContain(GENERIC_ACP_HEXAGON_VIEWBOX);
       expect(html).not.toContain('data-slot="acp-icon-fallback"');
     }
@@ -269,6 +280,29 @@ describe("ProviderInstanceIcon official ACP brand icons", () => {
         agentId: "antigravity-acp",
         expectedMarker: "#4285F4",
       },
+      {
+        displayName: "Tencent Hunyuan",
+        agentId: "hunyuan-acp",
+        expectedMarker: 'data-acp-brand-icon="hunyuan"',
+        expectedColor: "#0055E9",
+      },
+      {
+        displayName: "Xiaomi MiMo",
+        agentId: "mimo-code",
+        expectedMarker: 'data-acp-brand-icon="mimo"',
+        expectedColor: MIMO_BRAND_COLOR,
+      },
+      {
+        displayName: "Meta Llama",
+        agentId: "meta-llama",
+        expectedMarker: 'data-acp-brand-icon="meta"',
+        expectedColor: META_BRAND_COLOR,
+      },
+      {
+        displayName: "MuseSpark",
+        agentId: "muse-spark",
+        expectedMarker: 'data-acp-brand-icon="muse"',
+      },
     ];
 
     for (const agent of agents) {
@@ -313,8 +347,31 @@ describe("ProviderInstanceIcon official ACP brand icons", () => {
   it("renders official logos in AgentBrandLogo and ModelPickerSidebar for local GLM and registry ACP agents without hexagon nuts", () => {
     const glmLogoHtml = renderToStaticMarkup(<AgentBrandLogo provider="GLM Agent" size={16} />);
     expect(glmLogoHtml).toContain('data-agent-brand="glm"');
-    expect(glmLogoHtml).toContain(`fill="${GLM_BRAND_COLOR}"`);
+    expect(glmLogoHtml).toContain('fill="#1C1F2B"');
+    expect(glmLogoHtml).toContain('fill="#FFFFFF"');
     expect(glmLogoHtml).not.toContain(LEGACY_AGENT_BRAND_HEXAGON_PATH);
+
+    const kimiLogoHtml = renderToStaticMarkup(<AgentBrandLogo provider="kimi" size={16} />);
+    expect(kimiLogoHtml).toContain('data-agent-brand="kimi"');
+    expect(kimiLogoHtml).toContain("#1783FF");
+
+    const minimaxLogoHtml = renderToStaticMarkup(<AgentBrandLogo provider="minimax" size={16} />);
+    expect(minimaxLogoHtml).toContain('data-agent-brand="minimax"');
+    expect(minimaxLogoHtml).toContain("#E2167E");
+    expect(minimaxLogoHtml).toContain("#FE603C");
+
+    const museLogoHtml = renderToStaticMarkup(<AgentBrandLogo provider="muse" size={16} />);
+    expect(museLogoHtml).toContain('data-agent-brand="muse"');
+    expect(museLogoHtml).toContain("#0082FB");
+
+    const hunyuanLogoHtml = renderToStaticMarkup(<AgentBrandLogo provider="hunyuan" size={16} />);
+    expect(hunyuanLogoHtml).toContain('data-agent-brand="hunyuan"');
+    expect(hunyuanLogoHtml).toContain("#0055E9");
+    expect(hunyuanLogoHtml).toContain("#00BCFF");
+
+    const mimoLogoHtml = renderToStaticMarkup(<AgentBrandLogo provider="mimo" size={16} />);
+    expect(mimoLogoHtml).toContain('data-agent-brand="mimo"');
+    expect(mimoLogoHtml).toContain(MIMO_BRAND_COLOR);
 
     const customLogoHtml = renderToStaticMarkup(
       <AgentBrandLogo provider="My Local Bot" size={16} />,
@@ -391,6 +448,21 @@ describe("ProviderInstanceIcon official ACP brand icons", () => {
     expect(inferAgentBrandFromModel("qwen3-coder")).toBe("qwen");
     expect(inferAgentBrandFromModel("glm-5")).toBe("glm");
     expect(inferAgentBrandFromModel("kimi-k2")).toBe("kimi");
+    expect(inferAgentBrandFromModel("hunyuan-t1")).toBe("hunyuan");
+    expect(inferAgentBrandFromModel("hy4")).toBe("hunyuan");
+    expect(inferAgentBrandFromModel("hy4-f")).toBe("hunyuan");
+    expect(inferAgentBrandFromModel("hy-4-flash")).toBe("hunyuan");
+    expect(inferAgentBrandFromModel("tencent/hy4")).toBe("hunyuan");
+    expect(inferAgentBrandFromModel("hy-t1")).toBe("hunyuan");
+    expect(inferAgentBrandFromModel("gemini-4-hydrogen")).toBe("gemini");
+    expect(inferAgentBrandFromModel("hydrogen-v1")).toBeNull();
+    expect(inferAgentBrandFromModel("mimo-v2-pro")).toBe("mimo");
+    expect(inferAgentBrandFromModel("musespark-4")).toBe("muse");
+    expect(inferAgentBrandFromModel("llama-4-maverick")).toBe("meta");
+    expect(inferAgentBrandFromModel("doubao-1.5-pro")).toBe("doubao");
+    expect(inferAgentBrandFromModel("ernie-4.5")).toBe("wenxin");
+    expect(inferAgentBrandFromModel("step-2-16k")).toBe("stepfun");
+    expect(inferAgentBrandFromModel("rwkv-7-world")).toBe("rwkv");
     expect(inferAgentBrandFromModel("internal-custom-v1")).toBeNull();
 
     const dshModelFallbackHtml = renderToStaticMarkup(

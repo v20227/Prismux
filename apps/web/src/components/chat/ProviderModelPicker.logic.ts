@@ -1,3 +1,4 @@
+import { formatEffortLabel } from "@prismux/appearance";
 import type { ProviderDriverKind, ProviderInstanceId } from "@prismux/core-contracts";
 
 import {
@@ -13,11 +14,13 @@ export { orderProviderInstanceEntries };
 
 export const DEFAULT_AGENT_SCOPED_VISIBLE_MODELS = 10;
 /** Maximum number of single-line model rows shown simultaneously before scrolling kicks in. */
-export const MODEL_PICKER_VISIBLE_MODEL_LIMIT = 5;
+export const MODEL_PICKER_VISIBLE_MODEL_LIMIT = 8;
 export const MODEL_PICKER_ROW_HEIGHT_PX = 36;
 export const MODEL_PICKER_DIVIDER_HEIGHT_PX = 28;
-/** Fixed 5-row list viewport height (5 * 36px rows + 4 * 2px gaps + 12px vertical padding). */
-export const MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX = 200;
+/** Fixed 8-row list viewport height (8 * 36px rows + 7 * 2px gaps + 14px vertical padding). */
+export const MODEL_PICKER_EIGHT_ROW_VIEWPORT_HEIGHT_PX = 316;
+/** Legacy export alias kept for existing test compatibility. */
+export const MODEL_PICKER_FIVE_ROW_VIEWPORT_HEIGHT_PX = MODEL_PICKER_EIGHT_ROW_VIEWPORT_HEIGHT_PX;
 
 export interface HarnessSectionOffset {
   readonly instanceId: ProviderInstanceId;
@@ -377,4 +380,333 @@ export function resolveConcreteReasoningValue<
   const high = concreteChoices.find((choice) => choice.id.trim().toLowerCase() === "high");
   if (high) return high.id;
   return concreteChoices[Math.floor((concreteChoices.length - 1) / 2)]?.id ?? null;
+}
+
+const KNOWN_CANONICAL_EFFORT_IDS = new Set([
+  "default",
+  "off",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "extra_high",
+  "extra-high",
+  "max",
+  "ultra",
+  "persistent",
+  "ultracode",
+  "ultrathink",
+  "extreme",
+  "auto",
+]);
+
+/** Compact English tick labels for reasoning-effort slider stops and badges. */
+export const SHORT_EFFORT_TICK_LABELS: Readonly<Record<string, string>> = {
+  default: "Default",
+  off: "Off",
+  none: "None",
+  minimal: "Mini",
+  low: "Low",
+  medium: "Med",
+  high: "High",
+  xhigh: "XHigh",
+  extra_high: "XHigh",
+  "extra-high": "XHigh",
+  "extra high": "XHigh",
+  max: "Max",
+  ultra: "Ultra",
+  persistent: "∞",
+  ultracode: "Ultracode",
+  ultrathink: "Ultrathink",
+  extreme: "Extreme",
+  auto: "Auto",
+};
+
+const FULL_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  default: "Default",
+  off: "Off",
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  extra_high: "Extra High",
+  "extra-high": "Extra High",
+  "extra high": "Extra High",
+  max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
+  ultracode: "Ultracode",
+  ultrathink: "Ultrathink",
+  extreme: "Extreme",
+  auto: "Auto",
+};
+
+export function formatEffortTickLabel(
+  id: string,
+  fallbackLabel?: string,
+): { readonly tickLabel: string; readonly fullLabel: string } {
+  const key = id.trim().toLowerCase();
+  const isCanonical = KNOWN_CANONICAL_EFFORT_IDS.has(key);
+  const fullLabel =
+    FULL_EFFORT_LABELS[key] ??
+    (isCanonical ? formatEffortLabel(id) : fallbackLabel?.trim() || formatEffortLabel(id));
+  const tickLabel = SHORT_EFFORT_TICK_LABELS[key] ?? fullLabel;
+  return { tickLabel, fullLabel };
+}
+
+export interface EffortSemanticColors {
+  readonly dark: string;
+  readonly light: string;
+  readonly glowDark: string;
+  readonly glowLight: string;
+}
+
+const EFFORT_SEMANTIC_PALETTE: Readonly<Record<string, EffortSemanticColors>> = {
+  off: {
+    dark: "#94a3b8",
+    light: "#475569",
+    glowDark: "rgba(148, 163, 184, 0.14)",
+    glowLight: "rgba(71, 85, 105, 0.09)",
+  },
+  none: {
+    dark: "#94a3b8",
+    light: "#475569",
+    glowDark: "rgba(148, 163, 184, 0.14)",
+    glowLight: "rgba(71, 85, 105, 0.09)",
+  },
+  minimal: {
+    dark: "#38bdf8",
+    light: "#0284c7",
+    glowDark: "rgba(56, 189, 248, 0.18)",
+    glowLight: "rgba(2, 132, 199, 0.12)",
+  },
+  mini: {
+    dark: "#38bdf8",
+    light: "#0284c7",
+    glowDark: "rgba(56, 189, 248, 0.18)",
+    glowLight: "rgba(2, 132, 199, 0.12)",
+  },
+  low: {
+    dark: "#38bdf8",
+    light: "#0284c7",
+    glowDark: "rgba(56, 189, 248, 0.18)",
+    glowLight: "rgba(2, 132, 199, 0.12)",
+  },
+  med: {
+    dark: "#34d399",
+    light: "#059669",
+    glowDark: "rgba(52, 211, 153, 0.18)",
+    glowLight: "rgba(5, 150, 105, 0.12)",
+  },
+  medium: {
+    dark: "#34d399",
+    light: "#059669",
+    glowDark: "rgba(52, 211, 153, 0.18)",
+    glowLight: "rgba(5, 150, 105, 0.12)",
+  },
+  on: {
+    dark: "#34d399",
+    light: "#059669",
+    glowDark: "rgba(52, 211, 153, 0.18)",
+    glowLight: "rgba(5, 150, 105, 0.12)",
+  },
+  auto: {
+    dark: "#34d399",
+    light: "#059669",
+    glowDark: "rgba(52, 211, 153, 0.18)",
+    glowLight: "rgba(5, 150, 105, 0.12)",
+  },
+  high: {
+    dark: "#818cf8",
+    light: "#4f46e5",
+    glowDark: "rgba(129, 140, 248, 0.2)",
+    glowLight: "rgba(79, 70, 229, 0.12)",
+  },
+  xhigh: {
+    dark: "#fbbf24",
+    light: "#d97706",
+    glowDark: "rgba(251, 191, 36, 0.2)",
+    glowLight: "rgba(217, 119, 6, 0.13)",
+  },
+  extra_high: {
+    dark: "#fbbf24",
+    light: "#d97706",
+    glowDark: "rgba(251, 191, 36, 0.2)",
+    glowLight: "rgba(217, 119, 6, 0.13)",
+  },
+  "extra-high": {
+    dark: "#fbbf24",
+    light: "#d97706",
+    glowDark: "rgba(251, 191, 36, 0.2)",
+    glowLight: "rgba(217, 119, 6, 0.13)",
+  },
+  max: {
+    dark: "#fbbf24",
+    light: "#d97706",
+    glowDark: "rgba(251, 191, 36, 0.2)",
+    glowLight: "rgba(217, 119, 6, 0.13)",
+  },
+  ultra: {
+    dark: "#fb7185",
+    light: "#e11d48",
+    glowDark: "rgba(251, 113, 133, 0.22)",
+    glowLight: "rgba(225, 29, 72, 0.13)",
+  },
+  ultracode: {
+    dark: "#fb7185",
+    light: "#e11d48",
+    glowDark: "rgba(251, 113, 133, 0.22)",
+    glowLight: "rgba(225, 29, 72, 0.13)",
+  },
+  ultrathink: {
+    dark: "#fb7185",
+    light: "#e11d48",
+    glowDark: "rgba(251, 113, 133, 0.22)",
+    glowLight: "rgba(225, 29, 72, 0.13)",
+  },
+  extreme: {
+    dark: "#fb7185",
+    light: "#e11d48",
+    glowDark: "rgba(251, 113, 133, 0.22)",
+    glowLight: "rgba(225, 29, 72, 0.13)",
+  },
+  persistent: {
+    dark: "#f472b6",
+    light: "#db2777",
+    glowDark: "rgba(244, 114, 182, 0.22)",
+    glowLight: "rgba(219, 39, 119, 0.13)",
+  },
+};
+
+const DEFAULT_EFFORT_SEMANTIC_COLORS: EffortSemanticColors = {
+  dark: "#a1a1aa",
+  light: "#52525b",
+  glowDark: "rgba(161, 161, 170, 0.14)",
+  glowLight: "rgba(82, 82, 91, 0.08)",
+};
+
+/** Resolves Monolith Console semantic effort colors (Dark luminous + Light WCAG AA darkened). */
+export function resolveEffortSemanticColors(
+  effortIdOrLabel: string | null | undefined,
+): EffortSemanticColors {
+  if (!effortIdOrLabel) return DEFAULT_EFFORT_SEMANTIC_COLORS;
+  const key = effortIdOrLabel.trim().toLowerCase().replace(/\s+/g, "_");
+  return EFFORT_SEMANTIC_PALETTE[key] ?? DEFAULT_EFFORT_SEMANTIC_COLORS;
+}
+
+const MODEL_CODENAME_PATTERNS: ReadonlyArray<{
+  readonly regex: RegExp;
+  readonly format: (match: RegExpMatchArray) => string;
+}> = [
+  { regex: /\borchestrator\s*\(([^)]+)\)/i, format: () => "Orch" },
+  { regex: /\borchestrator\b/i, format: () => "Orch" },
+  { regex: /\b(opus|sonnet|haiku|fable)\b/i, format: (m) => capitalizeShortToken(m[1]!) },
+  {
+    regex: /\b(astra|sol|neon|hydrogen|carbon|spark|codex)\b/i,
+    format: (m) => capitalizeShortToken(m[1]!),
+  },
+  {
+    regex: /\bdeepseek[-_\s]+(v\d+(?:\.\d+)?|r\d+(?:\.\d+)?)/i,
+    format: (m) => m[1]!.toUpperCase(),
+  },
+  { regex: /\bminimax[-_\s]+(m\d+(?:\.\d+)?)/i, format: (m) => m[1]!.toUpperCase() },
+  { regex: /\bkimi[-_\s]+(k\d+(?:\.\d+)?)/i, format: (m) => m[1]!.toUpperCase() },
+  {
+    regex: /\b(glm[-_\s]?\d+(?:\.\d+)?)/i,
+    format: (m) => m[1]!.replace(/[-_\s]+/g, "").toUpperCase(),
+  },
+  {
+    regex: /\b(qwen[-_\s]?\d+(?:\.\d+)?)/i,
+    format: (m) => `Qwen${m[1]!.replace(/^qwen[-_\s]?/i, "")}`,
+  },
+  {
+    regex: /\b(grok[-_\s]?\d+(?:\.\d+)?)/i,
+    format: (m) => `Grok ${m[1]!.replace(/^grok[-_\s]?/i, "")}`,
+  },
+  { regex: /\b(?:hunyuan|hy)[-_\s]?(\d+(?:\.\d+)?)/i, format: (m) => `HY${m[1]!}` },
+  { regex: /\bgpt[-_\s]+(\d+(?:\.\d+)?)/i, format: (m) => `GPT-${m[1]!}` },
+  {
+    regex: /\bgemini[-_\s]+(\d+(?:\.\d+)?)\s*(pro|flash|ultra|lite)?/i,
+    format: (m) => (m[2] ? capitalizeShortToken(m[2]) : `G${m[1]!}`),
+  },
+];
+
+function capitalizeShortToken(token: string): string {
+  if (!token) return token;
+  return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();
+}
+
+/**
+ * Formats a compact single-line model codename for the 60px bottom-left telemetry tile
+ * (e.g. "GPT 6.3 Astra" -> "Astra", "Gemini 4 Neon" -> "Neon", "Claude Opus 5.5" -> "Opus",
+ * "DeepSeek-V4.1-Flash" -> "V4.1", "Minimax-M4" -> "M4").
+ */
+export function formatPickerBadgeModelCodeName(
+  modelName: string | null | undefined,
+  modelSlug?: string | null | undefined,
+): string {
+  const candidates = [modelName?.trim() ?? "", modelSlug?.trim() ?? ""].filter(Boolean);
+  for (const raw of candidates) {
+    const cleaned = raw.replace(/\s*\(unavailable\)\s*$/i, "").trim();
+    for (const pattern of MODEL_CODENAME_PATTERNS) {
+      const hit = cleaned.match(pattern.regex);
+      if (hit) {
+        return pattern.format(hit);
+      }
+    }
+  }
+  const fallbackSource = candidates[0] ?? "";
+  if (!fallbackSource) return "-";
+  const withoutVendor = fallbackSource
+    .replace(
+      /^(?:antigravity|agy|openai|anthropic|google|deepseek|minimax|alibaba|zhipu|xai|tencent)[/:_-]+/i,
+      "",
+    )
+    .trim();
+  const tokens = withoutVendor.split(/[\s/_-]+/).filter(Boolean);
+  const meaningful =
+    tokens.find((tok) => !/^(?:gpt|claude|gemini|model|chat)$/i.test(tok)) ??
+    tokens[0] ??
+    withoutVendor;
+  return meaningful.length > 10 ? meaningful.slice(0, 10) : meaningful;
+}
+
+/**
+ * Estimates visual character width units for the 60px Monolith Console bottom-left
+ * telemetry tile so short labels stay crisp at 11px while longer codenames/efforts
+ * shrink gracefully before truncating.
+ */
+export function measureTelemetryVisualUnits(label: string): number {
+  let units = 0;
+  for (const ch of label) {
+    if (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch)) {
+      units += 1.75;
+    } else if (/[WM@#%&]/.test(ch)) {
+      units += 1.25;
+    } else if (/[ijlI1.,!|:'\s-]/.test(ch)) {
+      units += 0.55;
+    } else {
+      units += 1;
+    }
+  }
+  return units;
+}
+
+/**
+ * Picks an adaptive Tailwind font-size class for telemetry tile lines inside the 60px corner cell:
+ * - Normal length (<= 6.2 units, e.g. "Astra", "Max", "Sonnet", "Ultra"): 11px (1:1 Monolith Console)
+ * - Medium-long (6.2 < u <= 8.2, e.g. "Hydrogen", "DeepSeek"): 10px
+ * - Long (8.2 < u <= 10.2, e.g. "Ultracode", "Ultrathink"): 9px
+ * - Extreme (> 10.2): 8.5px (plus truncate fallback)
+ */
+export function resolveTelemetryLabelSizeClass(label: string): string {
+  const units = measureTelemetryVisualUnits(label.trim());
+  if (units <= 6.2) return "text-[11px]";
+  if (units <= 8.2) return "text-[10px]";
+  if (units <= 10.2) return "text-[9px]";
+  return "text-[8.5px]";
 }

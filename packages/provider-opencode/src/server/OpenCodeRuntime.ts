@@ -221,6 +221,27 @@ export interface OpenCodeInventory {
 
 export type OpenCodeSlashCommand = Pick<Command, "name" | "description" | "source" | "hints">;
 
+export interface MatchedOpenCodeSlashCommand {
+  readonly name: string;
+  readonly arguments: string;
+}
+
+/** 大小写不敏感匹配 OpenCode 已声明的原生命令，并返回服务端规范命令名与参数文本。 */
+export function matchOpenCodeSlashCommand(
+  messageText: string,
+  commands: ReadonlyArray<{ readonly name: string }>,
+): MatchedOpenCodeSlashCommand | null {
+  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/u.exec(messageText.trim());
+  if (match === null) return null;
+  const requestedName = match[1]!.toLowerCase();
+  const matched = commands.find((entry) => entry.name.toLowerCase() === requestedName);
+  if (matched === undefined) return null;
+  return {
+    name: matched.name,
+    arguments: match[2] ?? "",
+  };
+}
+
 export const loadOpenCodeCommands = (client: OpencodeClient) =>
   runOpenCodeSdk("command.list", (signal) => client.command.list(undefined, { signal })).pipe(
     Effect.map((result): ReadonlyArray<OpenCodeSlashCommand> =>

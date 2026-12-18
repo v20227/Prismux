@@ -51,6 +51,7 @@ import { useBrowserLayoutZoomFactor } from "~/browser/useBrowserLayoutZoomFactor
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { useThreadPreviewState } from "~/previewStateStore";
 import {
@@ -62,7 +63,9 @@ import {
   usePreviewMiniPlayerStore,
 } from "~/previewMiniPlayerStore";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { useDeviceState, useDeviceSupportEnabled } from "~/state/device";
+import { deviceEnvironment, useDeviceState, useDeviceSupportEnabled } from "~/state/device";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { resolveDeviceControlOwner } from "../device/DeviceControlBanner";
 
 const DeviceStreamView = lazy(() =>
   import("../device/DeviceStreamView").then((module) => ({ default: module.DeviceStreamView })),
@@ -363,6 +366,8 @@ function BrowserMiniPlayer({ threadRef, tabId, miniPlayer }: Props & { readonly 
                 visible
                 followSize={false}
                 controlPosition="bottom"
+                controlAgentName={snapshot?.controlAgentName}
+                controlAction={snapshot?.controlAction}
                 onViewport={(viewport) =>
                   useStreamedSourceSize.setState(
                     (state) =>
@@ -405,6 +410,8 @@ function DeviceMiniPlayer({
   const { state: deviceState } = useDeviceState(
     deviceSupportEnabled ? threadRef.environmentId : null,
   );
+  const setControlCmd = useAtomCommand(deviceEnvironment.setControl, { reportFailure: false });
+  const [controlPending, setControlPending] = useState(false);
   const viewId = miniPlayerDeviceViewId(threadRef, source);
   const screen = useAtomValue(deviceStreamScreenAtom(viewId));
   if (!deviceSupportEnabled) {
@@ -416,8 +423,34 @@ function DeviceMiniPlayer({
   );
   const host = deviceState.hosts.find((entry) => entry.id === source.hostId);
   const hostLabel = host?.label ?? gt("Device host");
+  const controlState = (deviceState.controlStates ?? []).find(
+    (entry) => entry.hostId === source.hostId && entry.deviceId === source.deviceId,
+  );
+  const sessionActivity = (deviceState.sessionActivities ?? []).find(
+    (entry) =>
+      entry.threadId === threadRef.threadId &&
+      entry.hostId === source.hostId &&
+      entry.deviceId === source.deviceId,
+  );
+  const controlOwner = resolveDeviceControlOwner(controlState, sessionActivity);
   const cornerRadius = (player: PreviewMiniPlayerSize) =>
     resolveDeviceMiniPlayerCornerRadius(source.platform, player);
+
+  const toggleControlMode = (controlMode: "ai" | "user") => {
+    if (controlPending) return;
+    setControlPending(true);
+    void setControlCmd({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        hostId: source.hostId,
+        deviceId: source.deviceId,
+        controlMode,
+      },
+    }).finally(() => {
+      setControlPending(false);
+    });
+  };
 
   const openInPanel = () => {
     usePreviewMiniPlayerStore.getState().close(threadRef);
@@ -454,6 +487,14 @@ function DeviceMiniPlayer({
               visible
               viewId={viewId}
               serveSimOnly={host?.kind === "simlock"}
+              controlOwner={controlOwner}
+              controlState={controlState}
+              sessionActivity={sessionActivity}
+              controlPending={controlPending}
+              compactControlOverlay
+              onRequestTakeOver={() => toggleControlMode("user")}
+              onReturnToAgent={() => toggleControlMode("ai")}
+              aiTouchIndicator={controlState?.lastTouch ?? sessionActivity?.lastTouch ?? null}
             />
           </Suspense>
         </div>
@@ -519,13 +560,20 @@ function MiniPlayerShell({
   const radius = frame ? cornerRadius(frame) : PREVIEW_MINI_PLAYER_CORNER_RADIUS;
   const pillInset = Math.max(8, Math.round(radius * 0.55));
 
+  const frameX = frame?.x;
+  const frameY = frame?.y;
+  const layoutBoundsKey =
+    frameX !== undefined && frameY !== undefined
+      ? `${frameX}:${frameY}:${frame?.width ?? 0}:${frame?.height ?? 0}:${container?.width ?? 0}:${container?.height ?? 0}`
+      : null;
+
   // Sync the section's live viewport bounds so the interactive overlay portal (`z-index: 49` in the
   // root stacking context) always renders cleanly above root-level `<HostedBrowserWebview>`
   // (`z-index: 48`), escaping `appShell` and `PrismuxStageFrame`'s `z-index: 1` stacking contexts.
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- measures live DOM viewport bounds for the root-level overlay portal
   useLayoutEffect(() => {
     const el = sectionRef.current;
-    if (!el || !frame) {
+    if (!el || !layoutBoundsKey) {
       setViewportRect(null);
       return;
     }
@@ -546,17 +594,17 @@ function MiniPlayerShell({
       );
     };
     syncRect();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncRect) : null;
-    ro?.observe(el);
-    if (el.parentElement) ro?.observe(el.parentElement);
+    const stopEl = observeResize(el, syncRect);
+    const stopParent = el.parentElement ? observeResize(el.parentElement, syncRect) : null;
     window.addEventListener("resize", syncRect);
     window.addEventListener("scroll", syncRect, true);
     return () => {
-      ro?.disconnect();
+      stopEl();
+      stopParent?.();
       window.removeEventListener("resize", syncRect);
       window.removeEventListener("scroll", syncRect, true);
     };
-  }, [frame?.x, frame?.y, frame?.width, frame?.height, container?.width, container?.height]);
+  }, [layoutBoundsKey]);
 
   const close = () => {
     usePreviewMiniPlayerStore.getState().close(threadRef);
@@ -675,7 +723,7 @@ function MiniPlayerShell({
         ref={handleRef}
         data-pill-open={pillOpen ? "" : undefined}
         data-preview-mini-player-controls="true"
-        className="pointer-events-auto absolute z-20 flex h-8 max-w-[calc(100%-20px)] touch-none cursor-grab items-center gap-0.5 rounded-lg border border-black/15 bg-background/92 p-0.5 text-foreground shadow-lg/30 backdrop-blur-xl transition-opacity opacity-95 hover:opacity-100 active:cursor-grabbing dark:border-white/15 dark:bg-[#10141c]/90"
+        className="pointer-events-auto absolute z-20 flex h-8 max-w-[calc(100%-20px)] touch-none cursor-grab items-center gap-0.5 rounded-lg border border-black/15 bg-background/92 p-0.5 text-foreground shadow-lg/30 backdrop-blur-xl transition-opacity opacity-95 hover:opacity-100 active:cursor-grabbing dark:border-white/15 dark:bg-card/90"
         style={{ right: Math.max(10, pillInset), top: Math.max(8, pillInset) }}
         onPointerDown={(event) => beginGesture(event, null)}
         onPointerMove={handlePointerMove}
@@ -707,7 +755,6 @@ function MiniPlayerShell({
               <Button
                 variant="ghost"
                 size="xs"
-                className="h-6.5 gap-1 px-2 text-[11.5px] font-medium text-foreground hover:bg-accent"
                 aria-label={gt("Open preview in right panel")}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={onOpenInPanel}

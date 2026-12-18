@@ -57,7 +57,15 @@ export type ComposerCommandItem =
       label: string;
       description: string;
       descriptionOverride?: string | undefined;
-      browserDispatchMode?: "ego-skill" | "ego-command" | "native-command" | undefined;
+      commandSource?: "prismux" | "agent" | undefined;
+      overridesNativeCommand?: boolean | undefined;
+      inputHint?: string | undefined;
+      browserDispatchMode?:
+        | "ego-skill"
+        | "ego-command"
+        | "prismux-mcp"
+        | "native-command"
+        | undefined;
       egoBrowserSkillName?: string | undefined;
     }
   | {
@@ -67,6 +75,8 @@ export type ComposerCommandItem =
       command: ServerProviderSlashCommand;
       label: string;
       description: string;
+      descriptionOverride?: string | undefined;
+      commandSource?: "agent" | undefined;
       skillCategory?: ComposerSkillCategory | undefined;
     }
   | {
@@ -135,9 +145,17 @@ const PATH_SECTION_LABEL_BY_TYPE: Partial<Record<ComposerCommandItem["type"], st
   path: "工作区文件",
 };
 
+export interface SlashCommandSectionLabels {
+  readonly agentCommands?: string | undefined;
+  readonly prismuxCommands?: string | undefined;
+  readonly personalSkills?: string | undefined;
+  readonly builtinSkills?: string | undefined;
+}
+
 export function groupComposerCommandMenuItems(
   items: ReadonlyArray<ComposerCommandItem>,
   triggerKind: ComposerTriggerKind | null,
+  slashLabels?: SlashCommandSectionLabels,
 ): ComposerCommandMenuGroup[] {
   if (items.length === 0) return [];
 
@@ -174,34 +192,80 @@ export function groupComposerCommandMenuItems(
     }));
   }
 
-  if (triggerKind === "slash-command") {
-    const hasExpandedSkillsFolder = items.some(
-      (item) => item.type === "skill-group-toggle" && item.expanded,
-    );
-    if (!hasExpandedSkillsFolder) {
-      return [{ key: "default", label: null, items }];
+  if (triggerKind === "skill") {
+    const personal: ComposerCommandItem[] = [];
+    const builtin: ComposerCommandItem[] = [];
+    for (const item of items) {
+      if (
+        item.type === "skill" &&
+        classifyComposerSkillCategory(resolveProviderSkillSourceKind(item.skill)) === "personal"
+      ) {
+        personal.push(item);
+      } else {
+        builtin.push(item);
+      }
     }
+    const result: Array<{ key: string; label: string | null; items: ComposerCommandItem[] }> = [];
+    if (personal.length > 0) {
+      result.push({
+        key: "skill-section:personal",
+        label: slashLabels?.personalSkills ?? "个人技能",
+        items: personal,
+      });
+    }
+    if (builtin.length > 0) {
+      result.push({
+        key: "skill-section:builtin",
+        label: slashLabels?.builtinSkills ?? "自带技能",
+        items: builtin,
+      });
+    }
+    return result.length > 0 ? result : [{ key: "default", label: null, items }];
+  }
+
+  if (triggerKind === "slash-command") {
+    type SlashSectionBucket =
+      | "agent-commands"
+      | "prismux-commands"
+      | "skills-toggle"
+      | "personal-skills"
+      | "builtin-skills";
+
+    const sectionLabelByBucket: Readonly<Record<SlashSectionBucket, string | null>> = {
+      "agent-commands": slashLabels?.agentCommands ?? "Agent 原生命令",
+      "prismux-commands": slashLabels?.prismuxCommands ?? "Prismux 扩展命令",
+      "skills-toggle": null,
+      "personal-skills": slashLabels?.personalSkills ?? "个人技能",
+      "builtin-skills": slashLabels?.builtinSkills ?? "自带技能",
+    };
 
     const sections: Array<{
       key: string;
-      bucket: "commands" | "personal-skills" | "builtin-skills";
+      bucket: SlashSectionBucket;
       label: string | null;
       items: ComposerCommandItem[];
     }> = [];
 
     for (const item of items) {
-      const bucket: "commands" | "personal-skills" | "builtin-skills" =
-        item.type === "skill"
-          ? classifyComposerSkillCategory(resolveProviderSkillSourceKind(item.skill)) === "personal"
+      let bucket: SlashSectionBucket;
+      if (item.type === "skill-group-toggle") {
+        bucket = "skills-toggle";
+      } else if (item.type === "skill") {
+        bucket =
+          classifyComposerSkillCategory(resolveProviderSkillSourceKind(item.skill)) === "personal"
             ? "personal-skills"
-            : "builtin-skills"
-          : item.type === "provider-slash-command" && item.skillCategory !== undefined
-            ? item.skillCategory === "personal"
-              ? "personal-skills"
-              : "builtin-skills"
-            : "commands";
-      const label =
-        bucket === "personal-skills" ? "个人技能" : bucket === "builtin-skills" ? "自带技能" : null;
+            : "builtin-skills";
+      } else if (item.type === "provider-slash-command") {
+        bucket =
+          item.skillCategory === "personal"
+            ? "personal-skills"
+            : item.skillCategory === "builtin"
+              ? "builtin-skills"
+              : "agent-commands";
+      } else {
+        bucket = "prismux-commands";
+      }
+
       const current = sections.at(-1);
       if (current && current.bucket === bucket) {
         current.items.push(item);
@@ -209,7 +273,7 @@ export function groupComposerCommandMenuItems(
         sections.push({
           key: `slash-section:${bucket}:${sections.length}`,
           bucket,
-          label,
+          label: sectionLabelByBucket[bucket],
           items: [item],
         });
       }
@@ -249,7 +313,12 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     el?.scrollIntoView({ block: "nearest" });
   }, [props.activeItemId]);
 
-  const groups = groupComposerCommandMenuItems(props.items, props.triggerKind);
+  const groups = groupComposerCommandMenuItems(props.items, props.triggerKind, {
+    agentCommands: gt("Agent native commands"),
+    prismuxCommands: gt("Prismux extensions"),
+    personalSkills: gt("Personal skills"),
+    builtinSkills: gt("Built-in skills"),
+  });
 
   return (
     <Command
@@ -272,7 +341,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
             aria-label={
               props.triggerKind ? m(LISTBOX_LABEL_BY_TRIGGER[props.triggerKind]) : undefined
             }
-            className="max-h-72 min-h-0 scroll-pb-6"
+            className="max-h-96 min-h-0 scroll-pb-6"
           >
             {groups.map((group) => (
               <CommandGroup key={group.key}>
@@ -353,13 +422,16 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   onHighlight: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const isBundledSkillCommand =
     props.item.type === "provider-slash-command" && props.item.skillCategory !== undefined;
   const slashInputHint =
     props.item.type === "provider-slash-command" && !isBundledSkillCommand
       ? props.item.command.input?.hint?.trim() || null
-      : null;
+      : props.item.type === "slash-command"
+        ? props.item.inputHint?.trim() || null
+        : null;
   const slashPresentation =
     props.item.type === "slash-command"
       ? resolveSlashCommandPresentation(
@@ -368,8 +440,22 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           props.item.descriptionOverride,
         )
       : props.item.type === "provider-slash-command" && !isBundledSkillCommand
-        ? resolveSlashCommandPresentation(props.item.command.name, props.item.description)
+        ? resolveSlashCommandPresentation(
+            props.item.command.name,
+            props.item.description,
+            props.item.descriptionOverride,
+          )
         : null;
+  const slashCommandSource =
+    props.item.type === "provider-slash-command" && !isBundledSkillCommand
+      ? ("agent" as const)
+      : props.item.type === "slash-command"
+        ? (props.item.commandSource ?? ("prismux" as const))
+        : null;
+  const slashOverridesNative =
+    props.item.type === "slash-command" &&
+    slashCommandSource === "prismux" &&
+    props.item.overridesNativeCommand === true;
   const skillPresentation =
     props.item.type === "skill"
       ? resolveSkillPresentation(props.item.skill, props.item.description)
@@ -475,7 +561,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
               {slashInputHint ? (
                 <span
                   data-slash-input-hint="1"
-                  className="truncate font-mono text-2xs text-secondary-label/65"
+                  className="max-w-36 truncate font-mono text-2xs text-secondary-label/65"
                 >
                   {slashInputHint}
                 </span>
@@ -494,7 +580,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
               {slashInputHint ? (
                 <span
                   data-slash-input-hint="1"
-                  className="truncate font-mono text-2xs text-secondary-label/65"
+                  className="max-w-36 truncate font-mono text-2xs text-secondary-label/65"
                 >
                   {slashInputHint}
                 </span>
@@ -520,6 +606,15 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             </TooltipTrigger>
             <TooltipPopup>{slashPresentation.description}</TooltipPopup>
           </Tooltip>
+          {slashCommandSource === "agent" ? (
+            <Badge className="ms-auto shrink-0" variant="secondary" data-command-source="agent">
+              {gt("Native")}
+            </Badge>
+          ) : slashCommandSource === "prismux" ? (
+            <Badge className="ms-auto shrink-0" variant="outline" data-command-source="prismux">
+              {gt("Prismux")}
+            </Badge>
+          ) : null}
         </span>
       ) : skillsToggleItem ? (
         <span className="flex min-w-0 flex-1 items-center gap-2">

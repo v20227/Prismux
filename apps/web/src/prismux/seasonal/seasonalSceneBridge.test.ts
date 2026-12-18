@@ -32,7 +32,9 @@ import {
   SeasonalHeightfield,
   computeFestivalRoofProfile,
   computeSculptedBotanicalProfile,
+  computeSculptedWinterProfile,
   doesRoofLandingMatchTarget,
+  renderPhysicsSnowRidge,
   emitRoofParticleLanding,
   renderPhysicsSummerLushPile,
   resolveRoofVisualThemeId,
@@ -41,14 +43,16 @@ import {
 import {
   PRISMUX_SEASONAL_BRIDGE_API,
   computeSeasonalBuildupLevel,
+  cycleSeasonalGreeting,
   getSeasonalBridgeState,
   publishActiveContextPercent,
   registerActiveComposerMascot,
   registerSeasonalRoofProp,
-  requestToggleSeasonalControlPanel,
+  requestOpenExtensionsSidebar,
+  resetSeasonalGreetingCycle,
   setSeasonalPreviewContextPercent,
+  subscribeOpenExtensionsSidebar,
   subscribeSeasonalBridge,
-  subscribeSeasonalControlPanelToggle,
   triggerSeasonalPropInteraction,
   updateSeasonalAtmosphereConfig,
 } from "./seasonalSceneBridge";
@@ -77,6 +81,38 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
     expect(afterCompact.contextPercent).toBe(24);
     expect(afterCompact.lastDropDelta).toBeCloseTo(0.64, 2);
     expect(computeSeasonalBuildupLevel(afterCompact.ratio)).toBeLessThan(midLevel);
+  });
+
+  it("syncs snow buildup and pulses shake-off once on explicit compactionEventKey even below heuristic thresholds or reset to null", () => {
+    updateSeasonalAtmosphereConfig({ enabled: true, previewOverride: "season:winter" });
+    publishActiveContextPercent(12, { threadId: "thread-compact-sync", compactionEventKey: null });
+    const seqBefore = getSeasonalBridgeState().contextBuildup.compactionSeq;
+
+    // Compaction at 12% -> null (e.g. Codex/AGY/OpenCode without afterTokenCount):
+    // Below heuristic 16%/12% thresholds, yet MUST immediately drop snow to 0 and pulse once.
+    publishActiveContextPercent(null, {
+      threadId: "thread-compact-sync",
+      compactionEventKey: "thread-compact-sync:compact-1",
+    });
+    const afterFirst = getSeasonalBridgeState().contextBuildup;
+    expect(afterFirst.compactionSeq).toBe(seqBefore + 1);
+    expect(afterFirst.ratio).toBe(0);
+    expect(afterFirst.contextPercent).toBeNull();
+
+    // Dual-mounted telemetry strips publishing the same compactionEventKey must deduplicate.
+    publishActiveContextPercent(null, {
+      threadId: "thread-compact-sync",
+      compactionEventKey: "thread-compact-sync:compact-1",
+    });
+    expect(getSeasonalBridgeState().contextBuildup.compactionSeq).toBe(seqBefore + 1);
+
+    // Switching to another thread that already has an older compaction must NOT fire a fake shake-off.
+    publishActiveContextPercent(40, {
+      threadId: "thread-already-compacted",
+      compactionEventKey: "thread-already-compacted:old-compact",
+    });
+    expect(getSeasonalBridgeState().contextBuildup.compactionSeq).toBe(seqBefore + 1);
+    expect(getSeasonalBridgeState().contextBuildup.contextPercent).toBe(40);
   });
 
   it("works standalone without pet plugin and exposes standardized API for pet festival interactions", () => {
@@ -152,14 +188,14 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
   });
 
   it("renders HiDPI composer seasonal frame overlays without preserveAspectRatio distortion and supports compaction shake-off", () => {
-    const toggleActions: string[] = [];
-    const unsubscribeToggle = subscribeSeasonalControlPanelToggle((action) => {
-      toggleActions.push(action ?? "toggle");
+    let openExtensionsCalls = 0;
+    const unsubscribeOpen = subscribeOpenExtensionsSidebar(() => {
+      openExtensionsCalls += 1;
     });
     try {
-      requestToggleSeasonalControlPanel("open");
-      requestToggleSeasonalControlPanel("toggle");
-      expect(toggleActions).toEqual(["open", "toggle"]);
+      requestOpenExtensionsSidebar();
+      requestOpenExtensionsSidebar();
+      expect(openExtensionsCalls).toBe(2);
 
       // Winter overlay: HiDPI Canvas2D roof + frost WebP corners + zero preserveAspectRatio="none"
       updateSeasonalAtmosphereConfig({ enabled: true, previewOverride: "season:winter" });
@@ -215,16 +251,73 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
       const halloweenHtml = renderToStaticMarkup(createElement(ComposerSeasonalFrameOverlay));
       expect(halloweenHtml).toContain('data-pmx-frame-asset="festival-halloween-corner-tr"');
 
-      // Guardrail: source code never reintroduces preserveAspectRatio="none"
+      // Guardrail: source code never reintroduces preserveAspectRatio="none" and preserves persistent roof controller across ratio updates
       const overlaySrc = NodeFS.readFileSync(
         NodePath.join(HERE, "ComposerSeasonalFrameOverlay.tsx"),
         "utf8",
       );
       expect(overlaySrc).not.toContain('preserveAspectRatio="none"');
+      expect(overlaySrc).toContain("controllerRef");
+      expect(overlaySrc).toContain("createRoofCanvasController");
+
+      // PR #569 fix: intensity === "props-only" hides roof buildup & frame overlays (only roof prop + badge remain)
+      updateSeasonalAtmosphereConfig({
+        enabled: true,
+        intensity: "props-only",
+        previewOverride: "season:winter",
+      });
+      const propsOnlyOverlayHtml = renderToStaticMarkup(
+        createElement(ComposerSeasonalFrameOverlay),
+      );
+      expect(propsOnlyOverlayHtml).toBe("");
+      updateSeasonalAtmosphereConfig({
+        enabled: true,
+        intensity: "full",
+        previewOverride: "season:winter",
+      });
+
+      // PR #569 fix: midnight rollover refreshes localDate & lunarDate even when season/solarTerm/festival stay identical
+      const beforeMidnight = updateSeasonalAtmosphereConfig(
+        { enabled: true, previewOverride: null },
+        new Date("2026-12-10T10:00:00Z"),
+      );
+      const afterMidnight = updateSeasonalAtmosphereConfig(
+        { enabled: true, previewOverride: null },
+        new Date("2026-12-11T10:00:00Z"),
+      );
+      expect(afterMidnight.snapshot.localDate.day).not.toBe(beforeMidnight.snapshot.localDate.day);
+      expect(afterMidnight.snapshot.lunarDate?.labelZh).not.toBe(
+        beforeMidnight.snapshot.lunarDate?.labelZh,
+      );
+
+      // Compact overlap mode (pinned queue / top drawer / todo checklist above composer):
+      // Keeps seasonal context buildup strip visible in compact non-overlapping z-10 mode
+      // while ChatComposer still hides Pet & Seasonal Mascot via hasTopDrawerOverlap.
+      updateSeasonalAtmosphereConfig({ enabled: true, previewOverride: "season:winter" });
+      const compactOverlapHtml = renderToStaticMarkup(
+        createElement(ComposerSeasonalFrameOverlay, {
+          layer: "roof",
+          hideRoofBuildup: false,
+          compactOverlap: true,
+        }),
+      );
+      expect(compactOverlapHtml).toContain('data-pmx-composer-seasonal-roof="winter-snow"');
+      expect(compactOverlapHtml).toContain('data-pmx-composer-seasonal-overlap="compact"');
+      expect(compactOverlapHtml).toContain("z-10");
+      expect(compactOverlapHtml).toContain("scaleY(0.58)");
+
+      const chatComposerSrc = NodeFS.readFileSync(
+        NodePath.join(HERE, "../../components/chat/ChatComposer.tsx"),
+        "utf8",
+      );
+      expect(chatComposerSrc).toContain("compactOverlap={");
+      expect(chatComposerSrc).toContain(
+        "hideRoofBuildup={isBtwComposer || isComposerCollapsedMobile}",
+      );
     } finally {
       setSeasonalPreviewContextPercent(null);
       updateSeasonalAtmosphereConfig({ previewOverride: null });
-      unsubscribeToggle();
+      unsubscribeOpen();
     }
   });
 
@@ -278,7 +371,7 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
       "utf8",
     );
     expect(overlaySrc).toContain("renderPhysicsSummerLushPile");
-    expect(overlaySrc).toContain("ratio < 0.04");
+    expect(overlaySrc).toContain("targetRatio < 0.04");
     expect(overlaySrc).not.toContain("ratio <= 0.2 && evt.xNorm");
   });
 
@@ -531,4 +624,122 @@ describe("seasonalSceneBridge (native seasonal buildup + pet plugin interaction 
       expect(burstHtml).toContain("pmx-sprop-burst-particle");
     },
   );
+
+  it("increments greetingCycleSeq monotonically and confirms legacy SeasonalControlPanelDialog has been permanently deleted", () => {
+    resetSeasonalGreetingCycle();
+    const seenSeqs: number[] = [];
+    const unsubscribe = subscribeSeasonalBridge((state) => {
+      seenSeqs.push(state.greetingCycleSeq);
+    });
+    try {
+      expect(getSeasonalBridgeState().greetingCycleSeq).toBe(0);
+      expect(cycleSeasonalGreeting()).toBe(1);
+      expect(cycleSeasonalGreeting()).toBe(2);
+      expect(seenSeqs).toEqual([1, 2]);
+    } finally {
+      unsubscribe();
+      resetSeasonalGreetingCycle();
+    }
+
+    expect(NodeFS.existsSync(NodePath.join(HERE, "SeasonalControlPanelDialog.tsx"))).toBe(false);
+  });
+
+  it("renders winter roof snow with contoured shoulder contact shadow and zero flat protruding fillRect bar", () => {
+    const heightfield = new SeasonalHeightfield(180, 3.2);
+    heightfield.setBaseProfile((xNorm) => computeSculptedWinterProfile(xNorm, 0.72));
+
+    let clipDepth = 0;
+    const unclippedFillRects: Array<readonly [number, number, number, number]> = [];
+    const strokes: number[] = [];
+    const fakeGrad = { addColorStop: () => {} };
+    const fakeCtx = {
+      save: () => {},
+      restore: () => {
+        if (clipDepth > 0) clipDepth -= 1;
+      },
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => {},
+      clip: () => {
+        clipDepth += 1;
+      },
+      fill: () => {},
+      stroke: () => {
+        strokes.push(clipDepth);
+      },
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        if (clipDepth === 0) {
+          unclippedFillRects.push([x, y, w, h]);
+        }
+      },
+      createLinearGradient: () => fakeGrad,
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      lineJoin: "miter",
+    } as unknown as CanvasRenderingContext2D;
+
+    renderPhysicsSnowRidge(fakeCtx, 620, 30, heightfield, 0.72, true);
+
+    // Every body/grain fillRect must happen strictly inside the contoured snow clip path;
+    // zero flat rectangular contact shadow bar may be drawn outside the clip!
+    expect(unclippedFillRects).toEqual([]);
+    expect(strokes.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("tracks active pet identity in seasonal bridge, adapts quotes immediately on pet switch, and clears stale pet bubbles", () => {
+    try {
+      updateSeasonalAtmosphereConfig({ enabled: true, previewOverride: "solar-term:xiaoshu" });
+
+      // Standalone without pet -> neutral user prop click message (no catgirl/species markers)
+      registerActiveComposerMascot(false, "mascot-switch-test");
+      expect(getSeasonalBridgeState().activePetHarnessId).toBeNull();
+      const standaloneEvt = triggerSeasonalPropInteraction({ actor: "user", action: "click" });
+      expect(standaloneEvt).not.toBeNull();
+      expect(standaloneEvt?.resolvedPetId ?? null).toBeNull();
+      expect(standaloneEvt?.messageZh).not.toMatch(/本喵|喵呜|小鱼干/);
+
+      // Mount Claude (crab apron girl) -> both pet and user-triggered interactions adapt to Claude
+      registerActiveComposerMascot(true, "mascot-switch-test", "claude");
+      expect(getSeasonalBridgeState().activePetHarnessId).toBe("claude");
+      const claudeEvt = triggerSeasonalPropInteraction({ actor: "user", action: "panel-test" });
+      expect(claudeEvt?.resolvedPetId).toBe("claude");
+      expect(claudeEvt?.messageZh).not.toMatch(/本喵|喵呜|小鱼干|尾巴/);
+      expect(claudeEvt?.messageEn.length).toBeGreaterThan(5);
+      expect(claudeEvt?.actionLabelZh.length).toBeGreaterThan(1);
+
+      // Immediately switch to GLM (fox-girl maid, non-cat with fluffy fox tail) -> activePetHarnessId and quote adapt immediately
+      registerActiveComposerMascot(true, "mascot-switch-test", "glm");
+      expect(getSeasonalBridgeState().activePetHarnessId).toBe("glm");
+      const glmEvt = triggerSeasonalPropInteraction({ actor: "pet", action: "manual-play" });
+      expect(glmEvt?.resolvedPetId).toBe("glm");
+      expect(glmEvt?.messageZh).not.toMatch(/本喵|喵呜|猫耳|小鱼干/);
+      expect(glmEvt?.messageZh).not.toBe(claudeEvt?.messageZh);
+
+      // Switch to DeepSeek (whale maid, no tail / no cat) -> distinct quote, zero cat/tail markers
+      registerActiveComposerMascot(true, "mascot-switch-test", "dsh");
+      expect(getSeasonalBridgeState().activePetHarnessId).toBe("dsh");
+      const dsEvt = triggerSeasonalPropInteraction({ actor: "pet", action: "autonomous-play" });
+      expect(dsEvt?.resolvedPetId).toBe("deepseek");
+      expect(dsEvt?.messageZh).not.toMatch(/本喵|喵呜|小鱼干|尾巴/);
+      expect(dsEvt?.messageZh).not.toBe(glmEvt?.messageZh);
+
+      // Structural guard: ComposerMascotRoofStage clears stale bubbles/timers on pet or scene switch
+      const mascotSrc = NodeFS.readFileSync(
+        NodePath.join(HERE, "../../components/chat/ComposerMascotRoofStage.tsx"),
+        "utf8",
+      );
+      expect(mascotSrc).toContain(
+        "registerActiveComposerMascot(canOwnSeasonalBubble, mascotInstanceKey, activeHarnessId)",
+      );
+      expect(mascotSrc).not.toContain("BASE_SEASON_ACTION_LABELS_ZH");
+      expect(mascotSrc).toContain("activeHarnessIdRef");
+    } finally {
+      registerActiveComposerMascot(false, "mascot-switch-test");
+      updateSeasonalAtmosphereConfig({ previewOverride: null });
+    }
+  });
 });

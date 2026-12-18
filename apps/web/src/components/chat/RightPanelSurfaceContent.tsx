@@ -32,6 +32,7 @@ import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavail
 import { useDeviceSupportEnabled } from "~/state/device";
 import type { AgentAuxViewModel } from "../../prismux/agentAux/agentAux.logic";
 import type { SessionAssetsProjectionLike } from "../assets/sessionAssets.logic";
+import type { ResolvedProposedPlan } from "./planReview.logic";
 
 const LinkedThreadPane = lazy(() =>
   import("./LinkedThreadPane").then((module) => ({ default: module.LinkedThreadPane })),
@@ -67,6 +68,11 @@ const AgentAuxPanel = lazy(() =>
 const SessionAssetsPanel = lazy(() =>
   import("../assets/SessionAssetsPanel").then((module) => ({
     default: module.SessionAssetsPanel,
+  })),
+);
+const PlanReviewPanel = lazy(() =>
+  import("./PlanReviewPanel").then((module) => ({
+    default: module.PlanReviewPanel,
   })),
 );
 const PreviewPanel = lazy(() =>
@@ -160,6 +166,16 @@ interface RightPanelSessionAssetsProps {
   readonly onCopyPath?: ((path: string) => void) | undefined;
 }
 
+interface RightPanelPlanReviewProps {
+  readonly plan: ResolvedProposedPlan | null;
+  readonly cwd: string | undefined;
+  readonly workspaceRoot: string | undefined;
+  readonly isWorking?: boolean;
+  readonly isExecuting?: boolean;
+  readonly canOperate?: boolean;
+  readonly onExecutePlan?: ((plan: ResolvedProposedPlan) => void | Promise<void>) | undefined;
+}
+
 export function RightPanelSurfaceContent(props: {
   readonly surface: RightPanelSurface | null;
   readonly activeSurfaceId: string | null;
@@ -186,6 +202,7 @@ export function RightPanelSurfaceContent(props: {
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly agentAux?: RightPanelAgentAuxProps | undefined;
   readonly sessionAssets?: RightPanelSessionAssetsProps | undefined;
+  readonly planReview?: RightPanelPlanReviewProps | undefined;
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
@@ -209,6 +226,25 @@ export function RightPanelSurfaceContent(props: {
               })
             }
             onCopyPath={props.sessionAssets?.onCopyPath}
+          />
+        </Suspense>
+      );
+    case "plan":
+      return (
+        <Suspense fallback={null}>
+          <PlanReviewPanel
+            plan={props.planReview?.plan ?? null}
+            artifactKind={surface.artifactKind ?? "plan"}
+            walkthroughMarkdown={surface.walkthroughMarkdown}
+            walkthroughTitle={surface.title}
+            environmentId={props.environmentId}
+            threadRef={threadRef}
+            cwd={props.planReview?.cwd ?? props.files.workspaceRoot}
+            workspaceRoot={props.planReview?.workspaceRoot ?? props.files.workspaceRoot}
+            isWorking={props.planReview?.isWorking === true}
+            isExecuting={props.planReview?.isExecuting === true}
+            canOperate={props.planReview?.canOperate !== false}
+            onExecutePlan={props.planReview?.onExecutePlan}
           />
         </Suspense>
       );

@@ -29,7 +29,11 @@ import {
   buildCompactDatabaseCleanRequest,
   buildDisposableCleanRequest,
   buildManagedCleanRequest,
+  buildScopeDisposableCleanRequest,
+  collectCleanableNodesByTier,
   computeSquarifiedTreemap,
+  findDrillPathForNodeId,
+  resolveScopeCategories,
   resolveStorageDrillLevel,
   resolveStorageFootprintTone,
   summarizeStorageTiers,
@@ -251,5 +255,106 @@ describe("StorageTreemapSection drill-down and cleanup builders", () => {
     expect(html).toContain("Logs retention");
     expect(html).toContain("Clean regenerable cache");
     expect(html).toContain("Compact database");
+    expect(html).toContain("storage-scope-tab-prismux");
+    expect(html).toContain("storage-scope-tab-agents");
+    expect(html).toContain("storage-scope-tab-projects");
+    expect(html).toContain("storage-scope-tab-all");
+    expect(html).toContain("Auto-cleanup rules");
+    expect(html).toContain('data-storage-quota-guard="1"');
+    expect(html).toContain('data-storage-guardrail-grid="1"');
+    expect(html).toContain("sm:grid-cols-2");
+    expect(html).toContain("xl:grid-cols-3");
+  });
+
+  it("collects scoped cleanable items recursively without crossing protected boundaries and resolves surge jump paths", () => {
+    const agentTree: readonly DaemonStorageNodeDto[] = [
+      {
+        id: "agent:claude",
+        name: "Claude Code (~/.claude)",
+        path: "C:/Users/demo/.claude",
+        bytes: 120_000_000,
+        fileCount: 30,
+        tier: "managed",
+        categoryId: "agent-claude",
+        cleanable: false,
+        scope: "agent",
+        children: [
+          {
+            id: "child:claude:debug",
+            name: "debug",
+            path: "C:/Users/demo/.claude/debug",
+            bytes: 80_000_000,
+            fileCount: 20,
+            tier: "disposable",
+            categoryId: "agent-claude",
+            cleanable: true,
+            cleanAction: "clean-agent-cache",
+            scope: "agent",
+          },
+          {
+            id: "child:claude:settings",
+            name: "settings.json",
+            path: "C:/Users/demo/.claude/settings.json",
+            bytes: 1024,
+            fileCount: 1,
+            tier: "protected",
+            categoryId: "agent-claude",
+            cleanable: false,
+            scope: "agent",
+          },
+        ],
+      },
+    ];
+
+    const disposableItems = collectCleanableNodesByTier(agentTree, "disposable");
+    expect(disposableItems.map((i) => i.id)).toEqual(["child:claude:debug"]);
+    expect(buildScopeDisposableCleanRequest(agentTree)).toEqual({
+      targetIds: ["child:claude:debug"],
+    });
+
+    const jump = findDrillPathForNodeId(agentTree, "child:claude:debug");
+    expect(jump).toEqual({ found: true, drillPath: ["agent:claude"] });
+
+    const inventory: DaemonStorageInventoryResponse = {
+      scannedAt: "2026-12-17T00:00:00.000Z",
+      durationMs: 12,
+      totalBytes: 5_600_000_000,
+      reclaimableDisposableBytes: 1_750_000_000,
+      reclaimableManagedBytes: 3_200_000_000,
+      protectedBytes: 650_000_000,
+      warningThresholdBytes: 5 * 1024 * 1024 * 1024,
+      roots: [],
+      categories: SAMPLE_CATEGORIES,
+      agentCategories: agentTree,
+      agentTotalBytes: 120_000_000,
+      projectCategories: [],
+      projectTotalBytes: 0,
+      surgingHighlights: [
+        {
+          id: "child:claude:debug",
+          scope: "agent",
+          name: "debug",
+          path: "C:/Users/demo/.claude/debug",
+          bytes: 80_000_000,
+          delta7dBytes: 60_000_000,
+          delta24hBytes: 20_000_000,
+          surgeLevel: "surging",
+          tier: "disposable",
+          cleanable: true,
+        },
+      ],
+      policies: [],
+    };
+
+    expect(resolveScopeCategories(inventory, "agents")).toHaveLength(1);
+    expect(resolveScopeCategories(inventory, "all")).toHaveLength(SAMPLE_CATEGORIES.length + 1);
+
+    const html = renderToStaticMarkup(
+      <GTProvider locale="en" translations={{}}>
+        <StorageTreemapSection inventory={inventory} loading={false} error={null} />
+      </GTProvider>,
+    );
+    expect(html).toContain("storage-surge-banner");
+    expect(html).toContain("Clean surging caches");
   });
 });

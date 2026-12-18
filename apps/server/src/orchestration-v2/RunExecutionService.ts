@@ -46,6 +46,11 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { extractWalkthroughFromAssistantText } from "@prismux/provider-core/server/proposedPlanExtraction";
+import {
+  persistWorkspaceArtifactDocument,
+  resolveManagedArtifactThreadDirSync,
+} from "../workspaceArtifactsDirectory.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@prismux/provider-core/server/IdAllocator";
@@ -63,6 +68,63 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
+
+const WALKTHROUGH_ARTIFACT_PATH_RE = /(?:^|[\\/])(?:[^\\/]+\.)?walkthrough\.md$/i;
+
+function readNonEmptyStringFromRecord(
+  record: Record<string, unknown> | null | undefined,
+  keys: ReadonlyArray<string>,
+): string | null {
+  if (!record) return null;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+export function extractWalkthroughMarkdownFromTurnItem(
+  item: OrchestrationV2TurnItem,
+): string | null {
+  if (item.type === "assistant_message") {
+    return extractWalkthroughFromAssistantText(item.text);
+  }
+  if (item.type === "file_change") {
+    const matchesPath =
+      WALKTHROUGH_ARTIFACT_PATH_RE.test(item.fileName.trim()) ||
+      (item.changes ?? []).some((change) => WALKTHROUGH_ARTIFACT_PATH_RE.test(change.path.trim()));
+    if (!matchesPath) return null;
+    const body = item.newStr?.trim() || item.diffStr?.trim() || "";
+    return body.length > 0 ? body : null;
+  }
+  if (item.type === "dynamic_tool") {
+    const inputRecord =
+      item.input !== null && typeof item.input === "object" && !Array.isArray(item.input)
+        ? (item.input as Record<string, unknown>)
+        : null;
+    const targetPath = readNonEmptyStringFromRecord(inputRecord, [
+      "Path",
+      "path",
+      "TargetFile",
+      "target_file",
+      "file_path",
+      "filePath",
+    ]);
+    if (!targetPath || !WALKTHROUGH_ARTIFACT_PATH_RE.test(targetPath)) {
+      return null;
+    }
+    return readNonEmptyStringFromRecord(inputRecord, [
+      "Content",
+      "content",
+      "CodeContent",
+      "code_content",
+      "markdown",
+    ]);
+  }
+  return null;
+}
 
 export interface ProviderEventRoutingState {
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
@@ -1680,6 +1742,32 @@ export const layer: Layer.Layer<
             }
           }
           if (event.type === "plan.updated") {
+            if (event.plan.kind === "proposed_plan" && event.plan.markdown.trim().length > 0) {
+              const planToPersist = event.plan;
+              const artifactCwd = input.runtimePolicy.cwd;
+              yield* serverSettings.getSettings.pipe(
+                Effect.orElseSucceed(() => ({
+                  artifactLocationMode: null,
+                  artifactsDirectory: "",
+                })),
+                Effect.flatMap((settings) =>
+                  Effect.promise(() =>
+                    persistWorkspaceArtifactDocument({
+                      kind: "plan",
+                      id: String(planToPersist.id),
+                      markdown: planToPersist.markdown,
+                      threadId: String(planToPersist.threadId),
+                      projectRoot: artifactCwd,
+                      turnId: String(input.run.id),
+                      artifactLocationMode: settings.artifactLocationMode,
+                      artifactsDirectory: settings.artifactsDirectory,
+                    }),
+                  ),
+                ),
+                Effect.ignore,
+                Effect.forkIn(scope),
+              );
+            }
             if (event.plan.kind === "todo_list" && event.plan.threadId === input.run.threadId) {
               const todoPlan = event.plan;
               yield* Ref.update(openRunOwnedTodoPlans, (current) => {
@@ -1805,6 +1893,34 @@ export const layer: Layer.Layer<
                 }
                 return { ...current, turnItems };
               });
+            }
+            if (belongsToRootRun && event.turnItem.status === "completed") {
+              const walkthroughMarkdown = extractWalkthroughMarkdownFromTurnItem(event.turnItem);
+              if (walkthroughMarkdown !== null) {
+                const artifactCwd = input.runtimePolicy.cwd;
+                yield* serverSettings.getSettings.pipe(
+                  Effect.orElseSucceed(() => ({
+                    artifactLocationMode: null,
+                    artifactsDirectory: "",
+                  })),
+                  Effect.flatMap((settings) =>
+                    Effect.promise(() =>
+                      persistWorkspaceArtifactDocument({
+                        kind: "walkthrough",
+                        id: String(input.run.id),
+                        markdown: walkthroughMarkdown,
+                        threadId: String(input.run.threadId),
+                        projectRoot: artifactCwd,
+                        turnId: String(input.run.id),
+                        artifactLocationMode: settings.artifactLocationMode,
+                        artifactsDirectory: settings.artifactsDirectory,
+                      }),
+                    ),
+                  ),
+                  Effect.ignore,
+                  Effect.forkIn(scope),
+                );
+              }
             }
           }
         });
@@ -2440,6 +2556,25 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
+        const artifactSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => ({
+            artifactLocationMode: null,
+            artifactsDirectory: "",
+          })),
+        );
+        const managedArtifactThreadDir = resolveManagedArtifactThreadDirSync({
+          artifactLocationMode: artifactSettings.artifactLocationMode,
+          artifactsDirectory: artifactSettings.artifactsDirectory,
+          projectRoot: input.runtimePolicy.cwd,
+          threadId: String(input.run.threadId),
+        });
+        const enrichedRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = {
+          ...input.runtimePolicy,
+          managedArtifactRoots: [
+            ...(input.runtimePolicy.managedArtifactRoots ?? []),
+            managedArtifactThreadDir,
+          ],
+        };
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2459,7 +2594,7 @@ export const layer: Layer.Layer<
           providerThread: input.providerThread,
           message: input.message,
           modelSelection: input.modelSelection,
-          runtimePolicy: input.runtimePolicy,
+          runtimePolicy: enrichedRuntimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
         };
         // Check after the context read: ingestion can settle the run while

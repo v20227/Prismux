@@ -27,6 +27,10 @@ export interface ReasoningEffortOption {
   readonly shortLabel?: string | undefined;
   /** Optional tooltip / description copy. */
   readonly description?: string | undefined;
+  /** Optional semantic color for non-interactive scale tick in Dark mode. */
+  readonly accentColorDark?: string | undefined;
+  /** Optional semantic color for non-interactive scale tick in Light mode. */
+  readonly accentColorLight?: string | undefined;
 }
 
 export interface NormalizedReasoningEffortOption {
@@ -34,6 +38,8 @@ export interface NormalizedReasoningEffortOption {
   readonly label: string;
   readonly shortLabel: string;
   readonly description?: string;
+  readonly accentColorDark?: string;
+  readonly accentColorLight?: string;
 }
 
 /** Canonical English effort-level labels shared across slider stops, badges, composer triggers & settings. */
@@ -125,9 +131,9 @@ export function getEffortPresetForFamily(
  */
 export const REASONING_EFFORT_THUMB_INSET_PX = {
   runnerRegular: 18,
-  runnerCompact: 16,
+  runnerCompact: 13,
   orbRegular: 14,
-  orbCompact: 12,
+  orbCompact: 9,
 } as const;
 
 /**
@@ -272,10 +278,14 @@ export function normalizeReasoningEffortOptions(
     seen.add(value);
     const label = item.label?.trim() || formatReasoningEffortLabel(value, locale);
     const shortLabel = item.shortLabel?.trim() || formatReasoningEffortShortLabel(value, locale);
-    const normalized: NormalizedReasoningEffortOption =
-      item.description !== undefined
-        ? { value, label, shortLabel, description: item.description }
-        : { value, label, shortLabel };
+    const normalized: NormalizedReasoningEffortOption = {
+      value,
+      label,
+      shortLabel,
+      ...(item.description !== undefined ? { description: item.description } : {}),
+      ...(item.accentColorDark !== undefined ? { accentColorDark: item.accentColorDark } : {}),
+      ...(item.accentColorLight !== undefined ? { accentColorLight: item.accentColorLight } : {}),
+    };
     out.push(normalized);
   }
   if (out.length === 0) {
@@ -315,6 +325,15 @@ export function computeReasoningEffortStopProgress(index: number, count: number)
   const safeCount = Math.floor(count);
   const clampedIndex = Math.max(0, Math.min(safeCount - 1, index));
   return clampedIndex / (safeCount - 1);
+}
+
+/**
+ * Compute exact equidistant horizontal position ratio `[0, 1]` for scale tick `index` across `count` stops.
+ * Guarantees mathematically equal spacing `1 / (count - 1)` between every consecutive pair of stops.
+ */
+export function computeReasoningEffortScaleTickRatio(index: number, count: number): number {
+  if (!Number.isFinite(count) || count <= 1 || !Number.isFinite(index)) return 0.5;
+  return computeReasoningEffortStopProgress(index, count);
 }
 
 /** Compute the percentage [0, 100] slider progress `(index / (count - 1)) * 100`. */

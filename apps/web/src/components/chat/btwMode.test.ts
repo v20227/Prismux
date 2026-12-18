@@ -34,6 +34,7 @@ vi.mock("../ChatView", () => ({
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { TooltipProvider } from "../ui/tooltip";
 import {
+  BTW_PARALLEL_SYSTEM_INSTRUCTION,
   BTW_READONLY_GUARDRAIL_CONTEXT_ID,
   BTW_READONLY_RUNTIME_MODE,
   BTW_READONLY_SYSTEM_INSTRUCTION,
@@ -57,18 +58,25 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     useComposerDraftStore.setState(useComposerDraftStore.getInitialState());
   });
 
-  it("forces read-only approval-required runtimeMode even when parent runs in full-access / auto / auto-accept-edits", () => {
-    const parentModes: ReadonlyArray<RuntimeMode | undefined> = [
-      undefined,
-      "approval-required",
-      "auto-accept-edits",
-      "auto",
-      "full-access",
-    ];
-    for (const parentMode of parentModes) {
-      expect(resolveBtwRuntimeMode(parentMode)).toBe("approval-required");
-      expect(resolveBtwRuntimeMode(parentMode)).toBe(BTW_READONLY_RUNTIME_MODE);
-    }
+  it("inherits parent runtimeMode while strictly enforcing the parent ceiling (never escalating)", () => {
+    expect(resolveBtwRuntimeMode(undefined)).toBe(BTW_READONLY_RUNTIME_MODE);
+    expect(resolveBtwRuntimeMode("approval-required")).toBe("approval-required");
+    expect(resolveBtwRuntimeMode("auto-accept-edits")).toBe("auto-accept-edits");
+    expect(resolveBtwRuntimeMode("auto")).toBe("auto");
+    expect(resolveBtwRuntimeMode("full-access")).toBe("full-access");
+
+    // Child can narrow down below parent ceiling, never escalate above it
+    expect(
+      resolveBtwRuntimeMode("full-access", { requestedRuntimeMode: "auto-accept-edits" }),
+    ).toBe("auto-accept-edits");
+    expect(
+      resolveBtwRuntimeMode("approval-required", { requestedRuntimeMode: "full-access" }),
+    ).toBe("approval-required");
+    expect(
+      resolveBtwRuntimeMode("auto", {
+        supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
+      }),
+    ).toBe("auto-accept-edits");
   });
 
   it("recognizes /btw and /side commands with or without arguments", () => {
@@ -173,6 +181,17 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     expect(projected).toContain("Main conversation context summary:");
     expect(projected).toContain("当前会话：旁路提问架构升级");
     expect(BTW_READONLY_SYSTEM_INSTRUCTION).toContain("MUST NOT modify, create, or delete");
+
+    // When BTW inherits full-access from parent, guardrail stays non-polluting without imposing read-only lock
+    const fullAccessGuarded = attachBtwReadOnlyGuardrailContext(undefined, {
+      runtimeMode: "full-access",
+    });
+    const fullAccessProjected = projectComposerContextForProvider({
+      text: rawQuestion,
+      records: fullAccessGuarded.records,
+    });
+    expect(fullAccessProjected).toContain(BTW_PARALLEL_SYSTEM_INSTRUCTION);
+    expect(fullAccessProjected).not.toContain("MUST NOT modify, create, or delete");
   });
 
   it("isolates BTW model selection per threadRef without mutating the parent thread's model", () => {
@@ -198,12 +217,13 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     expect(parentDraft?.modelSelectionByProvider[agyInstance]?.model).toBe("gemini-3-pro");
     expect(btwDraft?.activeProvider).toBe(claudeInstance);
     expect(btwDraft?.modelSelectionByProvider[claudeInstance]?.model).toBe("claude-sonnet-4-6");
-    expect(btwDraft?.runtimeMode).toBe("approval-required");
+    expect(btwDraft?.runtimeMode).toBe("full-access");
   });
 
-  it("locks permission controls to a read-only lock badge inside BTW side-question tabs", () => {
+  it("uses theme accent variables (zero hardcoded sky-* blue) and caps BTW permission controls to parent ceiling", () => {
     const options = [
       resolveRuntimeModeOption("approval-required"),
+      resolveRuntimeModeOption("auto-accept-edits"),
       resolveRuntimeModeOption("full-access"),
     ];
 
@@ -221,9 +241,44 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     );
     expect(lockedHtml).toContain('data-btw-readonly-lock="true"');
     expect(lockedHtml).toContain('data-permission-mode="approval-required"');
-    expect(lockedHtml).toContain(">只读<");
+    expect(lockedHtml).toContain("--pmx-accent");
+    expect(lockedHtml).not.toContain("sky-");
     expect(lockedHtml).not.toContain('data-composer-permission-shield="true"');
-    expect(lockedHtml).not.toContain("Full access");
+
+    const inheritedBtwFullHtml = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(ComposerFooterModeControls, {
+          runtimeMode: "full-access",
+          runtimeModeOptions: options,
+          btwModeCeiling: "full-access",
+          readOnlyBtwLock: false,
+          onRuntimeModeChange: () => {},
+        }),
+      ),
+    );
+    expect(inheritedBtwFullHtml).toContain('data-composer-permission-shield="true"');
+    expect(inheritedBtwFullHtml).toContain('data-btw-permission-control="true"');
+    expect(inheritedBtwFullHtml).toContain('data-btw-permission-ceiling="full-access"');
+    expect(inheritedBtwFullHtml).not.toContain("sky-");
+
+    const inheritedBtwAccentHtml = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(ComposerFooterModeControls, {
+          runtimeMode: "approval-required",
+          runtimeModeOptions: options,
+          btwModeCeiling: "full-access",
+          readOnlyBtwLock: false,
+          onRuntimeModeChange: () => {},
+        }),
+      ),
+    );
+    expect(inheritedBtwAccentHtml).toContain('data-btw-permission-control="true"');
+    expect(inheritedBtwAccentHtml).toContain("--pmx-accent");
+    expect(inheritedBtwAccentHtml).not.toContain("sky-");
 
     const normalHtml = renderToStaticMarkup(
       createElement(
@@ -241,13 +296,14 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     expect(normalHtml).not.toContain('data-btw-readonly-lock="true"');
   });
 
-  it("renders polished 1:1 AGY Native BTW header with BTW · 只读 badge, + 新建, 引用回主会话, delete & close", () => {
+  it("renders theme-accented BTW header showing active inherited runtime mode with + 新建, 引用回主会话, delete & close", () => {
     const html = renderToStaticMarkup(
       createElement(
         TooltipProvider,
         null,
         createElement(SideThreadBtwHeader, {
           title: "为什么这里用 WAL 模式？",
+          runtimeMode: "full-access",
           canAddToChat: true,
           canDelete: true,
           onNewSideChat: () => {},
@@ -260,8 +316,10 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
 
     expect(html).toContain('data-btw-header="1"');
     expect(html).toContain("为什么这里用 WAL 模式？");
-    expect(html).toContain('data-btw-readonly-badge="1"');
-    expect(html).toContain("BTW · 只读");
+    expect(html).toContain('data-btw-mode-badge="1"');
+    expect(html).toContain("BTW · Full access");
+    expect(html).toContain("--pmx-accent");
+    expect(html).not.toContain("sky-");
     expect(html).toContain('data-btw-new-button="1"');
     expect(html).toContain(">新建<");
     expect(html).toContain('data-btw-cite-button="1"');
@@ -270,7 +328,7 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     expect(html).toContain('data-btw-close-button="1"');
   });
 
-  it("renders live BTW quick-ask surface on BOTH active server threads and blank draft threads", () => {
+  it("renders live BTW quick-ask surface with theme accent tokens (zero hardcoded sky-*) on BOTH active server threads and blank draft threads", () => {
     const envId = EnvironmentId.make("env-1");
     const mainRef = scopeThreadRef(envId, ThreadId.make("draft-1"));
 
@@ -285,7 +343,9 @@ describe("1:1 Antigravity Native /btw (Side Question) Mode", () => {
     );
     expect(draftHtml).toContain('data-testid="right-panel-side-chat-empty-state"');
     expect(draftHtml).toContain("旁路提问（BTW）");
-    expect(draftHtml).toContain("BTW · 只读");
+    expect(draftHtml).toContain("BTW · 继承主会话权限");
+    expect(draftHtml).toContain("--pmx-accent");
+    expect(draftHtml).not.toContain("sky-");
     expect(draftHtml).toContain('data-btw-empty-composer="1"');
     expect(draftHtml).toContain("暂存旁路提问");
     expect(draftHtml).toContain("当前为主会话草稿");

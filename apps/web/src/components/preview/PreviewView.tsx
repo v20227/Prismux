@@ -245,7 +245,11 @@ export function PreviewView({
     );
   }, [serverToolbarShown]);
   const [serverControlledTabId, setServerControlledTabId] = useState<string | null>(null);
+  const [serverAgentControlledTabId, setServerAgentControlledTabId] = useState<string | null>(null);
   const serverInputDisabled = isServerTab && serverControlledTabId !== runtimeTabId;
+  const isBrowserAgentControlled =
+    snapshot?.controlOwner === "agent" ||
+    (isServerTab && serverAgentControlledTabId === runtimeTabId);
   const [serverStreamSettledTabId, setServerStreamSettledTabId] = useState<string | null>(null);
   // A desktop page that mounted before its tab went headless leaves its stale state here.
   const desktopOverlay =
@@ -941,6 +945,7 @@ export function PreviewView({
   // Subscribe only while visible; ChatView always owns URL-aware toggle-panel handling.
   const onPreviewAction = useEffectEvent(
     (action: Parameters<Parameters<typeof subscribePreviewAction>[0]>[0]) => {
+      if (isBrowserAgentControlled && action !== "toggle-panel") return;
       switch (action) {
         case "refresh":
           handleRefresh();
@@ -1008,10 +1013,10 @@ export function PreviewView({
       <PreviewChromeRow
         url={url}
         loading={loading || serverStreamPending}
-        canGoBack={canGoBack && !serverInputDisabled}
-        canGoForward={canGoForward && !serverInputDisabled}
-        refreshDisabled={refreshDisabled || serverInputDisabled}
-        inputDisabled={serverInputDisabled}
+        canGoBack={canGoBack && !serverInputDisabled && !isBrowserAgentControlled}
+        canGoForward={canGoForward && !serverInputDisabled && !isBrowserAgentControlled}
+        refreshDisabled={refreshDisabled || serverInputDisabled || isBrowserAgentControlled}
+        inputDisabled={serverInputDisabled || isBrowserAgentControlled}
         urlInputRef={urlInputRef}
         onBack={handleBack}
         onForward={handleForward}
@@ -1019,19 +1024,22 @@ export function PreviewView({
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+        openInBrowserDisabled={isBrowserAgentControlled}
         onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
-        captureDisabled={!desktopOverlay || isUnreachable}
+        captureDisabled={!desktopOverlay || isUnreachable || isBrowserAgentControlled}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
           tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
         }
         pictureInPicture={miniPlayerTabId === tabId}
         pictureInPictureDisabled={
-          isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
+          isBrowserAgentControlled ||
+          isUnreachable ||
+          (!isServerTab && !desktopOverlay?.hasWebContents)
         }
         onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
         pickActive={pickActive}
-        pickDisabled={!tabId || isUnreachable}
+        pickDisabled={!tabId || isUnreachable || isBrowserAgentControlled}
         pickDisabledReason={
           isUnreachable
             ? gt("Page didn't load. Pick is unavailable until the page renders")
@@ -1051,6 +1059,7 @@ export function PreviewView({
           moreMenuActions ? (
             <PreviewMoreMenu
               enabled={
+                !isBrowserAgentControlled &&
                 runtimeTabId !== null &&
                 (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
               }
@@ -1082,7 +1091,12 @@ export function PreviewView({
         {runtimeTabId && snapshot && isServerTab ? (
           <>
             {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
-              <div className="absolute inset-x-0 top-0 z-10">
+              <div
+                className={cn(
+                  "absolute inset-x-0 top-0 z-10",
+                  isBrowserAgentControlled && "pointer-events-none opacity-45 select-none",
+                )}
+              >
                 <BrowserDeviceToolbar
                   setting={viewport}
                   width={serverToolbarWidth}
@@ -1119,9 +1133,14 @@ export function PreviewView({
                 visible={visible}
                 onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                 onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                onControl={(control) =>
-                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                }
+                controlAgentName={snapshot.controlAgentName}
+                controlAction={snapshot.controlAction}
+                onControl={(control) => {
+                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null);
+                  setServerAgentControlledTabId(
+                    control?.controller === "agent" ? runtimeTabId : null,
+                  );
+                }}
                 onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
                 // Stays connected under the empty state so a URL picked there reaches the page.
                 className="absolute inset-0 h-full w-full"

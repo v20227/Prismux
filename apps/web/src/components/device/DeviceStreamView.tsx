@@ -1,4 +1,11 @@
-import type { DevicePlatform, EnvironmentId } from "@prismux/core-contracts";
+import type {
+  DeviceControlOwner,
+  DeviceControlState,
+  DevicePlatform,
+  DeviceSessionActivity,
+  DeviceSessionTouchIndicator,
+  EnvironmentId,
+} from "@prismux/core-contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
@@ -7,7 +14,9 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+import type { PhoneScreenRect } from "@prismux/client-runtime/device/phone-viewer";
 import { resolveDeviceShape } from "@prismux/client-runtime/device/shape-profile";
+import { AgentControlOverlay } from "~/components/AgentControlOverlay";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import { DeviceDuoViewport } from "./DeviceDuoViewport";
@@ -66,6 +75,7 @@ function screenRotation(platform: DevicePlatform, screen: DeviceScreenSize | nul
 export interface DeviceViewControls {
   readonly phone: boolean;
   readonly streaming: boolean;
+  readonly locked?: boolean | undefined;
   readonly phoneUnavailableReason: string | null;
   readonly showPhone: () => void;
   readonly showFlat: () => void;
@@ -92,6 +102,15 @@ export function DeviceStreamView(props: {
   readonly allowPhoneView?: boolean;
   readonly renderControls?: (view: DeviceViewControls) => ReactNode;
   readonly axOverlay?: boolean;
+  readonly aiTouchIndicator?: DeviceSessionTouchIndicator | null;
+  readonly controlOwner?: DeviceControlOwner | undefined;
+  readonly controlState?: DeviceControlState | undefined;
+  readonly sessionActivity?: DeviceSessionActivity | undefined;
+  readonly controlPending?: boolean | undefined;
+  readonly compactControlOverlay?: boolean | undefined;
+  readonly onRequestTakeOver?: (() => void) | undefined;
+  readonly onReturnToAgent?: (() => void) | undefined;
+  readonly onInputText?: ((text: string) => Promise<boolean>) | undefined;
   /** Lets a parent read this view's own stream state, such as its screen size. */
   readonly viewId?: string;
   /** The host serves only serve-sim's stream and input socket (Simlock). */
@@ -100,8 +119,48 @@ export function DeviceStreamView(props: {
   const model = deviceModel(props.platform, props.deviceName ?? "");
   const isDuo = model?.id === "iphone-duo";
   const gt = useGT();
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composingRef = useRef(false);
+  const isAgentControlled = props.controlOwner === "agent";
+  const focusKeyboardTarget = () => {
+    imeInputRef.current?.focus({ preventScroll: true });
+  };
+  const dispatchCommittedText = (text: string, options?: { readonly isPaste?: boolean }) => {
+    if (!text || isAgentControlled || !client) return;
+    const hasNonAscii = /[^\x20-\x7e\r\n\t]/u.test(text);
+    if (props.platform === "ios") {
+      if (props.onInputText && (options?.isPaste || hasNonAscii)) {
+        void props.onInputText(text).then((ok) => {
+          if (ok) client.sendPasteShortcut();
+        });
+        return;
+      }
+      client.sendText(text);
+      return;
+    }
+    if (hasNonAscii && props.onInputText) {
+      void props.onInputText(text);
+      return;
+    }
+    client.sendText(text);
+  };
   const [presentation, setPresentation] = useState<"phone" | "flat">("phone");
   const [keyboardAttached, setKeyboardAttached] = useState(false);
+  const [phoneScreenRect, setPhoneScreenRect] = useState<PhoneScreenRect | null>(null);
+  const [dismissedTouchAt, setDismissedTouchAt] = useState<string | null>(null);
+  const touchAt = props.aiTouchIndicator?.at ?? null;
+  const visibleTouch =
+    props.aiTouchIndicator && touchAt && touchAt !== dismissedTouchAt
+      ? props.aiTouchIndicator
+      : null;
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- clears transient AI touch ripple overlay after 800ms timer
+  useEffect(() => {
+    if (!touchAt) return;
+    const timer = window.setTimeout(() => {
+      setDismissedTouchAt(touchAt);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [touchAt]);
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
   const cancelPhoneInput = () => cancelPhoneInputRef.current?.();
   const resetViewRef = useRef<(() => void) | null>(null);
@@ -264,6 +323,7 @@ export function DeviceStreamView(props: {
           view={{
             phone: !!showPhone,
             streaming: status === "streaming",
+            locked: isAgentControlled,
             phoneUnavailableReason,
             foldingControls:
               props.platform === "android" && access ? (
@@ -316,9 +376,10 @@ export function DeviceStreamView(props: {
       ) : null}
       <div
         ref={hostRef}
+        data-device-agent-controlled={isAgentControlled ? "1" : undefined}
         className={cn(
           "relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden outline-none",
-          // Overlay so the ring paints above the stream canvas.
+          // Focus ring only on explicit keyboard focus; agent-controlled state uses the borderless Ego-Lite aura below.
           "after:pointer-events-none after:absolute after:inset-0 after:z-10 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring",
           controlsInset && "pr-14",
         )}
@@ -327,8 +388,21 @@ export function DeviceStreamView(props: {
         aria-label={
           props.platform === "ios" ? gt("iOS Simulator screen") : gt("Android Emulator screen")
         }
+        onFocus={(event) => {
+          if (event.target === event.currentTarget && !isAgentControlled) {
+            focusKeyboardTarget();
+          }
+        }}
         onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
+          if (event.target !== event.currentTarget || isAgentControlled) return;
+          if (
+            composingRef.current ||
+            event.nativeEvent.isComposing ||
+            event.key === "Process" ||
+            event.keyCode === 229
+          ) {
+            return;
+          }
           if (event.metaKey && !["r", "R"].includes(event.key)) return;
           // Let browser paste chords fire the paste event.
           if (
@@ -341,23 +415,113 @@ export function DeviceStreamView(props: {
           client?.sendKey(event.nativeEvent, "down");
         }}
         onPaste={(event) => {
-          if (event.target !== event.currentTarget) return;
+          if (event.target !== event.currentTarget || isAgentControlled) return;
           event.preventDefault();
-          client?.sendText(event.clipboardData.getData("text/plain"));
+          dispatchCommittedText(event.clipboardData.getData("text/plain"), { isPaste: true });
         }}
         onKeyUp={(event) => {
-          if (event.target !== event.currentTarget) return;
+          if (event.target !== event.currentTarget || isAgentControlled) return;
+          if (
+            composingRef.current ||
+            event.nativeEvent.isComposing ||
+            event.key === "Process" ||
+            event.keyCode === 229
+          ) {
+            return;
+          }
           client?.sendKey(event.nativeEvent, "up");
         }}
       >
+        {/* Hidden IME proxy enables native CJK composition and clipboard paste on both Android and iOS */}
+        <textarea
+          ref={imeInputRef}
+          data-device-ime-proxy="1"
+          aria-label={gt("Device keyboard input")}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          tabIndex={-1}
+          disabled={isAgentControlled}
+          className="pointer-events-none absolute top-0 left-0 size-px resize-none border-0 bg-transparent p-0 opacity-0 outline-none"
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            const committed = event.data || event.currentTarget.value;
+            event.currentTarget.value = "";
+            dispatchCommittedText(committed);
+          }}
+          onInput={(event) => {
+            if (composingRef.current) return;
+            const text = event.currentTarget.value;
+            event.currentTarget.value = "";
+            dispatchCommittedText(text);
+          }}
+          onPaste={(event) => {
+            if (isAgentControlled) return;
+            event.preventDefault();
+            event.currentTarget.value = "";
+            dispatchCommittedText(event.clipboardData.getData("text/plain"), { isPaste: true });
+          }}
+          onKeyDown={(event) => {
+            if (isAgentControlled) return;
+            if (
+              composingRef.current ||
+              event.nativeEvent.isComposing ||
+              event.key === "Process" ||
+              event.keyCode === 229
+            ) {
+              return;
+            }
+            if (
+              ((event.ctrlKey || event.metaKey) && (event.key === "v" || event.key === "V")) ||
+              (event.shiftKey && event.key === "Insert")
+            ) {
+              return;
+            }
+            if (event.metaKey && !["r", "R"].includes(event.key)) return;
+            // Let printable characters without Ctrl/Meta flow through onInput/onCompositionEnd.
+            if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              return;
+            }
+            event.preventDefault();
+            client?.sendKey(event.nativeEvent, "down");
+          }}
+          onKeyUp={(event) => {
+            if (isAgentControlled) return;
+            if (
+              composingRef.current ||
+              event.nativeEvent.isComposing ||
+              event.key === "Process" ||
+              event.keyCode === 229
+            ) {
+              return;
+            }
+            if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              return;
+            }
+            client?.sendKey(event.nativeEvent, "up");
+          }}
+        />
         <div
-          className={cn("relative select-none", showPhone && "invisible pointer-events-none")}
+          className={cn(
+            "relative select-none",
+            showPhone && "invisible pointer-events-none",
+            isAgentControlled && "cursor-not-allowed",
+          )}
           style={{ width: frame.width, height: frame.height }}
           onPointerDown={(event) => {
-            if (event.button !== 0 || !inputState.connected || activePointer.current !== null)
+            if (
+              isAgentControlled ||
+              event.button !== 0 ||
+              !inputState.connected ||
+              activePointer.current !== null
+            )
               return;
             event.currentTarget.setPointerCapture(event.pointerId);
-            (event.currentTarget.parentElement as HTMLElement | null)?.focus();
+            focusKeyboardTarget();
             const { x, y } = normalizedPoint(event);
             activePointer.current = { id: event.pointerId, x, y };
             client?.sendTouch("begin", x, y);
@@ -409,6 +573,41 @@ export function DeviceStreamView(props: {
               ))}
             </div>
           ) : null}
+          {!showPhone && status === "streaming" ? (
+            <AgentControlOverlay
+              owner={props.controlOwner ?? "unclaimed"}
+              controlState={props.controlState}
+              sessionActivity={props.sessionActivity}
+              canToggle={Boolean(props.onRequestTakeOver || props.onReturnToAgent)}
+              pending={props.controlPending === true}
+              compact={props.compactControlOverlay === true}
+              onTakeOver={() => props.onRequestTakeOver?.()}
+              onReturnToAgent={() => props.onReturnToAgent?.()}
+              className="inset-0 z-20 rounded-xl"
+            >
+              {visibleTouch && screen && screen.width > 0 && screen.height > 0 ? (
+                <div
+                  data-device-ai-touch-ripple="1"
+                  className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+                >
+                  <span
+                    className="pmx-ego-touch-ring absolute size-9 rounded-full border border-primary/70 bg-primary/15"
+                    style={{
+                      left: `${Math.max(0, Math.min(100, (visibleTouch.x / screen.width) * 100))}%`,
+                      top: `${Math.max(0, Math.min(100, (visibleTouch.y / screen.height) * 100))}%`,
+                    }}
+                  />
+                  <span
+                    className="pmx-ego-touch-core absolute size-3 rounded-full bg-primary shadow-md"
+                    style={{
+                      left: `${Math.max(0, Math.min(100, (visibleTouch.x / screen.width) * 100))}%`,
+                      top: `${Math.max(0, Math.min(100, (visibleTouch.y / screen.height) * 100))}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
+            </AgentControlOverlay>
+          ) : null}
         </div>
         {session && showPhone && isDuo && model ? (
           <DeviceDuoViewport
@@ -423,6 +622,7 @@ export function DeviceStreamView(props: {
             onInputCancel={onInputCancel}
             onResetReady={onResetReady}
             screen={screen}
+            locked={isAgentControlled}
             onUnavailable={session.markPhoneUnavailable}
           />
         ) : session && showPhone ? (
@@ -437,8 +637,64 @@ export function DeviceStreamView(props: {
             onResetReady={onResetReady}
             screen={screen}
             foldAngle={foldAngle}
+            locked={isAgentControlled}
+            onScreenRect={setPhoneScreenRect}
             onUnavailable={session.markPhoneUnavailable}
           />
+        ) : null}
+        {showPhone && status === "streaming" ? (
+          <AgentControlOverlay
+            owner={props.controlOwner ?? "unclaimed"}
+            controlState={props.controlState}
+            sessionActivity={props.sessionActivity}
+            canToggle={Boolean(props.onRequestTakeOver || props.onReturnToAgent)}
+            pending={props.controlPending === true}
+            compact={props.compactControlOverlay === true}
+            onTakeOver={() => props.onRequestTakeOver?.()}
+            onReturnToAgent={() => props.onReturnToAgent?.()}
+            className="z-20"
+            style={
+              phoneScreenRect
+                ? {
+                    left: phoneScreenRect.left,
+                    top: phoneScreenRect.top,
+                    width: phoneScreenRect.width,
+                    height: phoneScreenRect.height,
+                    borderRadius: phoneScreenRect.radius,
+                  }
+                : frame.width > 0 && frame.height > 0
+                  ? {
+                      left: Math.max(0, (host.width - frame.width) / 2),
+                      top: Math.max(0, (host.height - frame.height) / 2),
+                      width: frame.width,
+                      height: frame.height,
+                      borderRadius: 28,
+                    }
+                  : { inset: 16, borderRadius: 28 }
+            }
+          >
+            {visibleTouch && screen && screen.width > 0 && screen.height > 0 ? (
+              <div
+                data-device-ai-touch-ripple="1"
+                className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+              >
+                <span
+                  className="pmx-ego-touch-ring absolute size-9 rounded-full border border-primary/70 bg-primary/15"
+                  style={{
+                    left: `${Math.max(0, Math.min(100, (visibleTouch.x / screen.width) * 100))}%`,
+                    top: `${Math.max(0, Math.min(100, (visibleTouch.y / screen.height) * 100))}%`,
+                  }}
+                />
+                <span
+                  className="pmx-ego-touch-core absolute size-3 rounded-full bg-primary shadow-md"
+                  style={{
+                    left: `${Math.max(0, Math.min(100, (visibleTouch.x / screen.width) * 100))}%`,
+                    top: `${Math.max(0, Math.min(100, (visibleTouch.y / screen.height) * 100))}%`,
+                  }}
+                />
+              </div>
+            ) : null}
+          </AgentControlOverlay>
         ) : null}
         {props.allowPhoneView && !props.renderControls && status === "streaming" ? (
           <div className="absolute top-3 left-3 flex gap-1 rounded-lg border border-border/50 bg-background/90 p-1 shadow-sm">
@@ -446,7 +702,7 @@ export function DeviceStreamView(props: {
               variant={showPhone ? "secondary" : "ghost"}
               size="xs"
               aria-pressed={!!showPhone}
-              disabled={!!phoneUnavailableReason}
+              disabled={isAgentControlled || !!phoneUnavailableReason}
               title={phoneUnavailableReason ?? gt("Show 3D phone")}
               onClick={() => setPresentation("phone")}
             >
@@ -456,6 +712,7 @@ export function DeviceStreamView(props: {
               variant={!showPhone ? "secondary" : "ghost"}
               size="xs"
               aria-pressed={!showPhone}
+              disabled={isAgentControlled}
               onClick={() => setPresentation("flat")}
             >
               <T context="flat device view">Flat</T>

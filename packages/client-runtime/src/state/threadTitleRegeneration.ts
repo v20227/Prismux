@@ -30,9 +30,11 @@ function settledOutcome(
   if (thread === undefined) return null;
   const last = thread.lastTitleRegeneration;
   if (last?.requestId === request.requestId) {
-    return last.message === undefined
-      ? { status: last.status }
-      : { status: last.status, message: last.message };
+    return {
+      status: last.status,
+      ...(last.message === undefined ? {} : { message: last.message }),
+      ...(last.blockedReason === undefined ? {} : { blockedReason: last.blockedReason }),
+    };
   }
   return thread.titleRegeneration?.requestId === request.requestId ? undefined : null;
 }

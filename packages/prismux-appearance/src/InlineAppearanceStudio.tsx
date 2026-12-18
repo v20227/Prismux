@@ -14,12 +14,9 @@ import {
   setThemeModeWithGlassAutoWake,
 } from "./glassEngine.js";
 import { normalizeHex } from "./colorUtils.js";
-import type { BootSplashPreviewMode } from "./BootSplashCard.js";
 import { CelestialThemeCapsule } from "./CelestialThemeCapsule.js";
 import { FloatingColorPopover } from "./FloatingColorPopover.js";
 import { GlassZoneConfigurator } from "./GlassZoneConfigurator.js";
-import type { ThinkingGifResolvedUrls } from "./ThinkingIndicatorCard.js";
-import type { ThinkingGifOptimizationResult } from "./thinkingGifOptimizer.js";
 
 export interface InlineAppearanceStudioProps {
   config: AppearanceConfig;
@@ -31,30 +28,6 @@ export interface InlineAppearanceStudioProps {
   onThemeModeChange?: (mode: ThemeMode) => void;
   /** Host OS system accent hex color (used when `accentMode === 'system'`). */
   systemAccent?: string;
-  /** Resolved Daemon or offline URLs for custom thinking indicator GIF + reduced-motion static PNG. */
-  thinkingGifUrls?: ThinkingGifResolvedUrls | null;
-  /** Optional built-in default PRTS animated icon URL for preview. */
-  defaultThinkingIconSrc?: string;
-  /** Optional built-in default PRTS static icon URL for reduced-motion preview. */
-  defaultThinkingStaticSrc?: string;
-  /** Host upload callback for compressed custom thinking GIF. */
-  onUploadThinkingGif?: (
-    result: ThinkingGifOptimizationResult,
-  ) => Promise<AppearanceConfig | void> | AppearanceConfig | void;
-  /** Host reset/delete callback for custom thinking GIF. */
-  onResetThinkingGif?: () => Promise<AppearanceConfig | void> | AppearanceConfig | void;
-  /** Host trigger to replay the 5s boot splash choreography. */
-  onPreviewBootSplash?: (mode?: BootSplashPreviewMode) => void;
-  /** Callback for top-left "← 返回壁纸" button; omitted hides the back button. */
-  onBack?: () => void;
-  /** Label for the top back button (defaults to `'返回壁纸'`). */
-  backLabel?: string;
-  /** Header title (defaults to `'外观与玻璃'`). */
-  title?: string;
-  /** Optional footer shortcut to open `/settings/appearance` (omitted hides footer link). */
-  onOpenFullSettings?: () => void;
-  /** Label for the optional full settings footer button (defaults to `'打开完整外观设置 ↗'`). */
-  fullSettingsLabel?: string;
   /** Optional portal target for `FloatingColorPopover`. */
   popoverPortalContainer?: Element | null;
   className?: string;
@@ -68,12 +41,6 @@ interface InlinePickerState {
   fallbackColor: string;
   anchorEl: HTMLElement;
 }
-
-const MODE_LABELS: Record<ThemeMode, string> = {
-  light: "浅色",
-  dark: "深色",
-  glass: "玻璃",
-};
 
 const PRESET_OPTIONS: ReadonlyArray<{ id: GlassPreset; label: string }> = [
   { id: "off", label: "关闭" },
@@ -102,11 +69,6 @@ export function InlineAppearanceStudio({
   onChange,
   onThemeModeChange,
   systemAccent = "",
-  onBack,
-  backLabel = "返回壁纸",
-  title = "外观与玻璃",
-  onOpenFullSettings,
-  fullSettingsLabel = "打开完整外观设置 ↗",
   popoverPortalContainer,
   className,
 }: InlineAppearanceStudioProps) {
@@ -120,15 +82,6 @@ export function InlineAppearanceStudio({
     ? fallbackAccent
     : normalizeHex(config.accentMode === "custom" ? config.accent : systemAccent, true) ||
       fallbackAccent;
-
-  const summaryBadge = useMemo(() => {
-    const modeLabel = MODE_LABELS[config.themeMode];
-    if (config.themeMode === "glass") {
-      const preset = PRESET_OPTIONS.find((p) => p.id === config.glassPreset)?.label ?? "均衡";
-      return `${modeLabel} · ${preset}`;
-    }
-    return config.accentMode === "system" ? `${modeLabel} · 跟随系统` : `${modeLabel} · 自定义`;
-  }, [config.accentMode, config.glassPreset, config.themeMode]);
 
   const handleModeChange = useCallback(
     (nextMode: ThemeMode) => {
@@ -208,29 +161,6 @@ export function InlineAppearanceStudio({
       className={["pmx-appearance", "pmx-inline-studio", className ?? ""].filter(Boolean).join(" ")}
       data-pmx-inline-appearance-studio="1"
     >
-      {/* Top sticky navigation bar */}
-      <header className="pmx-inline-studio__head">
-        {onBack ? (
-          <button
-            type="button"
-            className="pmx-inline-back-btn"
-            data-pmx-inline-back="1"
-            onClick={onBack}
-          >
-            <span aria-hidden="true">←</span>
-            <span>{backLabel}</span>
-          </button>
-        ) : (
-          <span className="pmx-inline-studio__title">{title}</span>
-        )}
-        <div className="pmx-inline-studio__head-right">
-          {onBack ? <span className="pmx-inline-studio__title">{title}</span> : null}
-          <span className="ilook-hero-badge" data-pmx-inline-summary="1">
-            {summaryBadge}
-          </span>
-        </div>
-      </header>
-
       {/* Scrollable real-time control body (zero horizontal scrollbar) */}
       <div className="pmx-inline-studio__body">
         {/* Section 1: Compact Celestial 3-State Capsule */}
@@ -439,20 +369,6 @@ export function InlineAppearanceStudio({
           />
         </section>
       </div>
-
-      {/* Optional Footer Shortcut */}
-      {onOpenFullSettings ? (
-        <footer className="pmx-inline-studio__foot">
-          <button
-            type="button"
-            className="pbtn sm pmx-inline-full-btn"
-            data-pmx-inline-open-settings="1"
-            onClick={onOpenFullSettings}
-          >
-            {fullSettingsLabel}
-          </button>
-        </footer>
-      ) : null}
 
       <FloatingColorPopover
         open={picker !== null}

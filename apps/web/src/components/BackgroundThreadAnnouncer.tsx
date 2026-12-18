@@ -1,5 +1,4 @@
 import { scopeThreadRef, scopedThreadKey } from "@prismux/client-runtime/environment";
-import { effectiveSnoozed } from "@prismux/client-runtime/state/thread-settled";
 import { isListedThreadLineage } from "@prismux/core-contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import type { AtomRegistry } from "effect/reactivity";
@@ -41,7 +40,6 @@ export function startBackgroundThreadAnnouncements(
   const update = () => {
     const threads = registry.get(environmentThreadShells.quietThreadShellsAtom);
     const liveEnvironmentIds = registry.get(liveShellEnvironmentIdsAtom);
-    const now = new Date().toISOString();
     const snapshots: BackgroundThreadSnapshot[] = [];
     for (const thread of threads) {
       // Subagents and side chats have no row of their own; their requests surface on the parent.
@@ -54,7 +52,7 @@ export function startBackgroundThreadAnnouncements(
         runId: thread.latestRun?.runId ?? null,
         runStatus: resolveBackgroundThreadRunStatus(thread),
         activeRunId: thread.runtime?.activeRunId ?? null,
-        snoozed: effectiveSnoozed(thread, { now }),
+        snoozed: false,
       });
     }
     const next = nextBackgroundThreadAnnouncement(memory, snapshots, openThreadKey);

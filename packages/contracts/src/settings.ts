@@ -93,6 +93,16 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
     maximum: MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   }),
 );
+export const MIN_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS = 1;
+export const MAX_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS = 365;
+export const SidebarAutoArchiveSettledAfterDays = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS,
+    maximum: MAX_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS,
+  }),
+);
+export type SidebarAutoArchiveSettledAfterDays = typeof SidebarAutoArchiveSettledAfterDays.Type;
+export const DEFAULT_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS: SidebarAutoArchiveSettledAfterDays = 2;
 export const MIN_AUTO_ARCHIVE_DELEGATED_SUBAGENTS_AFTER_HOURS = 0;
 export const MAX_AUTO_ARCHIVE_DELEGATED_SUBAGENTS_AFTER_HOURS = 720;
 export const AutoArchiveDelegatedSubagentsAfterHours = Schema.Number.check(
@@ -132,7 +142,19 @@ export const ThreadTitleAutoRefreshIntervalTurns = Schema.Int.check(
   }),
 );
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
-const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 7;
+export const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 5;
+
+export const MIN_DEVICE_IDLE_SHUTDOWN_MINUTES = 0;
+export const MAX_DEVICE_IDLE_SHUTDOWN_MINUTES = 240;
+export const DeviceIdleShutdownMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_DEVICE_IDLE_SHUTDOWN_MINUTES,
+    maximum: MAX_DEVICE_IDLE_SHUTDOWN_MINUTES,
+  }),
+);
+export type DeviceIdleShutdownMinutes = typeof DeviceIdleShutdownMinutes.Type;
+/** Automatically shuts down idle local emulators after 15 minutes (0 disables auto-reclaim). */
+export const DEFAULT_DEVICE_IDLE_SHUTDOWN_MINUTES: DeviceIdleShutdownMinutes = 15;
 
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;
@@ -1336,6 +1358,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "pullRequestMergeMethod",
   "sidebarAutoSettleOnMerge",
   "sidebarAutoSettleAfterDays",
+  "sidebarAutoArchiveSettledAfterDays",
   "sidebarAutoSettleKeepPullRequests",
   "autoArchiveDelegatedSubagentsAfterHours",
   "continueThreadsAfterServerUpdate",
@@ -1378,6 +1401,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
+  sidebarAutoArchiveSettledAfterDays: Schema.optionalKey(
+    Schema.NullOr(SidebarAutoArchiveSettledAfterDays),
+  ),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   autoArchiveDelegatedSubagentsAfterHours: Schema.optionalKey(
     Schema.NullOr(AutoArchiveDelegatedSubagentsAfterHours),
@@ -1416,6 +1442,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
   "sidebarAutoSettleAfterDays",
+  "sidebarAutoArchiveSettledAfterDays",
   "autoArchiveDelegatedSubagentsAfterHours",
 ]);
 
@@ -1493,6 +1520,10 @@ export const StorageCleanupSettings = Schema.Struct({
   worktreeOnMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   worktreeOnDelete: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   worktreeUnchanged: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  artifactOnDelete: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  artifactArchivedAfterDays: StorageRetentionDays.pipe(
+    Schema.withDecodingDefault(Effect.succeed(30)),
+  ),
   browserArtifactsAfterDays: StorageRetentionDays.pipe(
     Schema.withDecodingDefault(Effect.succeed(14)),
   ),
@@ -1532,6 +1563,18 @@ export function resolveEffectiveWorktreeLocationMode(settings: {
   return (settings.worktreesDirectory ?? "").trim() !== "" ? "custom" : "project-sibling";
 }
 
+export type ArtifactLocationMode = WorktreeLocationMode;
+
+export function resolveEffectiveArtifactLocationMode(settings: {
+  readonly artifactLocationMode?: WorktreeLocationMode | null | undefined;
+  readonly artifactsDirectory?: string | undefined;
+}): ArtifactLocationMode {
+  if (settings.artifactLocationMode != null) {
+    return settings.artifactLocationMode;
+  }
+  return (settings.artifactsDirectory ?? "").trim() !== "" ? "custom" : "project-sibling";
+}
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1547,6 +1590,14 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  artifactLocationMode: Schema.NullOr(WorktreeLocationMode).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  artifactsDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** Server-maintained history keeps old artifact directories eligible for cleanup. */
+  previousArtifactsDirectories: Schema.Array(TrimmedString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** macOS only, Labs beta: clone new worktrees from a cached checkout instead of writing every file. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Server-maintained history keeps old worktrees eligible for cleanup and review diffs. */
@@ -1639,6 +1690,18 @@ export const ServerSettings = Schema.Struct({
   /** Enabling the Device panel must not grant providers device control. */
   enableDeviceSupport: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deviceOnboardingCompleted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Minutes of inactivity before Prismux auto-shuts down idle local emulators (0 disables). */
+  deviceIdleShutdownMinutes: DeviceIdleShutdownMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DEVICE_IDLE_SHUTDOWN_MINUTES)),
+  ),
+  /** Explicit opt-in for privileged shell/root automation on non-local (SSH/EAS/Simlock) device hosts. */
+  allowRemoteDevicePrivilegedControl: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** Last synced UI locale (e.g. zh-CN / en-US) applied automatically to Android & iOS simulators on boot. */
+  preferredDeviceLocale: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1646,6 +1709,9 @@ export const ServerSettings = Schema.Struct({
   simlockDeviceHostsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
+  ),
+  sidebarAutoArchiveSettledAfterDays: Schema.NullOr(SidebarAutoArchiveSettledAfterDays).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_ARCHIVE_SETTLED_AFTER_DAYS)),
   ),
   compactIdleThreads: LegacyCompactIdleThreads.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2093,12 +2159,16 @@ export const ServerSettingsPatch = Schema.Struct({
       worktreeOnMerge: Schema.optionalKey(Schema.Boolean),
       worktreeOnDelete: Schema.optionalKey(Schema.Boolean),
       worktreeUnchanged: Schema.optionalKey(Schema.Boolean),
+      artifactOnDelete: Schema.optionalKey(Schema.Boolean),
+      artifactArchivedAfterDays: Schema.optionalKey(StorageRetentionDays),
       browserArtifactsAfterDays: Schema.optionalKey(StorageRetentionDays),
       logsAfterDays: Schema.optionalKey(StorageRetentionDays),
     }),
   ),
   worktreeLocationMode: Schema.optionalKey(Schema.NullOr(WorktreeLocationMode)),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
+  artifactLocationMode: Schema.optionalKey(Schema.NullOr(WorktreeLocationMode)),
+  artifactsDirectory: Schema.optionalKey(TrimmedString),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
@@ -2164,11 +2234,17 @@ export const ServerSettingsPatch = Schema.Struct({
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   enableDeviceSupport: Schema.optionalKey(Schema.Boolean),
   deviceOnboardingCompleted: Schema.optionalKey(Schema.Boolean),
+  deviceIdleShutdownMinutes: Schema.optionalKey(DeviceIdleShutdownMinutes),
+  allowRemoteDevicePrivilegedControl: Schema.optionalKey(Schema.Boolean),
+  preferredDeviceLocale: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
   simlockDeviceHostsEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
+  sidebarAutoArchiveSettledAfterDays: Schema.optionalKey(
+    Schema.NullOr(SidebarAutoArchiveSettledAfterDays),
+  ),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),

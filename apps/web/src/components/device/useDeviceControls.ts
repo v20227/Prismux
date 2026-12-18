@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import type { DeviceHubAccess } from "@prismux/client-runtime/state/deviceHubAccess";
 import type { DeviceActionInput, DeviceSummary, EnvironmentId } from "@prismux/core-contracts";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { deviceDetailAtom, deviceDetailReadAtom, deviceEnvironment } from "~/state/device";
 import { formatEnvironmentQueryError } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -19,9 +19,11 @@ export function useDeviceControls(options: {
   device: DeviceSummary;
   access: DeviceHubAccess | null;
   visible: boolean;
+  toolsOpen?: boolean;
 }) {
-  const { environmentId, device, access, visible } = options;
+  const { environmentId, device, access, visible, toolsOpen = false } = options;
   const runAction = useAtomCommand(deviceEnvironment.action, { reportFailure: false });
+  const runDetail = useAtomCommand(deviceEnvironment.detail, { reportFailure: false });
   const { hostId, id: deviceId } = device;
   const key = { environmentId, hostId, deviceId };
   const { detail, error } = useAtomValue(deviceDetailAtom(key));
@@ -33,9 +35,53 @@ export function useDeviceControls(options: {
       : NO_FOREGROUND_ATOM,
   );
   const [pending, setPending] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   // Hiding does not cancel host commands, so actions stay serialized until settlement
   // rather than letting a reopened panel race the previous command.
   const busy = useRef(false);
+  const refreshBusy = useRef(false);
+
+  const refresh = () => {
+    if (!visible || refreshBusy.current) return Promise.resolve(false);
+    refreshBusy.current = true;
+    setRefreshing(true);
+    return runDetail({
+      environmentId,
+      input: { hostId, deviceId },
+    })
+      .then((result) => {
+        setView((current) =>
+          result._tag === "Success"
+            ? { detail: result.value, error: null }
+            : { ...current, error: formatEnvironmentQueryError(result.cause) },
+        );
+        return result._tag === "Success";
+      })
+      .finally(() => {
+        refreshBusy.current = false;
+        setRefreshing(false);
+      });
+  };
+
+  const triggerRefresh = useEffectEvent((_scopeKey: string) => {
+    void refresh();
+  });
+  const scopeKey = `${environmentId}\u0000${hostId}\u0000${deviceId}`;
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- re-reads live device detail on tools drawer open and window focus
+  useEffect(() => {
+    if (!visible || !toolsOpen) return;
+    triggerRefresh(scopeKey);
+    const onFocus = () => {
+      if (document.visibilityState === "visible") triggerRefresh(scopeKey);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [visible, toolsOpen, scopeKey]);
 
   const available = detail !== null && visible;
   const act = async (body: ActionBody) => {
@@ -64,8 +110,10 @@ export function useDeviceControls(options: {
   return {
     detail,
     pending,
+    refreshing,
     error,
     act,
+    refresh,
     disabled: pending || !detail || !visible,
     foregroundApp: foreground === undefined ? (detail?.foregroundApp ?? null) : foreground,
   };

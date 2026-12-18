@@ -2991,6 +2991,115 @@ html[data-pmx-glass="1"] .pmx-hairline-divider {
   color: var(--contrast-foreground);
 }
 
+/* 1:1 AGY Desktop artifact cards (Implementation Plan / Walkthrough), Proceeded pill & Changed-Files review bar
+ * with crisp Light / Dark / Liquid Glass tri-mode adaptation and GPU-safe fallback. */
+.pmx-artifact-card,
+.pmx-artifact-proceed-bar,
+.pmx-changed-files-bar {
+  contain: layout style;
+  background: color-mix(in srgb, var(--card) 94%, var(--muted));
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 5%, transparent);
+  transition:
+    background-color 160ms ease-out,
+    border-color 160ms ease-out,
+    box-shadow 160ms ease-out;
+}
+
+.pmx-artifact-card[data-interactive="true"]:hover {
+  background: color-mix(in srgb, var(--card) 86%, var(--accent));
+  border-color: color-mix(in srgb, var(--foreground) 20%, transparent);
+}
+
+html.dark .pmx-artifact-card,
+html[data-pmx-theme="dark"] .pmx-artifact-card,
+.dark .pmx-artifact-card,
+html.dark .pmx-artifact-proceed-bar,
+html[data-pmx-theme="dark"] .pmx-artifact-proceed-bar,
+.dark .pmx-artifact-proceed-bar,
+html.dark .pmx-changed-files-bar,
+html[data-pmx-theme="dark"] .pmx-changed-files-bar,
+.dark .pmx-changed-files-bar {
+  background: color-mix(in srgb, var(--card) 74%, var(--muted));
+  border-color: color-mix(in srgb, var(--foreground) 13%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+html.dark .pmx-artifact-card[data-interactive="true"]:hover,
+html[data-pmx-theme="dark"] .pmx-artifact-card[data-interactive="true"]:hover,
+.dark .pmx-artifact-card[data-interactive="true"]:hover {
+  background: color-mix(in srgb, var(--card) 82%, var(--muted));
+  border-color: color-mix(in srgb, var(--foreground) 22%, transparent);
+}
+
+html[data-pmx-glass="1"] .pmx-artifact-card,
+html [data-pmx-glass="1"] .pmx-artifact-card,
+html[data-pmx-glass="1"] .pmx-artifact-proceed-bar,
+html [data-pmx-glass="1"] .pmx-artifact-proceed-bar,
+html[data-pmx-glass="1"] .pmx-changed-files-bar,
+html [data-pmx-glass="1"] .pmx-changed-files-bar {
+  background: color-mix(in srgb, var(--pmx-card-bg, var(--card)) 46%, transparent);
+  border-color: color-mix(in srgb, var(--contrast-foreground) 22%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+  -webkit-backdrop-filter: blur(var(--pmx-glass-card-blur, 14px)) saturate(1.2);
+  backdrop-filter: blur(var(--pmx-glass-card-blur, 14px)) saturate(1.2);
+}
+
+html[data-pmx-glass="1"] .pmx-artifact-card[data-interactive="true"]:hover,
+html [data-pmx-glass="1"] .pmx-artifact-card[data-interactive="true"]:hover {
+  background: color-mix(in srgb, var(--pmx-card-bg, var(--card)) 58%, transparent);
+  border-color: color-mix(in srgb, var(--contrast-foreground) 32%, transparent);
+}
+
+html[data-pmx-glass="1"]:is(
+    [data-pmx-gpu="0"],
+    [data-prismux-gpu="0"],
+    [data-pmx-reduced-transparency="1"]
+  )
+  :is(.pmx-artifact-card, .pmx-artifact-proceed-bar, .pmx-changed-files-bar),
+html
+  [data-pmx-glass="1"]:is(
+    [data-pmx-gpu="0"],
+    [data-prismux-gpu="0"],
+    [data-pmx-reduced-transparency="1"]
+  )
+  :is(.pmx-artifact-card, .pmx-artifact-proceed-bar, .pmx-changed-files-bar) {
+  background: var(--pmx-glass-tint, var(--card));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-pmx-glass="1"]
+    :is(.pmx-artifact-card, .pmx-artifact-proceed-bar, .pmx-changed-files-bar),
+  html
+    [data-pmx-glass="1"]
+    :is(.pmx-artifact-card, .pmx-artifact-proceed-bar, .pmx-changed-files-bar) {
+    background: var(--pmx-glass-tint, var(--card));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.pmx-plan-cta-pill {
+  background: var(--pmx-accent, var(--primary));
+  color: var(--pmx-accent-foreground, var(--primary-foreground));
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent);
+  transition:
+    filter 140ms ease-out,
+    transform 120ms ease-out,
+    opacity 140ms ease-out;
+}
+
+.pmx-plan-cta-pill:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.pmx-plan-cta-pill:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
 html.dark .pmx-step-card,
 html[data-pmx-theme="dark"] .pmx-step-card,
 .dark .pmx-step-card {
@@ -4970,5 +5079,432 @@ html:is(
   .pmx-pet-bubble-pop,
   .pmx-pet-bubble-solemn {
     animation: none !important;
+  }
+}
+
+/* ============================================================================
+ * Model Picker & Custom Effort Group — Monolith Console Neutral Immunity
+ * Completely isolates the model picker popover and its nested Select popups
+ * from global accent colors across Dark, Light, and Liquid Glass themes.
+ * Only vendor logos, effort semantic colors, and the reasoning slider carry hue.
+ * ========================================================================== */
+html [data-model-picker-neutral="true"],
+html.dark [data-model-picker-neutral="true"],
+html[data-pmx-theme="dark"] [data-model-picker-neutral="true"],
+html[data-pmx-glass="1"] [data-model-picker-neutral="true"],
+html [data-model-picker-neutral="true"] [data-pmx-glass-zone],
+html[data-pmx-glass="1"] [data-model-picker-neutral="true"] [data-pmx-glass-zone] {
+  --primary: #e4e4e7;
+  --primary-foreground: #09090b;
+  --ring: rgba(255, 255, 255, 0.24);
+  --border: rgba(255, 255, 255, 0.085);
+  --contrast-border: rgba(255, 255, 255, 0.085);
+  --color-border: rgba(255, 255, 255, 0.085);
+  --input: rgba(255, 255, 255, 0.08);
+  --contrast-input: rgba(255, 255, 255, 0.08);
+  --color-input: rgba(255, 255, 255, 0.08);
+  --accent: rgba(255, 255, 255, 0.08);
+  --accent-foreground: #fafafa;
+  --contrast-accent-foreground: #fafafa;
+  --foreground: #f4f4f5;
+  --contrast-foreground: #f4f4f5;
+  --popover-foreground: #f4f4f5;
+  --contrast-popover-foreground: #f4f4f5;
+  --muted: rgba(255, 255, 255, 0.035);
+  --muted-foreground: rgba(255, 255, 255, 0.54);
+  --contrast-muted-foreground: rgba(255, 255, 255, 0.54);
+  --pmx-accent: #e4e4e7;
+  --pmx-accent-ink: #09090b;
+  --pmx-accent-text: #f4f4f5;
+  --pmx-accent-soft: rgba(255, 255, 255, 0.085);
+  --pmx-accent-border: rgba(255, 255, 255, 0.16);
+  --pmx-glass-border: rgba(255, 255, 255, 0.11);
+  --pmx-picker-surface: #121215;
+  --pmx-picker-rail-surface: rgba(0, 0, 0, 0.28);
+  --pmx-picker-footer-surface: rgba(0, 0, 0, 0.3);
+  --pmx-picker-slot-bg: rgba(0, 0, 0, 0.36);
+  --pmx-picker-slot-border: rgba(255, 255, 255, 0.085);
+  --pmx-picker-slot-hover-bg: rgba(255, 255, 255, 0.06);
+  --pmx-picker-slot-hover-border: rgba(255, 255, 255, 0.16);
+  --pmx-picker-row-active-bg: rgba(255, 255, 255, 0.055);
+  --pmx-picker-row-active-border: rgba(255, 255, 255, 0.19);
+  --pmx-picker-cap-active-bg: rgba(255, 255, 255, 0.075);
+  --pmx-picker-cap-active-border: rgba(255, 255, 255, 0.2);
+  --pmx-picker-switch-on-bg: #e4e4e7;
+  --pmx-picker-switch-on-thumb: #09090b;
+}
+
+html:not(.dark):not([data-pmx-theme="dark"]) [data-model-picker-neutral="true"],
+html[data-pmx-theme="light"] [data-model-picker-neutral="true"],
+html[data-pmx-theme="light"][data-pmx-glass="1"] [data-model-picker-neutral="true"],
+html:not(.dark):not([data-pmx-theme="dark"])
+  [data-model-picker-neutral="true"]
+  [data-pmx-glass-zone],
+html[data-pmx-theme="light"] [data-model-picker-neutral="true"] [data-pmx-glass-zone],
+html[data-pmx-theme="light"][data-pmx-glass="1"]
+  [data-model-picker-neutral="true"]
+  [data-pmx-glass-zone] {
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --ring: rgba(24, 24, 27, 0.2);
+  --border: rgba(24, 24, 27, 0.09);
+  --contrast-border: rgba(24, 24, 27, 0.09);
+  --color-border: rgba(24, 24, 27, 0.09);
+  --input: rgba(24, 24, 27, 0.08);
+  --contrast-input: rgba(24, 24, 27, 0.08);
+  --color-input: rgba(24, 24, 27, 0.08);
+  --accent: rgba(24, 24, 27, 0.065);
+  --accent-foreground: #09090b;
+  --contrast-accent-foreground: #09090b;
+  --foreground: #18181b;
+  --contrast-foreground: #18181b;
+  --popover-foreground: #18181b;
+  --contrast-popover-foreground: #18181b;
+  --muted: rgba(24, 24, 27, 0.03);
+  --muted-foreground: rgba(24, 24, 27, 0.54);
+  --contrast-muted-foreground: rgba(24, 24, 27, 0.54);
+  --pmx-accent: #18181b;
+  --pmx-accent-ink: #ffffff;
+  --pmx-accent-text: #18181b;
+  --pmx-accent-soft: rgba(24, 24, 27, 0.07);
+  --pmx-accent-border: rgba(24, 24, 27, 0.16);
+  --pmx-glass-border: rgba(24, 24, 27, 0.11);
+  --pmx-picker-surface: #fbfbfc;
+  --pmx-picker-rail-surface: rgba(24, 24, 27, 0.028);
+  --pmx-picker-footer-surface: rgba(24, 24, 27, 0.032);
+  --pmx-picker-slot-bg: #ffffff;
+  --pmx-picker-slot-border: rgba(24, 24, 27, 0.11);
+  --pmx-picker-slot-hover-bg: rgba(24, 24, 27, 0.04);
+  --pmx-picker-slot-hover-border: rgba(24, 24, 27, 0.2);
+  --pmx-picker-row-active-bg: rgba(24, 24, 27, 0.055);
+  --pmx-picker-row-active-border: rgba(24, 24, 27, 0.18);
+  --pmx-picker-cap-active-bg: rgba(24, 24, 27, 0.07);
+  --pmx-picker-cap-active-border: rgba(24, 24, 27, 0.2);
+  --pmx-picker-switch-on-bg: #18181b;
+  --pmx-picker-switch-on-thumb: #ffffff;
+}
+
+/* Neutral monochrome shell for both outer model picker popover and portaled Select popups */
+html [data-model-picker-neutral="true"][data-slot="popover-popup"],
+html [data-model-picker-neutral="true"] > [data-pmx-glass-zone="overlays"] {
+  background: var(--pmx-picker-surface) !important;
+  border: 1px solid var(--pmx-glass-border) !important;
+  box-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.54),
+    0 0 0 0.5px rgba(255, 255, 255, 0.06) inset !important;
+}
+
+html[data-pmx-glass="1"] [data-model-picker-neutral="true"][data-slot="popover-popup"],
+html[data-pmx-glass="1"] [data-model-picker-neutral="true"] > [data-pmx-glass-zone="overlays"] {
+  background: rgba(18, 18, 22, 0.88) !important;
+  backdrop-filter: blur(24px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(140%) !important;
+}
+
+html:not(.dark):not([data-pmx-theme="dark"])
+  [data-model-picker-neutral="true"][data-slot="popover-popup"],
+html:not(.dark):not([data-pmx-theme="dark"])
+  [data-model-picker-neutral="true"]
+  > [data-pmx-glass-zone="overlays"],
+html[data-pmx-theme="light"] [data-model-picker-neutral="true"][data-slot="popover-popup"],
+html[data-pmx-theme="light"] [data-model-picker-neutral="true"] > [data-pmx-glass-zone="overlays"] {
+  background: var(--pmx-picker-surface) !important;
+  border: 1px solid var(--pmx-glass-border) !important;
+  box-shadow:
+    0 18px 44px rgba(15, 23, 42, 0.14),
+    0 0 0 0.5px rgba(15, 23, 42, 0.04) inset !important;
+}
+
+html[data-pmx-theme="light"][data-pmx-glass="1"]
+  [data-model-picker-neutral="true"][data-slot="popover-popup"],
+html[data-pmx-theme="light"][data-pmx-glass="1"]
+  [data-model-picker-neutral="true"]
+  > [data-pmx-glass-zone="overlays"] {
+  background: rgba(251, 251, 252, 0.91) !important;
+  backdrop-filter: blur(24px) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(135%) !important;
+}
+
+/* Monochrome Switch inside neutral model picker (never inherits global green/colored accent) */
+[data-model-picker-neutral="true"] [data-slot="switch"][data-checked] {
+  background-color: var(--pmx-picker-switch-on-bg) !important;
+}
+[data-model-picker-neutral="true"] [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
+  background-color: var(--pmx-picker-switch-on-thumb) !important;
+}
+
+/* Effort semantic telemetry colors (automatically adapts Dark vs Light polarity) */
+[data-pmx-effort-badge-color] {
+  color: var(--pmx-effort-color-dark);
+}
+html:not(.dark):not([data-pmx-theme="dark"]) [data-pmx-effort-badge-color],
+html[data-pmx-theme="light"] [data-pmx-effort-badge-color] {
+  color: var(--pmx-effort-color-light);
+}
+[data-pmx-effort-badge-tile="true"] {
+  background-image: radial-gradient(
+    ellipse 96% 64% at 50% 106%,
+    var(--pmx-effort-glow-dark),
+    transparent 76%
+  );
+}
+html:not(.dark):not([data-pmx-theme="dark"]) [data-pmx-effort-badge-tile="true"],
+html[data-pmx-theme="light"] [data-pmx-effort-badge-tile="true"] {
+  background-image: radial-gradient(
+    ellipse 96% 64% at 50% 106%,
+    var(--pmx-effort-glow-light),
+    transparent 76%
+  );
+}
+
+@keyframes pmx-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.pmx-toast-progress-bar {
+  transform-origin: left center;
+  animation-name: pmx-toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pmx-toast-progress-bar {
+    animation-name: none;
+    opacity: 0.45;
+  }
+}
+
+/* Ego-Lite + Apple Intelligence inspired screen-bound agent-control motion:
+   prismatic flowing inner rim glow, deep breathing ambient halo, dual-arc spinner,
+   shimmering status copy, pill nudge, and damped touch ripple (Light / Dark / Glass). */
+@property --pmx-ego-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes pmx-ego-prism-spin {
+  to {
+    --pmx-ego-angle: 360deg;
+  }
+}
+
+@keyframes pmx-ego-aura-breathe {
+  0%,
+  100% {
+    opacity: 0.92;
+    animation-timing-function: cubic-bezier(0.33, 0, 0.67, 1);
+  }
+  38% {
+    opacity: 0.48;
+    animation-timing-function: linear;
+  }
+  62% {
+    opacity: 0.48;
+    animation-timing-function: cubic-bezier(0.33, 0, 0.67, 1);
+  }
+}
+
+@keyframes pmx-ego-pill-nudge {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--primary) 65%, transparent);
+  }
+  35% {
+    transform: scale(1.045);
+    box-shadow: 0 0 0 6px color-mix(in oklch, var(--primary) 26%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 12px transparent;
+  }
+}
+
+@keyframes pmx-ego-spinner-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pmx-ego-spinner-dash {
+  0% {
+    stroke-dasharray: 1 150;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 90 150;
+    stroke-dashoffset: -35px;
+  }
+  100% {
+    stroke-dasharray: 90 150;
+    stroke-dashoffset: -124px;
+  }
+}
+
+@keyframes pmx-ego-text-shimmer {
+  0% {
+    background-position: 200% center;
+  }
+  100% {
+    background-position: 0% center;
+  }
+}
+
+@keyframes pmx-ego-touch-pulse {
+  0% {
+    transform: translate(-50%, -50%) scale(0.45);
+    opacity: 0.92;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.05);
+    opacity: 0;
+  }
+}
+
+@keyframes pmx-ego-touch-core {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.98;
+  }
+  38% {
+    transform: translate(-50%, -50%) scale(0.76);
+    opacity: 0.92;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.08);
+    opacity: 0;
+  }
+}
+
+.pmx-ego-control-aura {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Flowing prismatic luminous rim hugging the inner perimeter of the controlled screen */
+.pmx-ego-control-aura::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 3px;
+  background: conic-gradient(
+    from var(--pmx-ego-angle),
+    color-mix(in oklch, var(--primary) 95%, #38bdf8) 0deg,
+    #38bdf8 80deg,
+    #818cf8 165deg,
+    #c084fc 235deg,
+    color-mix(in oklch, var(--primary) 92%, #34d399) 310deg,
+    color-mix(in oklch, var(--primary) 95%, #38bdf8) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.94;
+  animation: pmx-ego-prism-spin 4.2s linear infinite;
+}
+
+/* Deep breathing soft diffused inner screen halo + subtle diagonal glass sheen */
+.pmx-ego-control-aura::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 22px 4px color-mix(in oklch, var(--primary) 42%, #38bdf8 22%),
+    inset 0 0 54px 10px color-mix(in oklch, #818cf8 26%, var(--primary) 24%),
+    inset 0 -36px 48px -18px color-mix(in oklch, var(--primary) 28%, transparent);
+  background: linear-gradient(
+    112deg,
+    color-mix(in oklch, var(--primary) 9%, transparent) 0%,
+    transparent 38%,
+    transparent 66%,
+    color-mix(in oklch, #818cf8 10%, transparent) 100%
+  );
+  animation: pmx-ego-aura-breathe 4000ms infinite;
+  will-change: opacity;
+}
+
+.pmx-ego-control-pill {
+  background: color-mix(in oklab, #0d1117 82%, var(--background) 18%);
+  color: rgba(255, 255, 255, 0.96);
+  border: 1px solid color-mix(in oklab, #ffffff 22%, var(--primary) 18%);
+  box-shadow:
+    0 10px 28px -6px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+
+.pmx-ego-pill-nudge {
+  animation: pmx-ego-pill-nudge 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pmx-ego-spinner-svg {
+  animation: pmx-ego-spinner-rotate 1.8s linear infinite;
+}
+
+.pmx-ego-spinner-arc {
+  stroke-linecap: round;
+  animation: pmx-ego-spinner-dash 1.4s ease-in-out infinite;
+}
+
+.pmx-ego-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.54) 0%,
+    rgba(255, 255, 255, 0.98) 50%,
+    rgba(255, 255, 255, 0.54) 100%
+  );
+  background-size: 200% auto;
+  color: transparent;
+  background-clip: text;
+  -webkit-background-clip: text;
+  animation: pmx-ego-text-shimmer 1.6s linear infinite;
+}
+
+.pmx-ego-touch-ring {
+  animation: pmx-ego-touch-pulse 720ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pmx-ego-touch-core {
+  animation: pmx-ego-touch-core 520ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pmx-ego-control-aura::before,
+  .pmx-ego-control-aura::after {
+    animation: none;
+    opacity: 0.7;
+  }
+  .pmx-ego-pill-nudge,
+  .pmx-ego-spinner-svg,
+  .pmx-ego-spinner-arc,
+  .pmx-ego-touch-ring,
+  .pmx-ego-touch-core {
+    animation: none;
+  }
+  .pmx-ego-shimmer-text {
+    animation: none;
+    background: none;
+    color: rgba(255, 255, 255, 0.96);
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
   }
 }

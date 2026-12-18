@@ -13,9 +13,14 @@ import {
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
   type EnvironmentId,
+  type PlanId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@prismux/core-contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@prismux/client-runtime/state/runtime";
 import { projectScriptCwd, resolveProjectScripts } from "@prismux/core-shared/projectScripts";
 import { resolveProjectSettings } from "@prismux/core-shared/projectSettings";
 import { resolveTerminalSessionLabel } from "@prismux/core-shared/terminalLabelsCopy";
@@ -91,6 +96,11 @@ import {
   RightPanelMaximizeControl,
   type PanelLayoutControlsProps,
 } from "../chat/PanelLayoutControls";
+import { newMessageId } from "../../lib/utils";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { DEFAULT_INTERACTION_MODE } from "../../types";
+import { buildPlanExecutionPrompt, resolveProposedPlanForSidebar } from "../chat/planReview.logic";
 import { RightPanelSurfaceContent } from "../chat/RightPanelSurfaceContent";
 import { useChatTerminalActions, type TerminalLaunchContext } from "../chat/useChatTerminalActions";
 import { useRightPanelActions } from "../chat/useRightPanelActions";
@@ -844,6 +854,80 @@ function BoundSplitThreadRightPanel(props: {
   const renderedSurface = presence.value?.activeSurface ?? null;
   const renderedSurfaces = presence.value?.surfaces ?? [];
   const composerDraftTarget = draftId ?? threadRef;
+  const [executingPlanId, setExecutingPlanId] = useState<PlanId | null>(null);
+  const startThreadTurn = useAtomCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  const setThreadInteractionMode = useAtomCommand(threadEnvironment.setInteractionMode, {
+    reportFailure: false,
+  });
+  const isThreadWorking = threadRuntimeIsActive(serverThreadShell?.runtime);
+  const resolvedSidebarPlan = resolveProposedPlanForSidebar({
+    plans: serverProjection?.plans,
+    turnItems: serverProjection?.turnItems,
+    runs: serverProjection?.runs,
+    preferredPlanId: renderedSurface?.kind === "plan" ? renderedSurface.planId : undefined,
+  });
+  const executeSplitPlanStable = useStableCallback(
+    async (plan: {
+      readonly id: PlanId;
+      readonly status: "draft" | "active" | "completed" | "superseded" | "stale";
+      readonly planMarkdown: string;
+    }) => {
+      if (!isServerThread || !canOperateThread || isThreadWorking || executingPlanId !== null) {
+        return;
+      }
+      setExecutingPlanId(plan.id);
+      try {
+        if (serverThreadShell?.interactionMode === "plan") {
+          await setThreadInteractionMode({
+            environmentId,
+            input: {
+              threadId,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+            },
+          });
+        }
+        const result = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: buildPlanExecutionPrompt(plan.planMarkdown),
+              attachments: [],
+            },
+            ...(serverThreadShell?.modelSelection
+              ? { modelSelection: serverThreadShell.modelSelection }
+              : {}),
+            runtimeMode: serverThreadShell?.runtimeMode ?? "approval-required",
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            ...(plan.status === "active"
+              ? { sourceProposedPlan: { threadId, planId: plan.id } }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: gt("Failed to execute plan"),
+            description:
+              error instanceof Error ? error.message : gt("Could not start plan execution."),
+          });
+        }
+      } catch (error) {
+        toastManager.add({
+          type: "error",
+          title: gt("Failed to execute plan"),
+          description:
+            error instanceof Error ? error.message : gt("Could not start plan execution."),
+        });
+      }
+      setExecutingPlanId((current) => (current === plan.id ? null : current));
+    },
+  );
 
   const rightPanelContent =
     renderedSurface?.kind === "agent-session" ? (
@@ -941,6 +1025,15 @@ function BoundSplitThreadRightPanel(props: {
           },
           onCopyPath: copyRightPanelFilePathStable,
         }}
+        planReview={{
+          plan: resolvedSidebarPlan,
+          cwd: activeWorkspaceRoot,
+          workspaceRoot: activeWorkspaceRoot,
+          isWorking: isThreadWorking,
+          isExecuting: resolvedSidebarPlan !== null && executingPlanId === resolvedSidebarPlan.id,
+          canOperate: canOperateThread,
+          onExecutePlan: executeSplitPlanStable,
+        }}
       />
     );
 
@@ -1001,7 +1094,7 @@ function BoundSplitThreadRightPanel(props: {
           sessionAssetsAvailable
           pullRequestAvailable
           pullRequestsAvailable
-          deviceAvailable={settings.enableDeviceSupport === true}
+          deviceAvailable={true}
           wallpaperAvailable
           sideChatAvailable
           sideChatDisabledReason={sideChatDisabledReason}

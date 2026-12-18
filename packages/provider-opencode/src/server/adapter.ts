@@ -3619,14 +3619,17 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             ...payloadWithoutVariant,
             ...(selectedVariant === undefined ? {} : { variant: selectedVariant }),
           };
-          const match = messageText.trim().match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
-          const command = match
-            ? (yield* OpenCodeRuntime.loadOpenCodeCommands(client).pipe(
-                Effect.timeout("10 seconds"),
-                Effect.orElseSucceed(() => []),
-              )).find((entry) => entry.name === match[1])
-            : undefined;
-          if (!command) {
+          const isSlashCandidate = messageText.trim().startsWith("/");
+          const matchedCommand = isSlashCandidate
+            ? OpenCodeRuntime.matchOpenCodeSlashCommand(
+                messageText,
+                yield* OpenCodeRuntime.loadOpenCodeCommands(client).pipe(
+                  Effect.timeout("10 seconds"),
+                  Effect.orElseSucceed(() => []),
+                ),
+              )
+            : null;
+          if (!matchedCommand) {
             return yield* sdkCall("session.promptAsync", payload, (signal) =>
               client.session.promptAsync(payload, {
                 signal: AbortSignal.any([signal, abortController.signal]),
@@ -3643,8 +3646,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const commandPayload = {
             sessionID: payload.sessionID,
             messageID: payload.messageID,
-            command: command.name,
-            arguments: match?.[2] ?? "",
+            command: matchedCommand.name,
+            arguments: matchedCommand.arguments,
             ...(payload.model
               ? { model: `${payload.model.providerID}/${payload.model.modelID}` }
               : {}),
@@ -3829,7 +3832,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               // A continuation admits a wake OpenCode is already running, so it sends no prompt.
               const isCompaction =
                 !continuation &&
-                turnInput.message.text.trim() === "/compact" &&
+                turnInput.message.text.trim().toLowerCase() === "/compact" &&
                 turnInput.message.attachments.length === 0;
               const parts =
                 isCompaction || continuation ? [] : yield* resolvePromptParts(turnInput);

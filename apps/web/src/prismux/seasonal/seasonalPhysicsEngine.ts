@@ -409,34 +409,56 @@ function drawHeightfieldBed(
   const maxH = heightfield.getTotalMaxHeight();
   if (maxH <= 0.4) return;
   const bedSamples = Math.max(48, Math.ceil(width / 4));
-  ctx.save();
-  ctx.beginPath();
-  let inSeg = false;
+  const xs = new Float32Array(bedSamples + 1);
+  const drops = new Float32Array(bedSamples + 1);
+  const hs = new Float32Array(bedSamples + 1);
+  let maxDrop = 0;
   for (let i = 0; i <= bedSamples; i += 1) {
     const xNorm = i / bedSamples;
     const x = xNorm * width;
     const dropY = computeRoundedShoulderDropY(x, width, 16);
-    const h = heightfield.sampleAt(xNorm);
+    xs[i] = x;
+    drops[i] = dropY;
+    hs[i] = heightfield.sampleAt(xNorm);
+    if (dropY > maxDrop) maxDrop = dropY;
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  let segStart = -1;
+  const closeBedSegment = (startIdx: number, endIdx: number) => {
+    for (let j = endIdx; j >= startIdx; j -= 1) {
+      ctx.lineTo(xs[j] ?? 0, baselineY + (drops[j] ?? 0) + 1.2);
+    }
+    ctx.closePath();
+  };
+  for (let i = 0; i <= bedSamples; i += 1) {
+    const x = xs[i] ?? 0;
+    const dropY = drops[i] ?? 0;
+    const h = hs[i] ?? 0;
     if (h > 0.35) {
       const y = baselineY + dropY - h * heightFactor;
-      if (!inSeg) {
+      if (segStart === -1) {
+        segStart = i;
         ctx.moveTo(x, baselineY + dropY + 1.2);
         ctx.lineTo(x, y);
-        inSeg = true;
       } else {
         ctx.lineTo(x, y);
       }
-    } else if (inSeg) {
-      ctx.lineTo(x, baselineY + dropY + 1.2);
-      ctx.closePath();
-      inSeg = false;
+    } else if (segStart !== -1) {
+      closeBedSegment(segStart, i);
+      segStart = -1;
     }
   }
-  if (inSeg) {
-    ctx.lineTo(width, baselineY + computeRoundedShoulderDropY(width, width, 16) + 1.2);
-    ctx.closePath();
+  if (segStart !== -1) {
+    closeBedSegment(segStart, bedSamples);
   }
-  const grad = ctx.createLinearGradient(0, baselineY - maxH * heightFactor - 1, 0, baselineY + 3);
+  const grad = ctx.createLinearGradient(
+    0,
+    baselineY - maxH * heightFactor - 1,
+    0,
+    baselineY + maxDrop + 3,
+  );
   for (const [offset, color] of stops) {
     grad.addColorStop(offset, color);
   }
@@ -497,19 +519,57 @@ export function renderPhysicsSnowRidge(
     const xFirst = xs[seg.start] ?? 0;
     const xLast = xs[seg.end] ?? width;
     let segMaxH = 0;
+    let segMaxDrop = 0;
     for (let i = seg.start; i <= seg.end; i += 1) {
       const h = hs[i] ?? 0;
+      const drop = drops[i] ?? 0;
       if (h > segMaxH) segMaxH = h;
+      if (drop > segMaxDrop) segMaxDrop = drop;
     }
     if (segMaxH <= 0.3) continue;
 
-    ctx.save();
-    const contactGrad = ctx.createLinearGradient(0, seatY - 0.4, 0, seatY + 3.2);
-    contactGrad.addColorStop(0, isDark ? "rgba(10, 15, 30, 0.62)" : "rgba(51, 88, 132, 0.24)");
-    contactGrad.addColorStop(1, "rgba(10, 15, 30, 0)");
-    ctx.fillStyle = contactGrad;
-    ctx.fillRect(xFirst + 1, seatY, Math.max(0, xLast - xFirst - 2), 3.2);
-    ctx.restore();
+    // Contoured contact shadow strictly hugging the rounded shoulder curve (`seatY + drops[i]`),
+    // fading smoothly to zero at segment tips so no flat horizontal bar ever protrudes behind the shoulders.
+    const segSpan = Math.max(1, xLast - xFirst);
+    if (segSpan > 4) {
+      const fadeStop = Math.min(0.2, 12 / segSpan);
+      const baseRgb = isDark ? "10, 15, 30" : "51, 88, 132";
+      const baseAlpha = isDark ? 0.54 : 0.22;
+      const traceContactContour = (yOffset: number) => {
+        ctx.beginPath();
+        for (let i = seg.start; i <= seg.end; i += 1) {
+          const px = xs[i] ?? 0;
+          const py = seatY + (drops[i] ?? 0) + yOffset;
+          if (i === seg.start) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+      };
+
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      const outerGrad = ctx.createLinearGradient(xFirst, 0, xLast, 0);
+      outerGrad.addColorStop(0, `rgba(${baseRgb}, 0)`);
+      outerGrad.addColorStop(fadeStop, `rgba(${baseRgb}, ${(baseAlpha * 0.42).toFixed(3)})`);
+      outerGrad.addColorStop(1 - fadeStop, `rgba(${baseRgb}, ${(baseAlpha * 0.42).toFixed(3)})`);
+      outerGrad.addColorStop(1, `rgba(${baseRgb}, 0)`);
+      ctx.strokeStyle = outerGrad;
+      ctx.lineWidth = 2.6;
+      traceContactContour(1.1);
+      ctx.stroke();
+
+      const innerGrad = ctx.createLinearGradient(xFirst, 0, xLast, 0);
+      innerGrad.addColorStop(0, `rgba(${baseRgb}, 0)`);
+      innerGrad.addColorStop(fadeStop, `rgba(${baseRgb}, ${(baseAlpha * 0.88).toFixed(3)})`);
+      innerGrad.addColorStop(1 - fadeStop, `rgba(${baseRgb}, ${(baseAlpha * 0.88).toFixed(3)})`);
+      innerGrad.addColorStop(1, `rgba(${baseRgb}, 0)`);
+      ctx.strokeStyle = innerGrad;
+      ctx.lineWidth = 1.3;
+      traceContactContour(0.5);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.save();
     ctx.beginPath();
@@ -525,17 +585,20 @@ export function renderPhysicsSnowRidge(
         ctx.quadraticCurveTo(prevX, prevY, (prevX + px) * 0.5, (prevY + py) * 0.5);
       }
     }
-    ctx.lineTo(xLast, seatY + (drops[seg.end] ?? 0) + 0.4);
+    // Trace the bottom edge back along the rounded shoulder contour instead of closing a flat chord.
+    for (let i = seg.end; i >= seg.start; i -= 1) {
+      ctx.lineTo(xs[i] ?? 0, seatY + (drops[i] ?? 0) + 0.4);
+    }
     ctx.closePath();
     ctx.clip();
 
-    const bodyGrad = ctx.createLinearGradient(0, seatY - segMaxH - 1, 0, seatY + 3);
+    const bodyGrad = ctx.createLinearGradient(0, seatY - segMaxH - 1, 0, seatY + segMaxDrop + 3);
     bodyGrad.addColorStop(0, "#ffffff");
     bodyGrad.addColorStop(0.48, "#ecf3fd");
     bodyGrad.addColorStop(0.78, "#cfe0f5");
     bodyGrad.addColorStop(1, "#a7c3e4");
     ctx.fillStyle = bodyGrad;
-    ctx.fillRect(xFirst - 1, seatY - segMaxH - 2, xLast - xFirst + 2, segMaxH + 10);
+    ctx.fillRect(xFirst - 1, seatY - segMaxH - 2, xLast - xFirst + 2, segMaxH + segMaxDrop + 10);
 
     ctx.beginPath();
     ctx.moveTo(xFirst, seatY + (drops[seg.start] ?? 0) + 0.8);
@@ -545,9 +608,16 @@ export function renderPhysicsSnowRidge(
       const bellyRatio = 0.38 + 0.2 * fbm1D((px / Math.max(1, width)) * 18.0, 91.2, 3);
       ctx.lineTo(px, seatY + (drops[i] ?? 0) - h * bellyRatio);
     }
-    ctx.lineTo(xLast, seatY + (drops[seg.end] ?? 0) + 0.8);
+    for (let i = seg.end; i >= seg.start; i -= 1) {
+      ctx.lineTo(xs[i] ?? 0, seatY + (drops[i] ?? 0) + 0.8);
+    }
     ctx.closePath();
-    const bellyGrad = ctx.createLinearGradient(0, seatY - segMaxH * 0.55, 0, seatY + 2);
+    const bellyGrad = ctx.createLinearGradient(
+      0,
+      seatY - segMaxH * 0.55,
+      0,
+      seatY + segMaxDrop + 2,
+    );
     bellyGrad.addColorStop(0, isDark ? "rgba(218, 232, 250, 0.25)" : "rgba(210, 228, 248, 0.25)");
     bellyGrad.addColorStop(
       0.55,

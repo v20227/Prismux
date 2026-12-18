@@ -10,13 +10,11 @@ import {
   type AppearanceConfig,
   type BaseThemePolarity,
   type GlassPreset,
-  type GlassRegionId,
   type GlassSurfaceId,
   type GlassThemeBase,
   type SidebarCornerRadius,
   type SidebarSquareCorners,
   type ThemeMode,
-  type ThinkingGlassMode,
   type WbThemeSnapshot,
 } from "./types.js";
 import {
@@ -24,7 +22,6 @@ import {
   resolveBasePolarity,
   setGlassThemeBaseWithAutoWake,
   setThemeModeWithGlassAutoWake,
-  updateGlassRegion,
 } from "./glassEngine.js";
 import {
   exportWbThemeSnapshot,
@@ -90,13 +87,6 @@ const GLASS_PRESET_LABELS: Record<GlassPreset, string> = {
   clear: "全透",
   custom: "自定义",
 };
-
-const GLASS_REGION_META: ReadonlyArray<{ id: GlassRegionId; title: string; note: string }> = [
-  { id: "surface", title: "全局底板基准", note: "未独立定制的侧栏与顶底栏默认继承值" },
-  { id: "card", title: "卡片与输入基准", note: "对话卡片、输入框与代码块默认继承值" },
-  { id: "overlay", title: "浮层与弹窗基准", note: "审批弹层、下拉菜单与抽屉默认继承值" },
-  { id: "control", title: "交互控件基准", note: "按钮、输入框与分段开关默认继承值" },
-];
 
 const UI_COLOR_ROWS: ReadonlyArray<{
   key: "send" | "link" | "fileIcon" | "tab" | "deepDiving";
@@ -253,9 +243,9 @@ export interface LiquidGlassCardProps {
 }
 
 /**
- * Liquid Glass card: 5 global presets + accent & glass tint + fidelity, Fresnel & dim +
+ * Liquid Glass card: 5 global presets + accent & glass tint + fidelity & Fresnel +
  * unified 8-zone fine-grained glass configurator (shellFrame / rightSidebar / mainCanvas /
- * workPanels / composer / overlays / userBubble / overviewPanel) + optional collapsed global inherit baseline & thinking mode.
+ * workPanels / composer / overlays / userBubble / overviewPanel).
  */
 export function LiquidGlassCard({
   config,
@@ -269,7 +259,6 @@ export function LiquidGlassCard({
   showThemeBase = true,
   className,
 }: LiquidGlassCardProps) {
-  const [globalBaselineOpen, setGlobalBaselineOpen] = useState(false);
   const hidden = !alwaysShow && config.themeMode !== "glass";
   if (hidden) return null;
 
@@ -290,11 +279,6 @@ export function LiquidGlassCard({
   const activeThemeBase: GlassThemeBase = config.glassThemeBase ?? "pure";
   const activeThemeBaseMeta =
     GLASS_THEME_BASE_META.find((item) => item.id === activeThemeBase) ?? GLASS_THEME_BASE_META[0]!;
-  const thinkingOptions: ReadonlyArray<{ id: ThinkingGlassMode; label: string }> = [
-    { id: "off", label: "关闭" },
-    { id: "glass", label: "液态玻璃" },
-    { id: "native", label: "原生实色" },
-  ];
 
   return (
     <section
@@ -510,100 +494,6 @@ export function LiquidGlassCard({
           compact={compact}
           showSaturation
         />
-      </div>
-
-      {/* Collapsed Advanced Global Baseline & Thinking Block Controls */}
-      <div className="glass-reg">
-        <div className="ilook-accent-row">
-          <div className="grow">
-            <span className="glass-reg-t">全局继承基准与思考块</span>
-            <span className="glass-reg-d" style={{ marginLeft: 8 }}>
-              微调未独立覆盖分区的全局默认曲线与对话思考块质感
-            </span>
-          </div>
-          <button
-            type="button"
-            className="pbtn sm"
-            data-pmx-per-surface-toggle
-            aria-expanded={globalBaselineOpen}
-            onClick={() => setGlobalBaselineOpen((prev) => !prev)}
-          >
-            {globalBaselineOpen ? "收起" : "展开"}
-          </button>
-        </div>
-
-        {globalBaselineOpen ? (
-          <div className="pmx-advanced-grid" data-pmx-per-surface-panel>
-            <div className="ilook-accent-row">
-              <span className="ilook-typo-lbl">对话思考块玻璃</span>
-              <div className="seg" role="group" aria-label="思考块玻璃模式">
-                {thinkingOptions.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={config.thinkingMode === opt.id ? "on" : ""}
-                    aria-pressed={config.thinkingMode === opt.id}
-                    onClick={() => onChange({ ...config, thinkingMode: opt.id })}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {GLASS_REGION_META.map((reg) => {
-              const val = config.glassRegions[reg.id];
-              return (
-                <div key={reg.id} className="pmx-sub-box">
-                  <div className="glass-reg-head">
-                    <span className="glass-reg-t">{reg.title}</span>
-                    <span className="glass-reg-d">{reg.note}</span>
-                  </div>
-                  <div className="ilook-slider-row">
-                    <span className="ilook-slider-lbl">不透明度</span>
-                    <span className="ilook-rng">
-                      <input
-                        type="range"
-                        className="rng"
-                        min={GLASS_REGION_LIMITS.opMin}
-                        max={GLASS_REGION_LIMITS.opMax}
-                        step={1}
-                        aria-label={`${reg.title}不透明度`}
-                        value={val.op}
-                        onChange={(e) =>
-                          onChange(
-                            updateGlassRegion(config, reg.id, { op: Number(e.target.value) }),
-                          )
-                        }
-                      />
-                      <span className="rv">{val.op}%</span>
-                    </span>
-                  </div>
-                  <div className="ilook-slider-row">
-                    <span className="ilook-slider-lbl">模糊</span>
-                    <span className="ilook-rng">
-                      <input
-                        type="range"
-                        className="rng"
-                        min={GLASS_REGION_LIMITS.blurMin}
-                        max={GLASS_REGION_LIMITS.blurMax}
-                        step={1}
-                        aria-label={`${reg.title}模糊半径`}
-                        value={val.blur}
-                        onChange={(e) =>
-                          onChange(
-                            updateGlassRegion(config, reg.id, { blur: Number(e.target.value) }),
-                          )
-                        }
-                      />
-                      <span className="rv">{val.blur}px</span>
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
       </div>
     </section>
   );

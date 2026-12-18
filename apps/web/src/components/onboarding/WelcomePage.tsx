@@ -234,7 +234,6 @@ export function WelcomePage({
             type: "warning",
             title: gt("Some history was not imported"),
             description: importWarning,
-            timeout: 0,
           });
         } else if (importedThreadCount > 0) {
           toastManager.add({

@@ -421,8 +421,16 @@ describe("Prismux Simplified Chinese i18n catalog", () => {
 
     // RC.2 segmented settings tab & Antigravity compliance labels
     expect(m(msg("Theme & colors"))).toBe("主题与配色");
+    expect(m(msg("Theme & motion"))).toBe("主题与动效");
     expect(m(msg("Liquid glass & corners"))).toBe("液态玻璃与圆角");
+    expect(m(msg("Glass & corners"))).toBe("玻璃与圆角");
     expect(m(msg("Fonts & typography"))).toBe("字体与排版");
+    expect(m(msg("Extensions", { $context: "appearance settings tab" }))).toBe("拓展与彩蛋");
+    expect(m(msg("Seasonal & festival atmosphere"))).toBe("季节与节日彩蛋");
+    expect(m(msg("Composer pixel pet"))).toBe("灵檐像素伴宠（Pet）");
+    expect(m(msg("Thinking animation"))).toBe("思考动图");
+    expect(m(msg("Reasoning effort slider"))).toBe("思考强度条");
+    expect(m(msg("Boot splash screen"))).toBe("开屏动画");
     expect(m(msg("Composer & sending"))).toBe("输入与发送");
     expect(m(msg("Reading & display"))).toBe("阅读与展示");
     expect(m(msg("Threads & defaults"))).toBe("线程与默认配置");
@@ -910,5 +918,162 @@ describe("Prismux Simplified Chinese i18n catalog", () => {
     expect(m(msg("Check edge cases"))).toBe("检查边界条件");
     expect(m(msg("Active agents"))).toBe("运行中 Agent");
     expect(m(msg("Cache Assassin Radar"))).toBe("缓存刺客抓捕雷达");
+  });
+
+  it("translates unified permission boundaries, BTW ceiling copy, and Chat/CLI slash command hints to Simplified Chinese", () => {
+    expect(m(msg("Ask a side question, @ mention files, / commands"))).toBe(
+      "输入旁路提问，@ 引用文件，/ 使用命令",
+    );
+    expect(m(msg("Cannot exceed the main thread's current permission ceiling."))).toBe(
+      "不可高于主会话当前的权限上限。",
+    );
+    expect(
+      m(msg("BTW Permissions (inherited from main thread): {mode}. {description}"), {
+        mode: "完全访问",
+        description: "全部放行",
+      }),
+    ).toBe("BTW 权限（继承主会话）：完全访问。全部放行");
+    expect(
+      m(
+        msg(
+          "Auto-allows read-only inspection; asks before workspace edits, shell commands, and mutating tools",
+        ),
+      ),
+    ).toBe("只读检查自动放行；工作区编辑、终端命令与变更工具需询问");
+    expect(
+      m(
+        msg(
+          "Auto-allows reads and workspace file edits; asks before shell commands, out-of-workspace writes, and external mutations",
+        ),
+      ),
+    ).toBe("自动放行读取与工作区内文件编辑；终端命令、工作区外写入与外部变更需询问");
+    expect(
+      m(
+        msg(
+          "Auto-allows reads and workspace edits; reviews shell commands and external mutations automatically",
+        ),
+      ),
+    ).toBe("自动放行读取与工作区编辑；自动审查终端命令与外部变更");
+    expect(
+      m(
+        msg(
+          "Auto-allows workspace edits, commands, and tools without prompts; child agents and BTW inherit up to this ceiling",
+        ),
+      ),
+    ).toBe("工作区编辑、命令与工具均自动放行；子代理与 BTW 最高继承至此上限");
+    expect(m(msg("Use the model selector below the composer to switch models."))).toBe(
+      "请使用输入框下方的模型选择器切换模型。",
+    );
+    expect(
+      m(msg("Use the reasoning effort and speed controls in the model picker below the composer.")),
+    ).toBe("请使用输入框下方模型选择器中的推理强度与速度控制。");
+    expect(
+      m(msg("/{command} is already provided by Prismux UI controls."), { command: "context" }),
+    ).toBe("/context 已由 Prismux 界面控件直接提供。");
+    expect(
+      m(msg("/{command} is for interactive CLI mode and is hidden in Chat mode."), {
+        command: "debug",
+      }),
+    ).toBe("/debug 适用于交互式 CLI 模式，在对话模式下已隐藏。");
+    expect(m(msg("/{command} is managed in Prismux UI"), { command: "effort" })).toBe(
+      "/effort 已由 Prismux 界面接管",
+    );
+    expect(m(msg("/{command} is unavailable in Chat mode"), { command: "advisor" })).toBe(
+      "/advisor 在对话模式下不可用",
+    );
+    expect(
+      m(
+        msg(
+          "/{command} is for interactive CLI mode and was not sent as plain text. Launch a CLI mode session from the top + menu if needed.",
+        ),
+        { command: "advisor" },
+      ),
+    ).toBe(
+      "/advisor 仅适用于交互式 CLI 模式，未作为普通文本发送。如需使用，请从顶部 + 菜单新建 CLI 模式会话。",
+    );
+    expect(m(msg("Nothing to compact yet"))).toBe("当前暂无可压缩的对话记录");
+    expect(m(msg("Send a message first before compacting context with /compact."))).toBe(
+      "请先发送消息后再使用 /compact 压缩上下文。",
+    );
+    expect(m(msg("Running standard native context compaction"))).toBe("正在执行标准原生上下文压缩");
+    expect(
+      m(
+        msg(
+          "This driver's native compaction API does not accept custom focus instructions; running standard /compact instead.",
+        ),
+      ),
+    ).toBe("当前驱动的原生压缩接口不支持自定义附加指令，已自动执行标准 /compact 压缩。");
+  });
+
+  it("translates Plan/Walkthrough cards, unified .prismux storage settings, and extended WizTree auditor labels", () => {
+    expect(m(msg("Implementation Plan"))).toBe("实施计划");
+    expect(m(msg("Proceed"))).toBe("继续执行");
+    expect(m(msg("Proceeding…"))).toBe("正在执行…");
+    expect(m(msg("Proceeded with"))).toBe("已继续执行");
+    expect(m(msg("Walkthrough"))).toBe("变更回顾");
+    expect(
+      m(
+        msg("Storage & creation", {
+          $context: "settings section about worktree and artifact storage",
+        }),
+      ),
+    ).toBe("存储与创建");
+    expect(m(msg("Plan & walkthrough artifact location"))).toBe("Plan 与变更回顾产物位置");
+    expect(m(msg("Project sibling .prismux folder (Recommended)"))).toBe(
+      "项目同级 .prismux 归属目录（推荐）",
+    );
+    expect(m(msg("Prismux core"))).toBe("Prismux 核心");
+    expect(m(msg("Agent artifacts"))).toBe("Agent 额外产物");
+    expect(m(msg("Project assets"))).toBe("已添加项目资产");
+    expect(m(msg("All overview"))).toBe("全部总览");
+    expect(zhCatalog["7f7a453713573e62"]).toBe("近期体积激增项（7 天）");
+    expect(zhCatalog["fcf658dae1a1308e"]).toBe("自动清理规则");
+    expect(m(msg("Run guardrails now"))).toBe("立即执行护栏巡检");
+  });
+
+  it("translates mobile emulator picker, running topbar, cold-boot stream, and idle auto-shutdown labels", () => {
+    expect(m(msg("Mobile Emulator"))).toBe("手机模拟器");
+    expect(m(msg("AI auto-launch & debugging ready"))).toBe("AI 自动拉起与调试已就绪");
+    expect(m(msg("Stop emulator"))).toBe("关闭模拟器");
+    expect(m(msg("Reconnect video stream"))).toBe("重连画面");
+    expect(m(msg("Auto-shutdown idle emulators"))).toBe("模拟器闲置自动关机");
+    expect(m(msg("Waiting for emulator boot and first video frame…"))).toBe(
+      "正在等待模拟器系统启动与首帧画面…",
+    );
+    expect(m(msg("Auto-shuts down idle emulators after {minutes} min"), { minutes: 15 })).toBe(
+      "无操作 15 分钟后自动关闭模拟器以释放内存",
+    );
+    expect(m(msg("Human control"))).toBe("人工接管中");
+    expect(m(msg("Return to agent"))).toBe("交还 Agent");
+    expect(m(msg("Network & Proxy"))).toBe("网络与代理");
+    expect(m(msg("Sync host proxy"))).toBe("同步宿主机代理");
+    expect(m(msg("Global default"))).toBe("全局默认");
+    expect(m(msg("Root dev (google_apis)"))).toBe("Root 开发版（google_apis）");
+    expect(m(msg("Allow privileged control on remote hosts"))).toBe("允许远程主机特权设备控制");
+  });
+
+  it("translates session auto-title block guidance, unified toast fallback, and trimmed text-generation copy", () => {
+    expect(
+      m(
+        msg(
+          "Headless HTTP API model used only for thread titles, voice transcript cleanup, and text-model reasoning translation.",
+        ),
+      ),
+    ).toBe("纯无头 HTTP API 模型，仅用于会话标题、语音转文字润色与思考过程文本模型翻译。");
+    expect(m(msg("Auto-titling paused for Antigravity"))).toBe("Antigravity 自动命名已暂停");
+    expect(m(msg("Antigravity cannot auto-title with global hooks or MCP"))).toBe(
+      "检测到全局 Hooks 或 MCP，Antigravity 无法自动命名",
+    );
+    expect(m(msg("Auto-titling unavailable on personal Google OAuth"))).toBe(
+      "个人 Google OAuth 模型暂不支持自动命名",
+    );
+    expect(m(msg("Extension model cannot auto-title"))).toBe("扩展模型暂不支持自动命名");
+    expect(m(msg("Configure text generator"))).toBe("去配置文本生成模型");
+    expect(m(msg("View subscription guardrail"))).toBe("查看订阅免责护栏");
+    expect(m(msg("Don't remind again"))).toBe("不再提示");
+    expect(m(msg("Thread error"))).toBe("会话错误");
+    expect(m(msg("Background operation timed out. You can dismiss this notice."))).toBe(
+      "后台操作已超时，你可以关闭此提示。",
+    );
   });
 });

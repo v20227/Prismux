@@ -89,6 +89,14 @@ export interface WorkspaceTab {
   readonly url?: string | null | undefined;
   /** Shell label when kind === "terminal" (e.g. "PowerShell"). */
   readonly shell?: string | null | undefined;
+  /** Pure CLI terminal mode launched for a specific Agent from the top `+` quick launcher. */
+  readonly cliMode?: boolean | undefined;
+  /** CLI command executed inside the PTY for `cliMode` sessions (e.g. "claude", "codex", "agy"). */
+  readonly cliCommand?: string | null | undefined;
+  /** Manually selected workspace path for a `cliMode` tab; null means unowned (defaults to Prismux data dir). */
+  readonly cliCwd?: string | null | undefined;
+  /** Display title of the manually chosen workspace for a `cliMode` tab. */
+  readonly cliProjectTitle?: string | null | undefined;
   /** Associated thread ref for embedded tool panes (terminal/diff/browser/simulator). */
   readonly hostThreadRef?: ScopedThreadRef | null | undefined;
   /** Optional terminal resource ID to keep multiple terminals distinct. */
@@ -125,6 +133,10 @@ export interface OpenWorkspaceTabInput {
   readonly ephemeral?: boolean | undefined;
   readonly url?: string | null | undefined;
   readonly shell?: string | null | undefined;
+  readonly cliMode?: boolean | undefined;
+  readonly cliCommand?: string | null | undefined;
+  readonly cliCwd?: string | null | undefined;
+  readonly cliProjectTitle?: string | null | undefined;
   readonly hostThreadRef?: ScopedThreadRef | null | undefined;
   readonly resourceId?: string | null | undefined;
   readonly pinned?: boolean | undefined;
@@ -302,6 +314,10 @@ export interface WorkspaceTabsStore extends WorkspaceTabsStateData {
         | "ephemeral"
         | "url"
         | "shell"
+        | "cliMode"
+        | "cliCommand"
+        | "cliCwd"
+        | "cliProjectTitle"
         | "hostThreadRef"
         | "resourceId"
         | "pinned"
@@ -336,7 +352,10 @@ export interface WorkspaceTabsStore extends WorkspaceTabsStateData {
   purgeEphemeralDraftTabs: (options?: PurgeEphemeralDraftTabsOptions) => ReadonlyArray<string>;
   closeThreadTabs: (
     threadRef: ScopedThreadRef,
-    options?: { readonly includePinned?: boolean | undefined },
+    options?: {
+      readonly includePinned?: boolean | undefined;
+      readonly activateFallback?: boolean | undefined;
+    },
   ) => ReadonlyArray<string>;
   pruneDuplicateDraftTabs: (options?: {
     readonly lookup?: WorkspaceDraftStateLookup | null | undefined;
@@ -1634,6 +1653,10 @@ function buildWorkspaceTabFromInput(
       ...(tabEphemeral ? { ephemeral: true } : {}),
       url: input.url ?? null,
       shell: input.shell ?? null,
+      ...(input.cliMode ? { cliMode: true } : {}),
+      ...(input.cliCommand !== undefined ? { cliCommand: input.cliCommand } : {}),
+      ...(input.cliCwd !== undefined ? { cliCwd: input.cliCwd } : {}),
+      ...(input.cliProjectTitle !== undefined ? { cliProjectTitle: input.cliProjectTitle } : {}),
       hostThreadRef: input.hostThreadRef ?? null,
       resourceId,
       pinned: input.pinned ?? false,
@@ -3719,6 +3742,7 @@ export const useWorkspaceTabsStore = create<WorkspaceTabsStore>()(
 
       closeThreadTabs(threadRef, options) {
         const includePinned = options?.includePinned ?? false;
+        const activateFallback = options?.activateFallback ?? true;
         const closedIds: string[] = [];
         set((current) => {
           const closingSet = new Set<string>();
@@ -3757,9 +3781,11 @@ export const useWorkspaceTabsStore = create<WorkspaceTabsStore>()(
             const nextTabIds = pane.tabIds.filter((id) => !closingSet.has(id));
             const nextActiveTabId =
               pane.activeTabId && closingSet.has(pane.activeTabId)
-                ? activeIdx >= 0
-                  ? (nextTabIds[Math.min(activeIdx, nextTabIds.length - 1)] ?? null)
-                  : (nextTabIds[0] ?? null)
+                ? !activateFallback
+                  ? null
+                  : activeIdx >= 0
+                    ? (nextTabIds[Math.min(activeIdx, nextTabIds.length - 1)] ?? null)
+                    : (nextTabIds[0] ?? null)
                 : pane.activeTabId;
             nextPanes[paneId] = {
               ...pane,

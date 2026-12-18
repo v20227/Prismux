@@ -22,6 +22,7 @@ const selectTriggerVariants = cva(
           "w-full min-w-36 border-input bg-background not-dark:bg-clip-padding text-foreground shadow-xs/5 ring-ring/24 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] not-data-disabled:not-focus-visible:not-aria-invalid:not-data-pressed:before:shadow-[0_1px_--theme(--color-black/4%)] pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-inset aria-invalid:border-destructive/36 focus-visible:aria-invalid:border-destructive/64 focus-visible:aria-invalid:ring-destructive/16 dark:bg-input/32 dark:aria-invalid:ring-destructive/24 dark:not-data-disabled:not-focus-visible:not-aria-invalid:not-data-pressed:before:shadow-[0_-1px_--theme(--color-white/6%)] [&_svg:not([class*='opacity-'])]:opacity-80 [&_svg:not([class*='text-'])]:text-icon-muted [[data-disabled],:focus-visible,[aria-invalid],[data-pressed]]:shadow-none",
         ghost:
           "border-transparent text-secondary-label focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-pressed:bg-accent [:hover,[data-pressed]]:bg-accent [:hover,[data-pressed]]:text-foreground",
+        soft: "min-w-0 border-foreground/[0.08] bg-foreground/[0.035] text-foreground shadow-none hover:border-foreground/[0.15] hover:bg-foreground/[0.06] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-foreground/25 dark:bg-white/[0.045] dark:hover:bg-white/[0.08]",
       },
       size: {
         compact:
@@ -103,6 +104,7 @@ function SelectPopup({
   align = "start",
   alignOffset = 0,
   alignItemWithTrigger = true,
+  collisionAvoidance,
   matchTriggerWidth = true,
   anchor,
   ...props
@@ -112,6 +114,7 @@ function SelectPopup({
   align?: SelectPrimitive.Positioner.Props["align"];
   alignOffset?: SelectPrimitive.Positioner.Props["alignOffset"];
   alignItemWithTrigger?: SelectPrimitive.Positioner.Props["alignItemWithTrigger"];
+  collisionAvoidance?: SelectPrimitive.Positioner.Props["collisionAvoidance"];
   matchTriggerWidth?: boolean;
   anchor?: SelectPrimitive.Positioner.Props["anchor"];
 }) {
@@ -123,6 +126,7 @@ function SelectPopup({
         alignOffset={alignOffset}
         anchor={anchor}
         className="z-[130] select-none"
+        collisionAvoidance={collisionAvoidance}
         data-slot="select-positioner"
         side={side}
         sideOffset={sideOffset}

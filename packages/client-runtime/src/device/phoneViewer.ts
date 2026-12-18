@@ -31,6 +31,14 @@ import { nearestDeviceView } from "./deviceViewSnap.ts";
 import type { DeviceScreenSize } from "./stream.ts";
 import { IOS_PHONE_SHAPE, type DeviceShapeProfile } from "./shapeProfile.ts";
 
+export interface PhoneScreenRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  readonly radius: number;
+}
+
 export interface PhoneViewer {
   readonly setModel: (source: DeviceModelSource | null) => void;
   readonly setAccessory: (source: DeviceAccessorySource | null) => void;
@@ -59,6 +67,7 @@ export function createPhoneViewer(options: {
   readonly onUnavailable: () => void;
   readonly onModelError?: (cause: unknown) => void;
   readonly onFramingAspect?: (aspect: number) => void;
+  readonly onScreenRect?: (rect: PhoneScreenRect | null) => void;
   readonly profile?: DeviceShapeProfile;
   readonly model?: DeviceModelSource | null;
   readonly accessory?: DeviceAccessorySource | null;
@@ -135,6 +144,82 @@ export function createPhoneViewer(options: {
   let viewport = { width: 0, height: 0, pixelRatio: 1 };
   let drawingBuffer = { width: 0, height: 0, pixelRatio: 0 };
 
+  let lastScreenRect: PhoneScreenRect | null = null;
+  const cornerVectors = [new Vector3(), new Vector3(), new Vector3(), new Vector3()] as const;
+  const frontNormal = new Vector3();
+  const emitScreenRect = () => {
+    if (!options.onScreenRect) return;
+    if (!viewport.width || !viewport.height) {
+      if (lastScreenRect !== null) {
+        lastScreenRect = null;
+        options.onScreenRect(null);
+      }
+      return;
+    }
+    phone.root.updateMatrixWorld(true);
+    camera.updateMatrixWorld(true);
+    // Check if front display faces the camera; hide flat overlay when rotated onto the back.
+    frontNormal.set(0, 0, 1).transformDirection(phone.orientation.matrixWorld);
+    if (frontNormal.z < 0.25) {
+      if (lastScreenRect !== null) {
+        lastScreenRect = null;
+        options.onScreenRect(null);
+      }
+      return;
+    }
+    const displayW = Math.max(0.1, phone.width - profile.bezel * 2);
+    const displayH = Math.max(0.1, phone.height - profile.bezel * 2);
+    const halfW = displayW / 2;
+    const halfH = displayH / 2;
+    const z = 0.044;
+    cornerVectors[0].set(-halfW, -halfH, z);
+    cornerVectors[1].set(halfW, -halfH, z);
+    cornerVectors[2].set(halfW, halfH, z);
+    cornerVectors[3].set(-halfW, halfH, z);
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const corner of cornerVectors) {
+      corner.applyMatrix4(phone.orientation.matrixWorld).project(camera);
+      const px = (corner.x * 0.5 + 0.5) * viewport.width;
+      const py = (0.5 - corner.y * 0.5) * viewport.height;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    const width = Math.max(0, maxX - minX);
+    const height = Math.max(0, maxY - minY);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 24 || height < 24) {
+      return;
+    }
+    const longSide = Math.max(width, height);
+    const radius = Math.min(
+      Math.min(width, height) * 0.18,
+      Math.max(8, (profile.screenRadius / Math.max(displayW, displayH)) * longSide),
+    );
+    const next: PhoneScreenRect = {
+      left: minX,
+      top: minY,
+      width,
+      height,
+      radius,
+    };
+    if (
+      lastScreenRect !== null &&
+      Math.abs(lastScreenRect.left - next.left) < 0.5 &&
+      Math.abs(lastScreenRect.top - next.top) < 0.5 &&
+      Math.abs(lastScreenRect.width - next.width) < 0.5 &&
+      Math.abs(lastScreenRect.height - next.height) < 0.5 &&
+      Math.abs(lastScreenRect.radius - next.radius) < 0.5
+    ) {
+      return;
+    }
+    lastScreenRect = next;
+    options.onScreenRect(next);
+  };
+
   let framingAspect: number | null = null;
   const fit = (immediate = false) => {
     if (!viewport.width || !viewport.height) return;
@@ -210,6 +295,7 @@ export function createPhoneViewer(options: {
       framing.advance(now, reducedMotion());
       applyCamera();
       renderer.render(scene, camera);
+      emitScreenRect();
       if (motion.needsFrame() || framing.needsFrame() || orientationTurn || foldTurn)
         scheduler.invalidate();
     } catch {

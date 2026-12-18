@@ -111,7 +111,7 @@ export function SidebarDragBoundary(props: {
 }
 
 export function SidebarSectionHeader(props: {
-  marker: "working-header" | "snoozed-header" | "settled-header";
+  marker: "working-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
   count: number;
@@ -122,12 +122,7 @@ export function SidebarSectionHeader(props: {
   /** Optional sibling action rendered beside the collapse toggle (never nested inside `<button>`). */
   trailingAction?: ReactNode;
 }) {
-  const shelf =
-    props.marker === "working-header"
-      ? "working"
-      : props.marker === "snoozed-header"
-        ? "snoozed"
-        : "settled";
+  const shelf = props.marker === "working-header" ? "working" : "settled";
   return (
     <SortableSidebarMarker
       marker={props.marker}

@@ -16,6 +16,7 @@ import {
 } from "react";
 import {
   computeReasoningEffortFillScale,
+  computeReasoningEffortScaleTickRatio,
   computeReasoningEffortStopProgress,
   computeReasoningRunnerVisualScale,
   getReasoningEffortThumbInsetPx,
@@ -75,6 +76,8 @@ export interface PrismuxReasoningEffortSliderProps {
   readonly label?: string | null | undefined;
   /** Render clickable discrete stop buttons below the animated track (default true). */
   readonly showStops?: boolean | undefined;
+  /** Render non-interactive equidistant Monolith notch + text scale below the track (default false). */
+  readonly showScaleTicks?: boolean | undefined;
   /** Show the animated chibi runner sprite (default true; renders glowing orb when false). */
   readonly showRunner?: boolean | undefined;
   /** Compact height variant for tight popovers (default false). */
@@ -101,6 +104,7 @@ export function PrismuxReasoningEffortSlider({
   locale = "zh",
   label,
   showStops = true,
+  showScaleTicks = false,
   showRunner = true,
   compact = false,
   ariaLabel,
@@ -151,12 +155,35 @@ export function PrismuxReasoningEffortSlider({
     readonly runnerId: string;
     readonly url: string;
   } | null>(null);
+  // Retain the previously painted sprite during an async role handoff so switching tiers never flashes blank.
   const runnerSpriteUrl =
-    cachedSpriteUrl ?? (loadedSprite?.runnerId === activeRunnerId ? loadedSprite.url : null);
+    cachedSpriteUrl ??
+    (loadedSprite?.runnerId === activeRunnerId ? loadedSprite.url : (loadedSprite?.url ?? null));
+
+  const previousRunnerRef = useRef<string | null>(activeRunnerId);
+  const [runnerTransitionKey, setRunnerTransitionKey] = useState<number>(0);
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- triggers a lightweight CSS morph keyframe only when the active character changes after mount
+  useEffect(() => {
+    if (previousRunnerRef.current === activeRunnerId) return;
+    const hadPrevious = previousRunnerRef.current !== null;
+    previousRunnerRef.current = activeRunnerId;
+    if (hadPrevious && activeRunnerId !== null && !isGpuDisabledOnDocument()) {
+      setRunnerTransitionKey((seq) => seq + 1);
+    }
+  }, [activeRunnerId]);
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- dynamically loads the selected 16-frame WebP sprite chunk outside React render
   useEffect(() => {
-    if (!activeRunnerId || cachedSpriteUrl) {
+    if (!activeRunnerId) {
+      return;
+    }
+    if (cachedSpriteUrl) {
+      setLoadedSprite((prev) =>
+        prev?.runnerId === activeRunnerId && prev.url === cachedSpriteUrl
+          ? prev
+          : { runnerId: activeRunnerId, url: cachedSpriteUrl },
+      );
       return;
     }
     let cancelled = false;
@@ -294,7 +321,7 @@ export function PrismuxReasoningEffortSlider({
       return () => mq.removeEventListener("change", updatePlaybackRate);
     }
     return undefined;
-  }, [dragging, effectiveShowRunner]);
+  }, [dragging, effectiveShowRunner, runnerTransitionKey]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLInputElement>) => {
     if (!interactive) return;
@@ -332,9 +359,11 @@ export function PrismuxReasoningEffortSlider({
         ? `Reasoning effort (${theme.displayName})`
         : `推理强度 (${theme.displayName})`);
 
+  const scaleInsetPx = Math.max(thumbInsetPx, 14);
   const rootStyle = {
     "--pmx-progress": String(progressRatio),
     "--pmx-thumb-inset": `${thumbInsetPx}px`,
+    "--pmx-scale-inset": `${scaleInsetPx}px`,
     "--pmx-re-progress": `${progressPercent}%`,
     "--pmx-re-fill": isTop ? "100%" : "var(--pmx-re-anchor)",
     "--pmx-re-fill-scale": String(initialFillScale),
@@ -438,11 +467,57 @@ export function PrismuxReasoningEffortSlider({
           />
           <span className="pmx-re-knob" aria-hidden="true">
             {effectiveShowRunner ? (
-              <span ref={runnerStripRef} className="pmx-re-runner-strip" aria-hidden="true" />
+              <span
+                key={runnerTransitionKey}
+                className={
+                  runnerTransitionKey > 0
+                    ? "pmx-re-runner-morph pmx-re-runner-viewport"
+                    : "pmx-re-runner-viewport"
+                }
+                data-pmx-re-role-transition={runnerTransitionKey > 0 ? "1" : undefined}
+                aria-hidden="true"
+              >
+                <span ref={runnerStripRef} className="pmx-re-runner-strip" aria-hidden="true" />
+              </span>
             ) : null}
           </span>
         </div>
       </div>
+
+      {showScaleTicks && !showStops && stopCount > 0 ? (
+        <div
+          className="pmx-re-scale"
+          data-pmx-re-scale="1"
+          data-pmx-re-scale-dense={stopCount >= 7 ? "1" : undefined}
+          aria-hidden="true"
+        >
+          {stops.map((stop, idx) => {
+            const selected = idx === committedIndex;
+            const ratio = computeReasoningEffortScaleTickRatio(idx, stopCount);
+            const denseInfiniteGlyph =
+              compact && stopCount >= 6 && stop.value === "persistent" && stop.label !== "∞";
+            const tickText = denseInfiniteGlyph ? "∞" : stop.label;
+            const tickStyle = {
+              "--pmx-tick-ratio": String(ratio),
+              ...(stop.accentColorDark ? { "--pmx-tick-accent-dark": stop.accentColorDark } : {}),
+              ...(stop.accentColorLight
+                ? { "--pmx-tick-accent-light": stop.accentColorLight }
+                : {}),
+            } as CSSProperties;
+            return (
+              <span
+                key={stop.value}
+                className={`pmx-re-scale-tick${selected ? " is-active" : ""}`}
+                data-pmx-re-scale-tick={stop.value}
+                data-pmx-re-scale-ratio={ratio.toFixed(6)}
+                style={tickStyle}
+              >
+                <span className="pmx-re-scale-label">{tickText}</span>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
 
       {showStops && stopCount > 0 ? (
         <div

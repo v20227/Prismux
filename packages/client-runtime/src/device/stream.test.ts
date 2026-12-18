@@ -701,4 +701,137 @@ describe("Android WebRTC device streams", () => {
     expect(events.onStatus).not.toHaveBeenCalled();
     client.stop();
   });
+
+  it("suppresses Android IME composing key events, forwards Ctrl shortcuts, and sends paste keycode", async () => {
+    const { client, sockets } = setup();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]!.onopen?.();
+
+    // IME composing events must never leak raw keys
+    client.sendKey({ key: "Process", keyCode: 229, isComposing: true } as KeyboardEvent, "down");
+    expect(sockets[0]!.send).not.toHaveBeenCalled();
+
+    // Ctrl+A sends Android keycode 29 with META_CTRL_ON
+    client.sendKey(
+      {
+        key: "a",
+        ctrlKey: true,
+        altKey: false,
+        metaKey: false,
+        isComposing: false,
+      } as KeyboardEvent,
+      "down",
+    );
+    expect(sockets[0]!.send).toHaveBeenCalledWith(
+      JSON.stringify({ type: "key", keycode: 29, metaState: 4096 }),
+    );
+
+    // sendPasteShortcut sends Android KEYCODE_PASTE (279)
+    client.sendPasteShortcut();
+    expect(sockets[0]!.send).toHaveBeenLastCalledWith(
+      JSON.stringify({ type: "key", keycode: 279 }),
+    );
+    client.stop();
+  });
+});
+
+describe("iOS HID text synthesis and Cmd+V paste shortcut", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("synthesizes HID key events for ASCII text and MetaLeft+KeyV for paste on iOS", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("VideoDecoder", vi.fn());
+    vi.stubGlobal("EncodedVideoChunk", vi.fn());
+    let openedSocket: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((event: { data: ArrayBuffer }) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    } | null = null;
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "";
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+      constructor() {
+        openedSocket = this;
+      }
+    }
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json({}))),
+    );
+
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "SIM-1",
+        preferMjpeg: true,
+        access: {
+          httpBase: "https://env.test/api/device-hub",
+          wsBase: "wss://env.test/api/device-hub",
+          credentials: false,
+          query: { hostId: "local" },
+        },
+      },
+      { present: vi.fn(() => true) },
+      {
+        onStatus: vi.fn(),
+        onScreen: vi.fn(),
+        onUnauthorized: vi.fn(),
+        onMjpegFallback: vi.fn(),
+        onInputConnected: vi.fn(),
+      },
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    openedSocket!.onopen?.();
+    // Admit iOS input via tag 0x83
+    openedSocket!.onmessage?.({ data: new Uint8Array([0x83, 0x7b, 0x7d]).buffer });
+
+    client.sendText("Ab");
+    const decodedPackets = openedSocket!.send.mock.calls.map(([payload]) => {
+      const bytes = payload as Uint8Array;
+      return JSON.parse(new TextDecoder().decode(bytes.subarray(1))) as {
+        type: string;
+        usage: number;
+      };
+    });
+    // 'A' wraps with ShiftLeft (0xe1) + KeyA (0x04); 'b' sends KeyB (0x05)
+    expect(decodedPackets).toEqual([
+      { type: "down", usage: 0xe1 },
+      { type: "down", usage: 0x04 },
+      { type: "up", usage: 0x04 },
+      { type: "up", usage: 0xe1 },
+      { type: "down", usage: 0x05 },
+      { type: "up", usage: 0x05 },
+    ]);
+
+    openedSocket!.send.mockClear();
+    client.sendPasteShortcut();
+    const pastePackets = openedSocket!.send.mock.calls.map(([payload]) => {
+      const bytes = payload as Uint8Array;
+      return JSON.parse(new TextDecoder().decode(bytes.subarray(1))) as {
+        type: string;
+        usage: number;
+      };
+    });
+    expect(pastePackets.map((p) => `${p.type}:${p.usage}`)).toEqual([
+      "down:227",
+      "down:25",
+      "up:25",
+      "up:227",
+    ]);
+    client.stop();
+  });
 });

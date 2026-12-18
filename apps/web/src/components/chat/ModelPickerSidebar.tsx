@@ -65,6 +65,10 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   showFavorites?: boolean;
   /** Compact logo-only vertical Harness rail used in the unified composer model picker. */
   agentScoped?: boolean;
+  /** Omits outer border/width when hosted inside the unified 3-zone left column wrapper. */
+  embeddedInRail?: boolean;
+  /** Visually dims the Harness rail and hides active highlight/bar when Custom Effort Group is open. */
+  dimmed?: boolean;
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>;
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>;
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
@@ -88,21 +92,37 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
     const selectedItem = Array.from(
       content.querySelectorAll<HTMLElement>("[data-model-picker-provider]"),
     ).find((item) => item.dataset.modelPickerProvider === props.selectedInstanceId);
+    if (props.dimmed || props.embeddedInRail) {
+      setSelectedIndicatorTop(null);
+      if (!props.dimmed && selectedItem) {
+        selectedItem.scrollIntoView?.({ block: "nearest" });
+      }
+      return;
+    }
     if (!selectedItem) {
       setSelectedIndicatorTop(null);
       return;
     }
     setSelectedIndicatorTop(selectedItem.offsetTop + selectedItem.offsetHeight / 2 - 10);
     selectedItem.scrollIntoView?.({ block: "nearest" });
-  }, [props.instanceEntries, props.selectedInstanceId, showFavorites]);
+  }, [
+    props.dimmed,
+    props.embeddedInRail,
+    props.instanceEntries,
+    props.selectedInstanceId,
+    showFavorites,
+  ]);
 
   return (
     <Toolbar.Root
       className={cn(
-        "w-11 shrink-0 overflow-hidden border-r border-border/70",
-        agentScoped ? "bg-muted/20" : "bg-muted/30",
+        props.embeddedInRail
+          ? "min-h-0 flex-1 w-full overflow-hidden"
+          : "w-11 shrink-0 overflow-hidden border-r border-border/70",
+        !props.embeddedInRail && (agentScoped ? "bg-muted/20" : "bg-muted/30"),
       )}
       data-model-picker-sidebar="true"
+      data-model-picker-sidebar-dimmed={props.dimmed ? "true" : undefined}
       data-model-picker-agent-switcher-list={agentScoped ? "true" : undefined}
       aria-label={m(msg("Providers"))}
       orientation="vertical"
@@ -116,17 +136,23 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
       }}
     >
       <div className="h-full overflow-y-auto overscroll-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <div ref={sidebarContentRef} className="relative flex min-h-full flex-col gap-1 p-1">
-          {selectedIndicatorTop !== null ? (
+        <div
+          ref={sidebarContentRef}
+          className="relative flex min-h-full flex-col items-center gap-1 p-1.5"
+        >
+          {selectedIndicatorTop !== null && !props.dimmed && !props.embeddedInRail ? (
             <div
               data-model-picker-selected-indicator="true"
-              className="pointer-events-none absolute top-0 right-1 z-10 h-5 w-0.75 rounded-full bg-primary transition-transform duration-150 ease-out will-change-transform"
+              className="pointer-events-none absolute top-0 left-0.5 z-10 h-5 w-0.75 rounded-full bg-foreground/80 transition-transform duration-150 ease-out will-change-transform"
               style={{ transform: `translate3d(0, ${selectedIndicatorTop}px, 0)` }}
             />
           ) : null}
           {showFavorites ? (
             <>
-              <div className="relative w-full" data-model-picker-provider="favorites">
+              <div
+                className="relative flex w-full justify-center"
+                data-model-picker-provider="favorites"
+              >
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -165,7 +191,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               props.selectableUnavailableInstanceIds?.has(entry.instanceId) ?? false;
             const isDisabled =
               (isUnavailable && !unavailableSelectionIsReachable) || isContextDisabled;
-            const isSelected = props.selectedInstanceId === entry.instanceId;
+            const isSelected = !props.dimmed && props.selectedInstanceId === entry.instanceId;
             const isHovered = hoveredInstanceId === entry.instanceId;
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
 
@@ -181,13 +207,20 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const button = (
               <Toolbar.Button
                 className={cn(
-                  "relative isolate flex w-full cursor-pointer aspect-square items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none",
-                  agentScoped &&
+                  "relative isolate flex cursor-pointer items-center justify-center rounded-lg transition-all duration-150 hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none",
+                  props.embeddedInRail ? "size-9.5" : "w-full aspect-square",
+                  props.dimmed &&
+                    !isDisabled &&
+                    !isComplianceBlocked &&
+                    "opacity-35 grayscale hover:opacity-90 hover:grayscale-0",
+                  !props.dimmed &&
+                    agentScoped &&
                     !isDisabled &&
                     !isComplianceBlocked &&
                     isSelected &&
-                    "bg-primary/14 ring-1 ring-inset ring-primary/40",
-                  agentScoped &&
+                    "bg-foreground/[0.09] ring-1 ring-inset ring-foreground/[0.16]",
+                  !props.dimmed &&
+                    agentScoped &&
                     !isDisabled &&
                     !isComplianceBlocked &&
                     !isSelected &&
@@ -275,7 +308,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             );
 
             const trigger = isDisabled ? (
-              <span className="relative block w-full">{button}</span>
+              <span className="relative flex w-full justify-center">{button}</span>
             ) : (
               button
             );
@@ -283,7 +316,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             return (
               <div
                 key={entry.instanceId}
-                className="relative w-full"
+                className="relative flex w-full justify-center"
                 data-model-picker-provider={entry.instanceId}
               >
                 <Tooltip>

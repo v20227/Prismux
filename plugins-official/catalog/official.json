@@ -5,7 +5,7 @@
     {
       "id": "qq",
       "packageName": "@prismux/plugin-qq",
-      "version": "0.6.0-rc.3",
+      "version": "1.0.4",
       "description": "OneBot v11 QQ Chief Supervisor bridge with owner-verified group access and non-owner sandbox isolation.",
       "engines": {
         "prismux": ">=0.1.2-0 <2.0.0 || >=0.1.1-0 <2.0.0 || >=0.1.0-0 <2.0.0 || >=0.0.1-0 <0.1.0"
@@ -22,14 +22,19 @@
         "pty:spawn"
       ],
       "modelVisible": false,
-      "sha256": "0ad61636588a6a3e67b59f5de3737f4ea923a5a77d53cf49eed03a9248e90891",
-      "bytes": 1131896,
-      "status": "verified"
+      "sha256": "d1e92da08a07c8a3347d4f37db0da7b64160dfceb4d1e161ccfda68d8bde4cd5",
+      "bytes": 1156348,
+      "status": "verified",
+      "platformSupport": {
+        "os": ["win32", "darwin", "linux"],
+        "summaryZh": "全平台外部 OneBot · 一键托管支持 Win / Linux",
+        "summaryEn": "All OS External OneBot · Managed on Win / Linux"
+      }
     },
     {
       "id": "composer-mascots",
       "packageName": "@prismux/plugin-composer-mascots",
-      "version": "0.6.0-rc.3",
+      "version": "1.0.4",
       "description": "Official model-aware pixel AI companion mascot pack for the Prismux Chat Composer roof slot (12 AI model companions, 6-frame native seasonal pixel animations, Peek-First FSM, right-click companion picker, 0 Token).",
       "engines": {
         "prismux": ">=0.1.2-0 <2.0.0 || >=0.1.1-0 <2.0.0 || >=0.1.0-0 <2.0.0 || >=0.0.1-0 <0.1.0"
@@ -37,9 +42,14 @@
       "realms": ["daemon", "ui"],
       "permissions": ["ui:panel"],
       "modelVisible": false,
-      "sha256": "0cda5ced8cfd4c87802173373ada1dde537652d9e9dcf177bdab5c6fb1160dda",
-      "bytes": 8155498,
-      "status": "verified"
+      "sha256": "e631f911586634ef6eda6a5275e0146d524165a74f503ecf2daf8b733271287b",
+      "bytes": 8155602,
+      "status": "verified",
+      "platformSupport": {
+        "os": ["win32", "darwin", "linux"],
+        "summaryZh": "全平台（Win / macOS / Linux）",
+        "summaryEn": "All OS (Win / macOS / Linux)"
+      }
     }
   ],
   "retiredPlugins": [

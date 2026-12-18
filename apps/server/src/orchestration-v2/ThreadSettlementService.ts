@@ -29,6 +29,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
+import { isChiefWorkspacePath } from "../chief/chiefWorkspace.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -336,6 +337,56 @@ export function resolveDelegatedChildAutoArchive(input: {
   return nowMs - anchorMs >= autoArchiveAfterHours * 60 * 60 * 1_000;
 }
 
+/** Decides whether a settled thread qualifies for automatic archiving after N settled days. */
+export function resolveSettledThreadAutoArchive(input: {
+  readonly thread: Pick<
+    OrchestrationV2ThreadShell,
+    | "archivedAt"
+    | "deletedAt"
+    | "pinnedAt"
+    | "settledOverride"
+    | "settledAt"
+    | "pendingRuntimeRequest"
+    | "pendingGuestMessageCount"
+    | "activityRunStatus"
+    | "pendingBackgroundTasks"
+    | "latestUserMessageAt"
+    | "latestRunRequestedAt"
+    | "latestRunStartedAt"
+    | "latestRunCompletedAt"
+    | "latestRunId"
+    | "status"
+    | "createdAt"
+    | "updatedAt"
+  >;
+  readonly isChiefWorkspace?: boolean;
+  readonly nowMs: number;
+  readonly autoArchiveAfterDays: number | null;
+}): boolean {
+  const { thread, nowMs, autoArchiveAfterDays } = input;
+  if (autoArchiveAfterDays === null) return false;
+  if (input.isChiefWorkspace === true) return false;
+  if (thread.archivedAt !== null || thread.deletedAt !== null || thread.pinnedAt != null) {
+    return false;
+  }
+  if (thread.settledOverride === "open") return false;
+  if (thread.settledOverride !== "settled" && thread.settledAt === null) return false;
+  if (thread.pendingRuntimeRequest !== null || (thread.pendingGuestMessageCount ?? 0) > 0) {
+    return false;
+  }
+  if (thread.activityRunStatus != null) return false;
+  const pendingTasks = thread.pendingBackgroundTasks ?? [];
+  if (backgroundWorkHoldsCompletion(pendingTasks) || pendingTasks.some(isPullRequestWatchTask)) {
+    return false;
+  }
+  if (threadHasQueuedTurnStart(thread, nowMs)) return false;
+  const anchorMs =
+    toMillis(thread.settledAt) ??
+    latestMillis([toMillis(thread.latestRunCompletedAt), toMillis(thread.updatedAt)]) ??
+    DateTime.toEpochMillis(thread.createdAt);
+  return nowMs - anchorMs >= autoArchiveAfterDays * DAY_MS;
+}
+
 export class ThreadSettlementServiceV2 extends Context.Service<
   ThreadSettlementServiceV2,
   {
@@ -370,6 +421,19 @@ function autoArchiveDelegatedConfigured(
   );
 }
 
+function autoArchiveSettledConfigured(
+  settings: import("@prismux/core-contracts").ServerSettings,
+): boolean {
+  if (settings.sidebarAutoArchiveSettledAfterDays !== null) {
+    return true;
+  }
+  return Object.values(settings.projectSettingsOverrides).some(
+    (entry) =>
+      entry.sidebarAutoArchiveSettledAfterDays !== undefined &&
+      entry.sidebarAutoArchiveSettledAfterDays !== null,
+  );
+}
+
 /** @internal Exported for tests. */
 export function autoSettlementSettingsKey(
   settings: import("@prismux/core-contracts").ServerSettings,
@@ -377,6 +441,7 @@ export function autoSettlementSettingsKey(
   return JSON.stringify([
     settings.sidebarAutoSettleOnMerge,
     settings.sidebarAutoSettleAfterDays,
+    settings.sidebarAutoArchiveSettledAfterDays,
     settings.sidebarAutoSettleKeepPullRequests,
     settings.autoArchiveDelegatedSubagentsAfterHours,
     Object.entries(settings.projectSettingsOverrides)
@@ -384,6 +449,7 @@ export function autoSettlementSettingsKey(
         ([, entry]) =>
           entry.sidebarAutoSettleOnMerge !== undefined ||
           entry.sidebarAutoSettleAfterDays !== undefined ||
+          entry.sidebarAutoArchiveSettledAfterDays !== undefined ||
           entry.sidebarAutoSettleKeepPullRequests !== undefined ||
           entry.autoArchiveDelegatedSubagentsAfterHours !== undefined,
       )
@@ -394,6 +460,9 @@ export function autoSettlementSettingsKey(
         entry.sidebarAutoSettleAfterDays === undefined
           ? "inherit"
           : entry.sidebarAutoSettleAfterDays,
+        entry.sidebarAutoArchiveSettledAfterDays === undefined
+          ? "inherit"
+          : entry.sidebarAutoArchiveSettledAfterDays,
         entry.sidebarAutoSettleKeepPullRequests ?? "inherit",
         entry.autoArchiveDelegatedSubagentsAfterHours === undefined
           ? "inherit"
@@ -446,12 +515,13 @@ export const make = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const automaticArchiveDelegatedEnabled = autoArchiveDelegatedConfigured(settings);
+    const automaticArchiveSettledEnabled = autoArchiveSettledConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const autoArchiveDelegatedSubagents = Effect.fn(
       "ThreadSettlementServiceV2.autoArchiveDelegated",
     )(function* () {
-      if (!automaticArchiveDelegatedEnabled) return;
+      if (!automaticArchiveDelegatedEnabled && !automaticArchiveSettledEnabled) return;
       const activeSnapshot = yield* projections
         .getShellSnapshot({
           location: "active",
@@ -459,33 +529,74 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.orElseSucceed(() => null));
       if (activeSnapshot === null) return;
+      const settledThreads = activeSnapshot.threads.filter(
+        (thread) =>
+          thread.archivedAt === null &&
+          thread.deletedAt === null &&
+          thread.pinnedAt == null &&
+          thread.settledOverride !== "open" &&
+          (thread.settledOverride === "settled" || thread.settledAt !== null),
+      );
+      if (settledThreads.length === 0) return;
       const freshSettings = yield* settingsService.getSettings;
       const decisionNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      const subagentCandidates = activeSnapshot.threads.filter((thread) => {
+      const projectShellList = automaticArchiveSettledEnabled
+        ? yield* projectStore.listShells()
+        : [];
+      const projectById = new Map(projectShellList.map((project) => [project.id, project]));
+      const archivedIds = new Set<ThreadId>();
+      const archiveCandidates: Array<{
+        readonly thread: (typeof activeSnapshot.threads)[number];
+        readonly prefix: "auto-archive-subagent" | "auto-archive-settled";
+      }> = [];
+      for (const thread of settledThreads) {
         const resolved = resolveProjectSettings(freshSettings, thread.projectId).settings;
-        return resolveDelegatedChildAutoArchive({
-          thread,
-          nowMs: decisionNowMs,
-          autoArchiveAfterHours: resolved.autoArchiveDelegatedSubagentsAfterHours,
-        });
-      });
+        if (
+          automaticArchiveDelegatedEnabled &&
+          resolveDelegatedChildAutoArchive({
+            thread,
+            nowMs: decisionNowMs,
+            autoArchiveAfterHours: resolved.autoArchiveDelegatedSubagentsAfterHours,
+          })
+        ) {
+          archivedIds.add(thread.id);
+          archiveCandidates.push({ thread, prefix: "auto-archive-subagent" });
+          continue;
+        }
+        if (
+          automaticArchiveSettledEnabled &&
+          !archivedIds.has(thread.id) &&
+          resolveSettledThreadAutoArchive({
+            thread,
+            isChiefWorkspace: isChiefWorkspacePath(
+              projectById.get(thread.projectId)?.workspaceRoot,
+            ),
+            nowMs: decisionNowMs,
+            autoArchiveAfterDays: resolved.sidebarAutoArchiveSettledAfterDays,
+          })
+        ) {
+          archivedIds.add(thread.id);
+          archiveCandidates.push({ thread, prefix: "auto-archive-settled" });
+        }
+      }
       yield* Effect.forEach(
-        subagentCandidates,
-        (thread) =>
+        archiveCandidates,
+        ({ thread, prefix }) =>
           Effect.gen(function* () {
             if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return;
             const uuid = yield* random.uuidV4();
             yield* orchestrator.dispatch({
               type: "thread.archive",
-              commandId: CommandId.make(`server:auto-archive-subagent:${thread.id}:${uuid}`),
+              commandId: CommandId.make(`server:${prefix}:${thread.id}:${uuid}`),
               threadId: thread.id,
             });
           }).pipe(
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterruptsOnly(cause),
               (cause) =>
-                Effect.logWarning("automatic delegated subagent archive skipped", {
+                Effect.logWarning("automatic thread archive skipped", {
                   threadId: thread.id,
+                  reason: prefix,
                   cause: Cause.pretty(cause),
                 }),
             ),

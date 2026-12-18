@@ -404,6 +404,14 @@ function renderTabLeadingIcon(
 ): ReactNode {
   switch (tab.kind) {
     case "terminal":
+      if (tab.cliMode && tab.providerId) {
+        return (
+          <span className="inline-flex shrink-0 items-center gap-0.5">
+            <AgentBrandLogo provider={tab.providerId} size={13} className="shrink-0" />
+            <TerminalIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+          </span>
+        );
+      }
       return <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
     case "diff":
       return (

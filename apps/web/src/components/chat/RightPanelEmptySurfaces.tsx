@@ -279,21 +279,37 @@ export function SideChatEmptySurface(props: {
     >
       <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-4">
         <div className="flex flex-col items-center gap-2.5 text-center">
-          <div className="flex size-10 items-center justify-center rounded-xl border border-sky-500/25 bg-sky-500/10 text-sky-600 dark:border-sky-400/25 dark:bg-sky-400/12 dark:text-sky-300 [[data-pmx-glass='1']_&]:border-white/25 [[data-pmx-glass='1']_&]:bg-white/12">
+          <div
+            style={{
+              borderColor:
+                "var(--pmx-accent-border, color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent))",
+              backgroundColor:
+                "var(--pmx-accent-soft, color-mix(in srgb, var(--pmx-accent, var(--primary)) 12%, transparent))",
+              color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+            }}
+            className="flex size-10 items-center justify-center rounded-xl border"
+          >
             <MessageSquarePlusIcon aria-hidden="true" className="size-5" />
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-center gap-1.5">
               <p className="text-sm font-semibold text-foreground">旁路提问（BTW）</p>
               <span
-                data-btw-readonly-badge="1"
-                className="inline-flex items-center rounded-full border border-sky-500/25 bg-sky-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-sky-600 dark:text-sky-300"
+                data-btw-mode-badge="1"
+                style={{
+                  borderColor:
+                    "var(--pmx-accent-border, color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent))",
+                  backgroundColor:
+                    "var(--pmx-accent-soft, color-mix(in srgb, var(--pmx-accent, var(--primary)) 12%, transparent))",
+                  color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+                }}
+                className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs leading-none font-medium"
               >
-                BTW · 只读
+                BTW · 继承主会话权限
               </span>
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              在不打断主线程、不污染主上下文的前提下，并行追问细节、查阅代码或验证想法（严格只读，不修改文件）。
+              在不打断主线程、不污染主上下文的前提下，并行追问细节、查阅代码或验证想法（默认继承主会话权限上限，可随时在旁路内降级）。
             </p>
           </div>
         </div>
@@ -437,12 +453,18 @@ export function SideChatEmptySurface(props: {
                     {item.running ? (
                       <Loader2Icon
                         aria-hidden="true"
-                        className="size-3.5 shrink-0 animate-spin text-sky-500"
+                        style={{
+                          color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+                        }}
+                        className="size-3.5 shrink-0 animate-spin"
                       />
                     ) : (
                       <MessageSquarePlusIcon
                         aria-hidden="true"
-                        className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                        style={{
+                          color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+                        }}
+                        className="size-3.5 shrink-0"
                       />
                     )}
                     <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>

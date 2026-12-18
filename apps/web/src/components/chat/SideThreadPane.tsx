@@ -6,7 +6,11 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@prismux/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@prismux/core-contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type RuntimeMode,
+  type ScopedThreadRef,
+} from "@prismux/core-contracts";
 import { threadContextRecord } from "@prismux/core-shared/composerContextReferences";
 import { T, useGT } from "gt-react";
 import { MessageSquarePlusIcon, PlusIcon, QuoteIcon, Trash2Icon, XIcon } from "lucide-react";
@@ -40,11 +44,13 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { normalizeBtwDisplayTitle } from "./btwMode";
+import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 import { clearDraftSendState } from "./draftSendState";
 import { disarmFreshSession } from "./freshSessionArms";
 
 export interface SideThreadBtwHeaderProps {
   readonly title: string;
+  readonly runtimeMode?: RuntimeMode | undefined;
   readonly canAddToChat: boolean;
   readonly canDelete: boolean;
   readonly onNewSideChat?: (() => void) | undefined;
@@ -53,13 +59,27 @@ export interface SideThreadBtwHeaderProps {
   readonly onClose: () => void;
 }
 
+const BTW_ACCENT_ICON_STYLE = {
+  color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+} as const;
+
+const BTW_ACCENT_BADGE_STYLE = {
+  borderColor:
+    "var(--pmx-accent-border, color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent))",
+  backgroundColor:
+    "var(--pmx-accent-soft, color-mix(in srgb, var(--pmx-accent, var(--primary)) 12%, transparent))",
+  color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+} as const;
+
 /**
- * 1:1 AGY Native BTW Side Question header bar:
- * `MessageSquarePlus` icon, clean derived title, `BTW · 只读` badge with safety tooltip,
+ * BTW Side Question header bar:
+ * `MessageSquarePlus` icon (theme accent), clean derived title, inherited permission mode badge,
  * `+ 新建` parallel BTW launcher, `引用回主会话`, delete, and close actions.
  */
 export function SideThreadBtwHeader(props: SideThreadBtwHeaderProps) {
   const gt = useGT();
+  const modeOption = props.runtimeMode ? resolveRuntimeModeOption(props.runtimeMode) : null;
+  const badgeText = modeOption ? `BTW · ${modeOption.label}` : "BTW";
   return (
     <div
       data-btw-header="1"
@@ -67,7 +87,8 @@ export function SideThreadBtwHeader(props: SideThreadBtwHeaderProps) {
     >
       <MessageSquarePlusIcon
         aria-hidden="true"
-        className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+        style={BTW_ACCENT_ICON_STYLE}
+        className="size-3.5 shrink-0"
       />
       <h2 className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
         {props.title}
@@ -77,15 +98,17 @@ export function SideThreadBtwHeader(props: SideThreadBtwHeaderProps) {
         <TooltipTrigger
           render={
             <span
-              data-btw-readonly-badge="1"
-              className="inline-flex shrink-0 items-center rounded-full border border-sky-500/25 bg-sky-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-sky-600 select-none dark:text-sky-300"
+              data-btw-mode-badge="1"
+              data-btw-readonly-badge={props.runtimeMode === "approval-required" ? "1" : undefined}
+              style={BTW_ACCENT_BADGE_STYLE}
+              className="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-3xs leading-none font-medium select-none"
             >
-              BTW · 只读
+              {badgeText}
             </span>
           }
         />
         <TooltipPopup side="bottom">
-          旁路提问 · 不打断主线程 · 不污染主上下文 · 仅允许只读查询与读文件
+          旁路提问 · 不打断主线程 · 不污染主上下文 · 权限继承自父会话（不高于主会话上限）
         </TooltipPopup>
       </Tooltip>
 
@@ -315,6 +338,7 @@ export default function SideThreadPane(props: {
       {isSideChat ? (
         <SideThreadBtwHeader
           title={title}
+          runtimeMode={thread?.runtimeMode}
           canAddToChat={canAddToChat}
           canDelete={canOperate && shell !== null && !deleting}
           onNewSideChat={props.parentPanel.onNewSideChat}

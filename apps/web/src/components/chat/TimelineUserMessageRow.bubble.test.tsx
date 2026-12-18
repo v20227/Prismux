@@ -283,4 +283,30 @@ describe("TimelineUserMessageRow compact flat bubble & tri-theme surface", () =>
     expect(guestHtml).not.toContain('data-pmx-glass-zone="userBubble"');
     expect(guestHtml).not.toContain('data-user-message-bubble-surface="1"');
   });
+
+  it("preserves slash command chips inline inside sent user message bubbles without altering raw paths", () => {
+    const planHtml = renderRow(makeMessageRow("/plan 猫猫排查手机模拟器配置与所有斜杠命令"));
+    expect(planHtml).toContain('data-user-message-slash-chips="inline"');
+    expect(planHtml).toContain('data-user-message-slash-chip="plan"');
+    expect(planHtml).toContain('data-composer-slash-command="plan"');
+    expect(planHtml).toContain('data-composer-slash-variant="bubble"');
+    expect(planHtml).toContain('data-markdown-copy="/plan "');
+    expect(planHtml).toContain("猫猫排查手机模拟器配置与所有斜杠命令");
+
+    const swarmHtml = renderRow(makeMessageRow("/swarm 并行完成前端与后端改造"));
+    expect(swarmHtml).toContain('data-user-message-slash-chip="swarm"');
+    expect(swarmHtml).toContain('data-composer-slash-accent="dynamic"');
+    expect(swarmHtml).toContain('data-slash-icon="swarm-bee"');
+
+    const bareCompactHtml = renderRow(makeMessageRow("/compact"));
+    expect(bareCompactHtml).toContain('data-user-message-slash-chips="standalone"');
+    expect(bareCompactHtml).toContain('data-user-message-slash-chip="compact"');
+
+    const stackedBlockHtml = renderRow(makeMessageRow("/plan\n- 第一步\n- 第二步"));
+    expect(stackedBlockHtml).toContain('data-user-message-slash-chips="stacked"');
+    expect(stackedBlockHtml).toContain('data-user-message-slash-chip="plan"');
+
+    const pathHtml = renderRow(makeMessageRow("/src/index.ts 有个编译报错"));
+    expect(pathHtml).not.toContain("data-user-message-slash-chip=");
+  });
 });

@@ -109,6 +109,110 @@ import {
   formatSearchToolLabel,
 } from "@prismux/core-shared/toolActivityCopy";
 import { isHostPath } from "@prismux/core-shared/path";
+import { isPlanExecutionPromptText } from "../../proposedPlan";
+
+const WALKTHROUGH_FILE_PATH_RE = /(?:^|[\\/])(?:[^\\/]+\.)?walkthrough\.md$/i;
+
+function readNonEmptyStringProp(
+  record: Record<string, unknown> | null | undefined,
+  keys: ReadonlyArray<string>,
+): string | null {
+  if (!record) return null;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+function stripUnifiedDiffToMarkdown(diffText: string): string {
+  const lines = diffText.split(/\r?\n/u);
+  const hasDiffHeader = lines.some(
+    (line) => line.startsWith("@@ ") || line.startsWith("+++ ") || line.startsWith("--- "),
+  );
+  if (!hasDiffHeader) return diffText.trim();
+  const contentLines: string[] = [];
+  for (const line of lines) {
+    if (
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("@@ ") ||
+      line.startsWith("\\ No newline") ||
+      line.startsWith("-")
+    ) {
+      continue;
+    }
+    if (line.startsWith("+")) {
+      contentLines.push(line.slice(1));
+    } else if (line.startsWith(" ")) {
+      contentLines.push(line.slice(1));
+    } else {
+      contentLines.push(line);
+    }
+  }
+  return contentLines.join("\n").trim();
+}
+
+function extractWalkthroughMarkdownFromWorkEntry(entry: WorkLogEntry): string | null {
+  const item = entry.structuredPayload ?? entry.projectedItem?.item;
+  if (item?.type === "file_change") {
+    const matches =
+      WALKTHROUGH_FILE_PATH_RE.test(item.fileName.trim()) ||
+      (item.changes ?? []).some((change) => WALKTHROUGH_FILE_PATH_RE.test(change.path.trim()));
+    if (!matches) return null;
+    if (item.newStr && item.newStr.trim().length > 0) return item.newStr.trim();
+    if (item.diffStr && item.diffStr.trim().length > 0) {
+      const cleaned = stripUnifiedDiffToMarkdown(item.diffStr);
+      return cleaned.length > 0 ? cleaned : null;
+    }
+    return null;
+  }
+  if (item?.type === "dynamic_tool") {
+    const inputRecord =
+      item.input !== null && typeof item.input === "object" && !Array.isArray(item.input)
+        ? (item.input as Record<string, unknown>)
+        : null;
+    const targetPath = readNonEmptyStringProp(inputRecord, [
+      "Path",
+      "path",
+      "TargetFile",
+      "target_file",
+      "file_path",
+      "filePath",
+    ]);
+    if (!targetPath || !WALKTHROUGH_FILE_PATH_RE.test(targetPath)) return null;
+    return readNonEmptyStringProp(inputRecord, [
+      "Content",
+      "content",
+      "CodeContent",
+      "code_content",
+      "markdown",
+    ]);
+  }
+  const toolData = workEntryToolDataRecord(entry);
+  const rawInput =
+    toolData?.rawInput && typeof toolData.rawInput === "object" && !Array.isArray(toolData.rawInput)
+      ? (toolData.rawInput as Record<string, unknown>)
+      : toolData;
+  const targetPath = readNonEmptyStringProp(rawInput, [
+    "Path",
+    "path",
+    "TargetFile",
+    "target_file",
+    "file_path",
+    "filePath",
+  ]);
+  if (!targetPath || !WALKTHROUGH_FILE_PATH_RE.test(targetPath)) return null;
+  return readNonEmptyStringProp(rawInput, [
+    "Content",
+    "content",
+    "CodeContent",
+    "code_content",
+    "markdown",
+  ]);
+}
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -723,6 +827,12 @@ type MessagesTimelineRowContent =
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
       assistantTurnDiffSummary?: TurnDiffSummary | undefined;
+      /** Plan card anchored to the end of this assistant turn (below prose, matching AGY Desktop). */
+      attachedProposedPlan?: ProposedPlan | undefined;
+      /** Walkthrough artifact markdown captured from `walkthrough.md` tool writes in this turn. */
+      attachedWalkthroughMarkdown?: string | undefined;
+      /** True when this turn was triggered by executing a proposed plan (`Proceed`). */
+      isPlanExecutionTurn?: boolean | undefined;
       revertTurnCount?: number | undefined;
       /** Another of your messages follows directly, so the two sit closer together. */
       groupedWithNext?: boolean;
@@ -2102,6 +2212,49 @@ export function deriveMessagesTimelineRows(
     : new Map<MessageId, number>();
   const nextRows: MessagesTimelineRow[] = [];
   const terminalAssistantMessageIds = deriveTerminalAssistantMessageIds(timelineEntries);
+  const terminalAssistantMessageIdByRunId = new Map<RunId, string>();
+  const walkthroughMarkdownByRunId = new Map<RunId, string>();
+  const planExecutionRunIds = new Set<RunId>();
+  for (const entry of timelineEntries) {
+    if (entry.kind === "message") {
+      const msgRunId = entry.projectedItem?.item.runId ?? entry.message.runId ?? null;
+      if (
+        entry.message.role === "assistant" &&
+        msgRunId !== null &&
+        terminalAssistantMessageIds.has(entry.message.id)
+      ) {
+        terminalAssistantMessageIdByRunId.set(msgRunId, entry.message.id);
+      } else if (
+        entry.message.role === "user" &&
+        msgRunId !== null &&
+        isPlanExecutionPromptText(entry.message.text)
+      ) {
+        planExecutionRunIds.add(msgRunId);
+      }
+      continue;
+    }
+    if (entry.kind === "work") {
+      const workRunId = entry.entry.runId ?? entry.entry.projectedItem?.item.runId ?? null;
+      if (workRunId !== null) {
+        const extractedWalkthrough = extractWalkthroughMarkdownFromWorkEntry(entry.entry);
+        if (extractedWalkthrough !== null) {
+          walkthroughMarkdownByRunId.set(workRunId, extractedWalkthrough);
+        }
+      }
+    }
+  }
+  const attachedProposedPlanByMessageId = new Map<string, ProposedPlan>();
+  const attachedProposedPlanEntryIds = new Set<string>();
+  for (const entry of timelineEntries) {
+    if (entry.kind !== "proposed-plan") continue;
+    const planRunId = entry.proposedPlan.runId;
+    if (planRunId === null) continue;
+    const terminalMessageId = terminalAssistantMessageIdByRunId.get(planRunId);
+    if (terminalMessageId !== undefined) {
+      attachedProposedPlanByMessageId.set(terminalMessageId, entry.proposedPlan);
+      attachedProposedPlanEntryIds.add(entry.id);
+    }
+  }
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
   const itemizedRunIds = itemizedFailedRunIds(timelineEntries, failedRunIds);
   const liveSubagentEntryIds =
@@ -2815,6 +2968,9 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "proposed-plan") {
+      if (attachedProposedPlanEntryIds.has(timelineEntry.id)) {
+        continue;
+      }
       nextRows.push({
         kind: "proposed-plan",
         id: timelineEntry.id,
@@ -2917,6 +3073,25 @@ export function deriveMessagesTimelineRows(
       terminalAssistantMessageIds.has(timelineEntry.message.id) &&
       !assistantResponseStillInProgress;
 
+    const assistantRunId =
+      timelineEntry.message.role === "assistant"
+        ? (timelineEntry.projectedItem?.item.runId ?? timelineEntry.message.runId ?? null)
+        : null;
+    const isTerminalAssistantMessage =
+      timelineEntry.message.role === "assistant" &&
+      terminalAssistantMessageIds.has(timelineEntry.message.id);
+    const attachedProposedPlan = isTerminalAssistantMessage
+      ? attachedProposedPlanByMessageId.get(timelineEntry.message.id)
+      : undefined;
+    const attachedWalkthroughMarkdown =
+      isTerminalAssistantMessage && assistantRunId !== null
+        ? walkthroughMarkdownByRunId.get(assistantRunId)
+        : undefined;
+    const isPlanExecutionTurn =
+      isTerminalAssistantMessage &&
+      assistantRunId !== null &&
+      planExecutionRunIds.has(assistantRunId);
+
     nextRows.push({
       kind: "message",
       id: timelineEntry.id,
@@ -2936,6 +3111,9 @@ export function deriveMessagesTimelineRows(
         timelineEntry.message.role === "assistant"
           ? turnDiffSummaryByAssistantMessageId.get(timelineEntry.message.id)
           : undefined,
+      ...(attachedProposedPlan !== undefined ? { attachedProposedPlan } : {}),
+      ...(attachedWalkthroughMarkdown !== undefined ? { attachedWalkthroughMarkdown } : {}),
+      ...(isPlanExecutionTurn ? { isPlanExecutionTurn: true } : {}),
       revertTurnCount:
         timelineEntry.message.role === "user"
           ? revertTurnCountByUserMessageId.get(timelineEntry.message.id)
@@ -3692,6 +3870,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         a.assistantTurnDiffSummary === bm.assistantTurnDiffSummary &&
+        a.attachedProposedPlan === bm.attachedProposedPlan &&
+        a.attachedWalkthroughMarkdown === bm.attachedWalkthroughMarkdown &&
+        a.isPlanExecutionTurn === bm.isPlanExecutionTurn &&
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
@@ -3705,7 +3886,7 @@ export function handoffRunsSignature(runs: ReadonlyArray<HandoffTimelineRun>): s
   return runs
     .map(
       (run) =>
-        `${run.id}\0${run.providerInstanceId}\0${run.ordinal}\0${run.modelSelection.instanceId}\0${run.modelSelection.model}`,
+        `${run.id}\0${run.providerInstanceId}\0${run.ordinal}\0${run.modelSelection.instanceId}\0${run.modelSelection.model}\0${run.status ?? ""}\0${run.sourcePlanRef?.planId ?? ""}`,
     )
     .join("\n");
 }

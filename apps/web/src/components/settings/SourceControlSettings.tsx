@@ -104,6 +104,7 @@ export const SOURCE_CONTROL_TAB_ANCHORS = {
     "start-from-origin",
     "storage-worktrees",
     "storage-worktrees-location",
+    "storage-artifacts-location",
     "storage-worktree-keep-when",
   ],
   diffs: [

@@ -39,6 +39,7 @@ import {
   buildQuickLaunchAgentOptions,
   classifyQuickLaunchUrl,
   filterQuickLaunchResults,
+  resolveQuickLaunchAgentCliCommand,
   resolveQuickLaunchAgentTarget,
   type QuickLaunchHistoryThread,
 } from "./workspaceQuickLaunch.logic";
@@ -2866,5 +2867,83 @@ describe("tabGroups.logic & workspaceTabsStore tab groups", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("resolves Agent CLI launch commands and stores unowned CLI-mode terminal tab fields", () => {
+    expect(
+      resolveQuickLaunchAgentCliCommand({
+        driverKind: "claudeAgent",
+        brandId: "claude-code",
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        displayName: "Claude Code",
+      }),
+    ).toBe("claude");
+    expect(
+      resolveQuickLaunchAgentCliCommand({
+        driverKind: "codex",
+        brandId: "codex",
+        instanceId: ProviderInstanceId.make("codex"),
+        displayName: "Codex",
+      }),
+    ).toBe("codex");
+    expect(
+      resolveQuickLaunchAgentCliCommand({
+        driverKind: "antigravity",
+        brandId: "antigravity",
+        instanceId: ProviderInstanceId.make("antigravity"),
+        displayName: "Antigravity",
+      }),
+    ).toBe("agy");
+    const dshProvider = makeProvider({
+      instanceId: "dsh",
+      driver: "acpRegistry",
+      displayName: "DSH",
+    });
+    const dshEntries = deriveProviderInstanceEntries([dshProvider]).map((entry) => ({
+      ...entry,
+      acpCommandPath: "C:\\Program Files\\DSH\\dsh.exe",
+    }));
+    expect(
+      resolveQuickLaunchAgentCliCommand(
+        {
+          driverKind: "acpRegistry",
+          brandId: "dsh",
+          instanceId: ProviderInstanceId.make("dsh"),
+          displayName: "DSH",
+        },
+        dshEntries,
+      ),
+    ).toBe('"C:\\Program Files\\DSH\\dsh.exe"');
+
+    const store = useWorkspaceTabsStore.getState();
+    const cliTabId = store.openTab({
+      kind: "terminal",
+      title: "Claude Code · CLI",
+      providerId: "claude-code",
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      cliMode: true,
+      cliCommand: "claude",
+      cliCwd: null,
+      cliProjectTitle: null,
+    });
+    const created = useWorkspaceTabsStore.getState().tabs[cliTabId];
+    expect(created).toMatchObject({
+      kind: "terminal",
+      title: "Claude Code · CLI",
+      providerId: "claude-code",
+      cliMode: true,
+      cliCommand: "claude",
+      cliCwd: null,
+      cliProjectTitle: null,
+    });
+
+    store.updateTab(cliTabId, {
+      cliCwd: "D:/Harbor/01_Core/Prismux",
+      cliProjectTitle: "Prismux",
+    });
+    expect(useWorkspaceTabsStore.getState().tabs[cliTabId]).toMatchObject({
+      cliCwd: "D:/Harbor/01_Core/Prismux",
+      cliProjectTitle: "Prismux",
+    });
   });
 });

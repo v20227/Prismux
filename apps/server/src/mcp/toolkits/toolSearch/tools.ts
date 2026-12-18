@@ -47,4 +47,8 @@ const PrismuxInvokeTool = Tool.make(McpToolExposure.PRISMUX_INVOKE, {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+export const ToolSearchOnlyToolkit = Toolkit.make(ToolSearchTool);
+
 export const ToolSearchToolkit = Toolkit.make(ToolSearchTool, PrismuxInvokeTool);
+
+export { PrismuxInvokeTool, ToolSearchTool };

@@ -12,7 +12,7 @@ import { withMessageSenderNote } from "@prismux/core-contracts";
 
 import * as Config from "effect/Config";
 
-export const DEFAULT_HANDOFF_TOKEN_CAP = 16_000;
+export const DEFAULT_HANDOFF_TOKEN_CAP = 32_000;
 const HANDOFF_BYTE_CAP = 64_000;
 export const handoffTokenCapConfig = Config.Int("PRISMUX_CONTEXT_HANDOFF_TOKEN_CAP").pipe(
   Config.withDefault(DEFAULT_HANDOFF_TOKEN_CAP),
@@ -162,6 +162,10 @@ export function historicalMessage(
     case "proposed_plan":
       text = item.markdown;
       break;
+    case "compaction":
+      if (item.status !== "completed" || !item.summary?.trim()) return null;
+      text = `[Context compaction summary]\n${item.summary.trim()}`;
+      break;
     default:
       return null;
   }
@@ -222,6 +226,72 @@ export function historyCost(
 }
 
 const MAX_LISTED_OMITTED_ITEMS = 20;
+const MIN_EXCERPT_BUDGET_BYTES = 512;
+
+function slicePrefixUtf16Safe(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (maxChars >= text.length) return text;
+  const last = text.charCodeAt(maxChars - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? maxChars - 1 : maxChars);
+}
+
+function sliceSuffixUtf16Safe(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (maxChars >= text.length) return text;
+  const start = text.length - maxChars;
+  const first = text.charCodeAt(start);
+  return text.slice(first >= 0xdc00 && first <= 0xdfff ? start + 1 : start);
+}
+
+function singleMessageCost(message: OrchestrationV2HistoricalMessage): number {
+  return Math.max(
+    Buffer.byteLength(JSON.stringify(historyResponseItems([message], "")[1])) + 1,
+    Buffer.byteLength(JSON.stringify(renderHistoricalMessage(message))) + 4,
+  );
+}
+
+/**
+ * Builds a well-formed head+tail excerpt of an oversized anchor message that fits strictly
+ * within `maxBytes`, keeping both opening context and closing conclusions/constraints.
+ */
+function buildBoundedAnchorExcerpt(
+  message: OrchestrationV2HistoricalMessage,
+  maxBytes: number,
+): { readonly excerpt: OrchestrationV2HistoricalMessage; readonly cost: number } | null {
+  if (maxBytes < MIN_EXCERPT_BUDGET_BYTES) return null;
+  const marker = `\n[... truncated for handoff budget; recover full text via prismux_thread_read(itemId="${message.itemId}") ...]\n`;
+  const skeleton: OrchestrationV2HistoricalMessage = { ...message, text: marker };
+  const baseCost = singleMessageCost(skeleton);
+  if (baseCost + 64 > maxBytes) return null;
+
+  const makeCandidate = (totalChars: number): OrchestrationV2HistoricalMessage => {
+    const headChars = Math.max(1, Math.ceil(totalChars * 0.55));
+    const tailChars = Math.max(1, totalChars - headChars);
+    const head = slicePrefixUtf16Safe(message.text, headChars).trimEnd();
+    const tail = sliceSuffixUtf16Safe(message.text, tailChars).trimStart();
+    return {
+      ...message,
+      text: `${head}${marker}${tail}`,
+    };
+  };
+
+  let low = 16;
+  let high = Math.min(message.text.length - 1, maxBytes);
+  let best: { readonly excerpt: OrchestrationV2HistoricalMessage; readonly cost: number } | null =
+    null;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = makeCandidate(mid);
+    const cost = singleMessageCost(candidate);
+    if (cost <= maxBytes) {
+      best = { excerpt: candidate, cost };
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
 
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
@@ -256,38 +326,135 @@ export function selectHistory(input: {
   const tryAdd = (index: number) => {
     const message = messages[index];
     if (message === undefined || selected.has(index) || message.text.length > remaining) return;
-    const cost = Math.max(
-      Buffer.byteLength(JSON.stringify(historyResponseItems([message], "")[1])) + 1,
-      Buffer.byteLength(JSON.stringify(renderHistoricalMessage(message))) + 4,
-    );
+    const cost = singleMessageCost(message);
     if (cost > remaining) return;
     selected.add(index);
     remaining -= cost;
   };
-  tryAdd(messages.findLastIndex((message) => message.role === "user"));
-  tryAdd(messages.findLastIndex((message) => message.role === "assistant"));
-  tryAdd(messages.findIndex((message) => message.role === "user"));
+  const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
+  const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
+  const firstUserIndex = messages.findIndex((message) => message.role === "user");
+  tryAdd(lastUserIndex);
+  tryAdd(lastAssistantIndex);
+  tryAdd(firstUserIndex);
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
+
+  // When ZERO intact items fit (e.g. long CJK / code messages exceeding the byte budget),
+  // include bounded head+tail excerpts of the latest user/assistant anchors so the switched
+  // agent never receives an empty handoff. Their itemIds remain in `omittedItemIds` so full
+  // verbatim text is still recoverable via `prismux_thread_read`.
+  const excerptsByIndex = new Map<number, OrchestrationV2HistoricalMessage>();
+  if (selected.size === 0 && messages.length > 0 && remaining >= MIN_EXCERPT_BUDGET_BYTES) {
+    const missingAnchors: Array<number> = [];
+    for (const anchorIdx of [lastAssistantIndex, lastUserIndex, firstUserIndex]) {
+      if (anchorIdx >= 0 && !missingAnchors.includes(anchorIdx)) {
+        missingAnchors.push(anchorIdx);
+      }
+      if (missingAnchors.length >= 2) break;
+    }
+    for (let i = 0; i < missingAnchors.length; i += 1) {
+      const anchorIdx = missingAnchors[i]!;
+      const slotsLeft = missingAnchors.length - i;
+      const share = Math.floor(remaining / slotsLeft);
+      const result = buildBoundedAnchorExcerpt(messages[anchorIdx]!, share);
+      if (result !== null && result.cost <= remaining) {
+        excerptsByIndex.set(anchorIdx, result.excerpt);
+        remaining -= result.cost;
+      }
+    }
+  }
+
   const omittedItemIds = messages
     .filter((_, index) => !selected.has(index))
     .map((message) => message.itemId);
   const omittedItems = maxOmitted - selected.size;
+  const finalContext = contextFor(selected.size, omittedItems, [
+    ...priorOmittedIds,
+    ...omittedItemIds,
+  ]);
+  let finalMessages = messages.flatMap((message, index) => {
+    if (selected.has(index)) return [message];
+    const excerpt = excerptsByIndex.get(index);
+    return excerpt === undefined ? [] : [excerpt];
+  });
+  // Strict safety guarantee: if an excerpt ever nudged total serialized cost above budget, drop excerpts cleanly.
+  if (excerptsByIndex.size > 0 && historyCost(finalMessages, finalContext) > input.budget) {
+    finalMessages = messages.filter((_, index) => selected.has(index));
+  }
   return {
-    messages: messages.filter((_, index) => selected.has(index)),
+    messages: finalMessages,
     omittedItemIds,
-    context: contextFor(selected.size, omittedItems, [...priorOmittedIds, ...omittedItemIds]),
+    context: finalContext,
     omittedItems,
   };
+}
+
+export interface HandoffWorkspaceGitContext {
+  readonly branch?: string | null | undefined;
+  readonly worktreePath?: string | null | undefined;
+  readonly modifiedFiles?:
+    | ReadonlyArray<{
+        readonly path: string;
+        readonly additions?: number | undefined;
+        readonly deletions?: number | undefined;
+      }>
+    | undefined;
+  readonly diffTotals?:
+    | {
+        readonly insertions: number;
+        readonly deletions: number;
+        readonly fileCount: number;
+      }
+    | undefined;
+}
+
+function formatWorkspaceGitCoverageLines(
+  workspaceGitContext: HandoffWorkspaceGitContext | null | undefined,
+): ReadonlyArray<string> {
+  if (!workspaceGitContext) return [];
+  const lines: Array<string> = [];
+  const locationParts: Array<string> = [];
+  const branch = workspaceGitContext.branch?.trim();
+  const worktreePath = workspaceGitContext.worktreePath?.trim();
+  if (branch) locationParts.push(`branch=${branch}`);
+  if (worktreePath) locationParts.push(`worktree=${worktreePath}`);
+  if (locationParts.length > 0) {
+    lines.push(`Workspace & Git state: ${locationParts.join("; ")}.`);
+  }
+  const totals = workspaceGitContext.diffTotals;
+  const files = workspaceGitContext.modifiedFiles ?? [];
+  const hasTotals =
+    totals !== undefined && (totals.insertions > 0 || totals.deletions > 0 || totals.fileCount > 0);
+  if (hasTotals || files.length > 0) {
+    const filePreview = files
+      .slice(0, 8)
+      .map((file) => file.path)
+      .join(", ");
+    const remainingFiles = Math.max(
+      0,
+      (totals?.fileCount ?? files.length) - Math.min(8, files.length),
+    );
+    const totalsText = hasTotals
+      ? `+${totals.insertions} / -${totals.deletions} across ${Math.max(totals.fileCount, files.length)} file(s)`
+      : `${files.length} modified file(s)`;
+    const suffix = filePreview
+      ? `: ${filePreview}${remainingFiles > 0 ? ` (+${remainingFiles} more)` : ""}`
+      : "";
+    lines.push(`Session Git diff so far: ${totalsText}${suffix}.`);
+  }
+  return lines;
 }
 
 export function handoffCoverage(input: {
   readonly threadId: string;
   readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly workspaceGitContext?: HandoffWorkspaceGitContext | null | undefined;
 }): string {
   return [
     `Provider context handoff. Thread: ${input.threadId}. Covered app runs: ${input.coveredRunOrdinals.from}-${input.coveredRunOrdinals.to}.`,
     `Source item range: ${input.items.at(0)?.id ?? "none"} through ${input.items.at(-1)?.id ?? "none"}.`,
+    ...formatWorkspaceGitCoverageLines(input.workspaceGitContext),
     `Recover an omitted item only when the request needs it, with prismux_thread_read({threadId:"${input.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.`,
   ].join("\n");
 }

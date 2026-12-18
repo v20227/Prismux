@@ -462,11 +462,14 @@ export const executePrismuxInstallDownloadedUpdate = Effect.fn(
 
   const extension = NodePath.extname(realFilePath).toLowerCase();
   const isDarwin = deps.platform === "darwin";
+  const isLinux = deps.platform === "linux";
   const allowedExtension = deps.portableMode
     ? extension === ".exe" || extension === ".zip"
     : isDarwin
       ? extension === ".exe" || extension === ".dmg" || extension === ".zip"
-      : extension === ".exe";
+      : isLinux
+        ? extension === ".appimage" || extension === ".deb"
+        : extension === ".exe";
   if (!allowedExtension) {
     return yield* new PrismuxInstallDownloadedUpdateError({
       reason: "invalid_extension",
@@ -474,7 +477,9 @@ export const executePrismuxInstallDownloadedUpdate = Effect.fn(
         ? `Rejected unsupported portable update file extension "${extension || "(none)"}"; expected .exe or .zip.`
         : isDarwin
           ? `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .dmg or .zip.`
-          : `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .exe.`,
+          : isLinux
+            ? `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .AppImage or .deb.`
+            : `Rejected unsupported installer file extension "${extension || "(none)"}"; expected .exe.`,
     });
   }
 
@@ -514,12 +519,9 @@ export const executePrismuxInstallDownloadedUpdate = Effect.fn(
   }
 
   // Windows 始终传递 --updated（静默安装同时附加 /S），确保 NSIS 升级阶段走无阻塞退出与覆盖路径；
-  // macOS 无 NSIS 静默安装语义，打包镜像经 shell.openPath 打开后由用户拖拽安装，不传任何参数。
-  const installerArgs = isDarwin
-    ? []
-    : request.silent === true
-      ? ["--updated", "/S"]
-      : ["--updated"];
+  // macOS 与 Linux 无 NSIS 静默安装语义，交由系统打开镜像或定位安装包目录，不传任何参数。
+  const installerArgs =
+    isDarwin || isLinux ? [] : request.silent === true ? ["--updated", "/S"] : ["--updated"];
   const launched = yield* Effect.try({
     try: () => {
       deps.spawnInstaller(realFilePath, installerArgs);
@@ -687,6 +689,18 @@ export const installPrismuxDownloadedUpdate = DesktopIpc.makeIpcMethod({
         if (environment.platform === "darwin") {
           // .dmg/.zip 不是可执行文件：交给系统打开挂载，用户完成拖拽安装后重启。
           void Electron.shell.openPath(filePath);
+          return;
+        }
+        if (environment.platform === "linux") {
+          // Linux .AppImage 补齐可执行位后打开所在目录（.deb 同理），由用户一键安装/替换。
+          if (NodePath.extname(filePath).toLowerCase() === ".appimage") {
+            try {
+              NodeFS.chmodSync(filePath, 0o755);
+            } catch {
+              // Best-effort chmod; user can still run from file manager
+            }
+          }
+          Electron.shell.showItemInFolder(filePath);
           return;
         }
         const child = NodeChildProcess.spawn(filePath, [...args], {

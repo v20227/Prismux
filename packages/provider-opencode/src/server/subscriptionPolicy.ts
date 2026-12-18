@@ -32,5 +32,5 @@ export function openCodeGoogleSubscriptionTextGenErrorDetail(
   subProvider: string | undefined,
 ): string {
   const providerLabel = normalizeOpenCodeSubProvider(subProvider) ?? "google-ai-ultra";
-  return `ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED: OpenCode model provider '${providerLabel}' runs via personal Google subscription / AI Ultra OAuth and cannot be used for background tool-disabled text generation. Choose a standalone text generator API or API-key model instead.`;
+  return `ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED (ERR_TITLE_GEN_GOOGLE_SUBSCRIPTION_BLOCKED): OpenCode model provider '${providerLabel}' runs via personal Google subscription / AI Ultra OAuth and cannot be used for background tool-disabled text generation. Choose a standalone text generator API or API-key model instead.`;
 }

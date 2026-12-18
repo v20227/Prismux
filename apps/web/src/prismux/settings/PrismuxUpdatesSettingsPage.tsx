@@ -88,8 +88,8 @@ const ROUTE_PREFERENCE_LABELS: Readonly<Record<RoutePreference, string>> = {
 };
 
 const CHANNEL_LABELS: Readonly<Record<DaemonUpdateChannel, string>> = {
-  stable: "稳定正式版（Stable）",
-  prerelease: "Preview（Alpha / Beta / RC）",
+  stable: "正式版",
+  prerelease: "先行版",
 };
 
 function formatSize(bytes: number | null): string {
@@ -99,7 +99,15 @@ function formatSize(bytes: number | null): string {
 }
 
 function asPackageKind(raw: string): DaemonUpdatePackageKind | undefined {
-  if (raw === "setup-exe" || raw === "portable-zip" || raw === "split-7z-exe") {
+  if (
+    raw === "setup-exe" ||
+    raw === "portable-zip" ||
+    raw === "split-7z-exe" ||
+    raw === "mac-dmg" ||
+    raw === "mac-zip" ||
+    raw === "linux-appimage" ||
+    raw === "linux-deb"
+  ) {
     return raw;
   }
   return undefined;
@@ -221,7 +229,7 @@ export function PrismuxUpdatesSettingsPage({
   );
 
   const [routePreference, setRoutePreference] = useState<RoutePreference>("auto");
-  const [updateChannel, setUpdateChannel] = useState<DaemonUpdateChannel>("prerelease");
+  const [updateChannel, setUpdateChannel] = useState<DaemonUpdateChannel>("stable");
   const [customGhProxyPrefix, setCustomGhProxyPrefix] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [autoCheckEnabled, setAutoCheckEnabled] = useState<boolean>(
@@ -714,7 +722,7 @@ export function PrismuxUpdatesSettingsPage({
         headerAction={
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant="info" size="sm">
-              {updateChannel === "stable" ? "稳定正式版" : "Preview / RC"}
+              {updateChannel === "stable" ? "正式版" : "先行版"}
             </Badge>
             <Badge
               variant={portableMode ? "outline" : daemonInfo.ready ? "success" : "warning"}
@@ -1262,7 +1270,7 @@ export function PrismuxUpdatesSettingsPage({
         <SettingsRow
           id="update-track"
           title="软件更新通道"
-          description="选择接收正式稳定版，或包含 Alpha / Beta / RC 抢先特性的 Preview 通道。"
+          description="默认接收经完整验证的正式版；如需提前测试发版前的新特性，可切换至先行版。"
           control={
             <div className={`${SETTINGS_CONTROL_LG} max-w-full`}>
               <Select

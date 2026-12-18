@@ -94,7 +94,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
                     ·
                   </span>
                   <ComposerPendingApprovalActions
-                    presentation="inline"
+                    presentation="composer"
                     requestId={approval.requestId}
                     disabled={!canOperateThread}
                     isResponding={respondingRequestIds.includes(approval.requestId)}

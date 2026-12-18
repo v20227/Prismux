@@ -67,7 +67,7 @@ vi.mock("~/state/device", async () => {
   const Effect = await import("effect/Effect");
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return {
-    deviceEnvironment: { list: "list", open: "open", close: "close" },
+    deviceEnvironment: { list: "list", open: "open", close: "close", shutdown: "shutdown" },
     deviceHostProbeAtom: Atom.family((environmentId: string) =>
       Atom.make(() => Effect.promise(() => mocks.list({ environmentId, input: {} }))),
     ),
@@ -84,6 +84,9 @@ vi.mock("~/state/use-atom-command", () => ({
         : command === "list"
           ? mocks.list
           : () => Promise.resolve({ _tag: "Success", value: {} }),
+}));
+vi.mock("~/state/entities", () => ({
+  useServerConfigs: () => new Map(),
 }));
 vi.mock("~/state/query", () => ({ formatEnvironmentQueryError: () => "Device failed" }));
 vi.mock("~/rightPanelStore", () => ({
@@ -232,5 +235,26 @@ describe("DevicePanel discovery warning", () => {
     currentState = withCause("second cause");
     await screen.rerender(devicePanel(threadA));
     await expect.element(screen.getByText(warning)).toBeVisible();
+  });
+});
+
+describe("DevicePanel AI booting state", () => {
+  it("stays in DeviceLoadingView while bootingDevices is active instead of falling back to stopped picker", async () => {
+    setup();
+    currentState = {
+      ...deviceState,
+      bootingDevices: [
+        {
+          ...phone,
+          threadId: threadA.threadId,
+        },
+      ],
+    };
+    await using screen = await render(devicePanel(threadA), { container });
+
+    expect(startButton()).toBeNull();
+    await expect
+      .element(screen.getByText("Starting emulator and waiting for system boot…"))
+      .toBeVisible();
   });
 });

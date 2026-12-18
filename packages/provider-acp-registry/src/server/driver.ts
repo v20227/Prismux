@@ -366,14 +366,14 @@ const makeAcpRegistryTextGeneration = (input: {
         return yield* new TextGenerationError({
           operation,
           detail:
-            "ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED: Gemini CLI via personal Google OAuth / AI Ultra requires an agentic tool loop and is locked for tool-disabled text generation. Configure GEMINI_API_KEY / Vertex API or select a standalone text generator API.",
+            "ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED (ERR_TITLE_GEN_GOOGLE_SUBSCRIPTION_BLOCKED): Gemini CLI via personal Google OAuth / AI Ultra requires an agentic tool loop and is locked for tool-disabled text generation. Configure GEMINI_API_KEY / Vertex API or select a standalone text generator API.",
         });
       }
       if (isAntigravityAcp && !(yield* isAntigravityWaiverSigned)) {
         return yield* new TextGenerationError({
           operation,
           detail:
-            "Antigravity automated text generation is locked by default (ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED). Sign the Subscription Risk Waiver and enable controlled Antigravity mode in Settings → Providers (/settings/providers#subscription-risk-waiver), or choose another text generation model.",
+            "Antigravity automated text generation is locked by default (ERR_SUBSCRIPTION_ORCHESTRATION_BLOCKED / ERR_TITLE_GEN_AGY_WAIVER_REQUIRED). Sign the Subscription Risk Waiver and enable controlled Antigravity mode in Settings → Providers (/settings/providers#subscription-risk-waiver), or choose another text generation model.",
         });
       }
 

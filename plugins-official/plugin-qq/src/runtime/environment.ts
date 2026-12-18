@@ -11,6 +11,7 @@ import type {
   WslDistroInfo,
 } from "./types.js";
 import { execWslBashScript, resolveNeutralWslCwd } from "./wslExec.js";
+import { execLinuxBashScript, type LinuxWorkdirName } from "./linuxHostExec.js";
 import { parseNeroNetStatusProbePayload } from "./winLaunch.js";
 
 const execFileAsync = promisify(execFile);
@@ -190,11 +191,13 @@ export async function listWslDistros(): Promise<{
   }
 }
 
-export function buildWslDependencyProbeScript(): string {
+export function buildWslDependencyProbeScript(
+  workdirName: LinuxWorkdirName = ".prismux-qq-wsl",
+): string {
   return [
     'NODE_BIN=""',
-    'if [ -n "${HOME:-}" ] && [ -x "$HOME/.prismux-qq-wsl/neronet/node" ]; then',
-    '  NODE_BIN="$HOME/.prismux-qq-wsl/neronet/node"',
+    `if [ -n "\${HOME:-}" ] && [ -x "$HOME/${workdirName}/neronet/node" ]; then`,
+    `  NODE_BIN="$HOME/${workdirName}/neronet/node"`,
     "elif command -v node >/dev/null 2>&1; then",
     "  NODE_BIN=$(command -v node)",
     "elif [ -x /usr/local/bin/node ]; then",
@@ -209,13 +212,35 @@ export function buildWslDependencyProbeScript(): string {
     "fi",
     'HAS_QQ=$([ -n "$QQ_BIN" ] && [ -z "$MISSING_QQ_LIBS" ] && echo 1 || echo 0)',
     "HAS_CAP=$( (command -v import >/dev/null 2>&1 || command -v xwd >/dev/null 2>&1 || command -v scrot >/dev/null 2>&1) && echo 1 || echo 0)",
-    'HAS_NN=$([ -n "${HOME:-}" ] && [ -f "$HOME/.prismux-qq-wsl/neronet/app/index.mjs" ] && echo 1 || echo 0)',
+    `HAS_NN=$([ -n "\${HOME:-}" ] && [ -f "$HOME/${workdirName}/neronet/app/index.mjs" ] && echo 1 || echo 0)`,
     'printf \'%s|%s|%s|%s|%s|%s\\n\' "$NODE_VER" "$HAS_XVFB" "$HAS_QQ" "$HAS_CAP" "$HAS_NN" "$MISSING_QQ_LIBS"',
   ].join("\n");
 }
 
+function parseLinuxDependencyProbeOutput(distro: string, stdout: string): WslDependencyReport {
+  const line = stdout.trim().split(/\r?\n/).pop() ?? "";
+  const [nodeVerRaw, xvfbRaw, qqRaw, capRaw, nnRaw, missingLibsRaw] = line.split("|");
+  const nodeVersion = nodeVerRaw && nodeVerRaw.trim().length > 0 ? nodeVerRaw.trim() : null;
+  const majorMatch = nodeVersion ? /^v(\d+)/.exec(nodeVersion) : null;
+  const hasNode24 = majorMatch !== null && Number.parseInt(majorMatch[1]!, 10) >= 24;
+  const linuxQqMissingLibs = (missingLibsRaw ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return {
+    distro,
+    hasNode24,
+    nodeVersion,
+    hasXvfb: xvfbRaw === "1",
+    hasLinuxQq: qqRaw === "1" && linuxQqMissingLibs.length === 0,
+    hasCaptureTool: capRaw === "1",
+    hasNeroNet: nnRaw === "1",
+    ...(linuxQqMissingLibs.length > 0 ? { linuxQqMissingLibs } : {}),
+  };
+}
+
 export async function inspectWslDistroDependencies(distro: string): Promise<WslDependencyReport> {
-  const probeCmd = buildWslDependencyProbeScript();
+  const probeCmd = buildWslDependencyProbeScript(".prismux-qq-wsl");
 
   try {
     const { stdout } = await execWslBashScript({
@@ -223,28 +248,43 @@ export async function inspectWslDistroDependencies(distro: string): Promise<WslD
       script: probeCmd,
       timeoutMs: 20_000,
     });
-    const line = stdout.trim().split(/\r?\n/).pop() ?? "";
-    const [nodeVerRaw, xvfbRaw, qqRaw, capRaw, nnRaw, missingLibsRaw] = line.split("|");
-    const nodeVersion = nodeVerRaw && nodeVerRaw.trim().length > 0 ? nodeVerRaw.trim() : null;
-    const majorMatch = nodeVersion ? /^v(\d+)/.exec(nodeVersion) : null;
-    const hasNode24 = majorMatch !== null && Number.parseInt(majorMatch[1]!, 10) >= 24;
-    const linuxQqMissingLibs = (missingLibsRaw ?? "")
-      .split(",")
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-    return {
-      distro,
-      hasNode24,
-      nodeVersion,
-      hasXvfb: xvfbRaw === "1",
-      hasLinuxQq: qqRaw === "1" && linuxQqMissingLibs.length === 0,
-      hasCaptureTool: capRaw === "1",
-      hasNeroNet: nnRaw === "1",
-      ...(linuxQqMissingLibs.length > 0 ? { linuxQqMissingLibs } : {}),
-    };
+    return parseLinuxDependencyProbeOutput(distro, stdout);
   } catch {
     return {
       distro,
+      hasNode24: false,
+      nodeVersion: null,
+      hasXvfb: false,
+      hasLinuxQq: false,
+      hasCaptureTool: false,
+      hasNeroNet: false,
+    };
+  }
+}
+
+export async function inspectLinuxNativeDependencies(): Promise<WslDependencyReport> {
+  if (process.platform !== "linux") {
+    return {
+      distro: "linux-native",
+      hasNode24: false,
+      nodeVersion: null,
+      hasXvfb: false,
+      hasLinuxQq: false,
+      hasCaptureTool: false,
+      hasNeroNet: false,
+    };
+  }
+  const probeCmd = buildWslDependencyProbeScript(".prismux-qq-linux");
+  try {
+    const { stdout } = await execLinuxBashScript({
+      transport: { kind: "native", workdirName: ".prismux-qq-linux" },
+      script: probeCmd,
+      timeoutMs: 15_000,
+    });
+    return parseLinuxDependencyProbeOutput("linux-native", stdout);
+  } catch {
+    return {
+      distro: "linux-native",
       hasNode24: false,
       nodeVersion: null,
       hasXvfb: false,
@@ -310,12 +350,19 @@ export async function buildQqEnvironmentReport(options: {
   neronetWinDir: string;
   customQqPath?: string;
   preferredWslDistro?: string;
+  platformOverride?: string;
+  linuxNativeInspector?: () => Promise<WslDependencyReport>;
 }): Promise<QqEnvironmentReport> {
-  const isWin = process.platform === "win32";
-  const [runningQqProcesses, wslInfo, registryQqExecutable] = await Promise.all([
+  const hostPlatform = options.platformOverride ?? process.platform;
+  const isWin = hostPlatform === "win32";
+  const isLinux = hostPlatform === "linux";
+  const [runningQqProcesses, wslInfo, registryQqExecutable, linuxNativeReport] = await Promise.all([
     isWin ? listRunningWindowsQqProcesses() : Promise.resolve([]),
     isWin ? listWslDistros() : Promise.resolve({ available: false, distros: [] }),
     isWin ? detectWindowsQqExecutableFromRegistry() : Promise.resolve(null),
+    isLinux
+      ? (options.linuxNativeInspector ?? inspectLinuxNativeDependencies)()
+      : Promise.resolve(null),
   ]);
 
   const windowsQqExecutable =
@@ -335,7 +382,7 @@ export async function buildQqEnvironmentReport(options: {
   const selectedWslReport = targetDistro ? await inspectWslDistroDependencies(targetDistro) : null;
 
   const winLocalBlockers: string[] = [];
-  if (!isWin) winLocalBlockers.push("当前系统非 Windows，请改用 Linux / WSL 模式");
+  if (!isWin) winLocalBlockers.push("当前系统非 Windows，推荐直接使用「外部 OneBot v11 接入」模式");
   if (isWin && !windowsQqExecutable && runningQqProcesses.length === 0) {
     winLocalBlockers.push("未检测到本机 Windows NTQQ 客户端");
   }
@@ -418,8 +465,55 @@ export async function buildQqEnvironmentReport(options: {
     blockers: wslBlockers,
   };
 
+  const linuxNativeBlockers: string[] = [];
+  if (!isLinux) {
+    linuxNativeBlockers.push("原生 Linux 无头托管模式仅用于 Linux 宿主机");
+  } else if (linuxNativeReport) {
+    if (!linuxNativeReport.hasLinuxQq) {
+      const missingLibs = linuxNativeReport.linuxQqMissingLibs ?? [];
+      linuxNativeBlockers.push(
+        missingLibs.length > 0
+          ? `本机 Linux QQ 缺少系统运行库（${missingLibs.join(", ")}）`
+          : "本机尚未安装 Linux 版官方 QQ",
+      );
+    }
+    if (!linuxNativeReport.hasXvfb || !linuxNativeReport.hasCaptureTool) {
+      linuxNativeBlockers.push("本机尚未安装 xvfb 或截图工具 (scrot / imagemagick)");
+    }
+    if (!linuxNativeReport.hasNeroNet) {
+      linuxNativeBlockers.push("本机尚未部署 NeroNet Linux 运行时");
+    }
+  }
+
+  const linuxNative: QqModeAvailability = {
+    mode: "linux-native",
+    available: isLinux,
+    readiness: !isLinux
+      ? "unavailable"
+      : linuxNativeBlockers.length === 0
+        ? "ready"
+        : "needs_setup",
+    summary: !isLinux
+      ? "仅限 Linux 宿主机"
+      : linuxNativeBlockers.length === 0
+        ? "Linux 原生无头托管环境就绪，支持 Xvfb 交互扫码与 127.0.0.1 直连"
+        : `检测到 Linux 宿主机，还需补齐 ${linuxNativeBlockers.length} 项依赖即可一键启动`,
+    blockers: linuxNativeBlockers,
+  };
+
+  const externalOneBot: QqModeAvailability = {
+    mode: "external-onebot",
+    available: true,
+    readiness: "ready",
+    summary:
+      isWin || isLinux
+        ? "全平台通用 · 免本机托管，直接连接已有 NapCatQQ / Lagrange.Core / 远端 OneBot v11 服务"
+        : "当前平台推荐 · 免本机 NeroNet 托管，直接连接 NapCatQQ (Docker) / Lagrange.Core 等 OneBot v11 服务",
+    blockers: [],
+  };
+
   return {
-    platform: process.platform,
+    platform: hostPlatform,
     checkedAt: Date.now(),
     nodeVersion: process.version,
     windowsQqExecutable,
@@ -429,10 +523,13 @@ export async function buildQqEnvironmentReport(options: {
     wslAvailable: wslInfo.available,
     wslDistros: wslInfo.distros,
     selectedWslReport,
+    linuxNativeReport,
     modes: {
       "win-local": winLocal,
       "win-isolated": winIsolated,
       "wsl-linux": wslLinux,
+      "linux-native": linuxNative,
+      "external-onebot": externalOneBot,
     },
   };
 }

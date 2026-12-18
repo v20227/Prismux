@@ -41,8 +41,13 @@ export function buildRuntimeInstructions(runtime: {
   readonly isSubagent?: boolean | undefined;
   /** False skips PR/issue linking on non-git projects. */
   readonly isGitProject?: boolean | undefined;
-  /** Adds the folder list of a multi-folder thread. */
-  readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
+  /** Adds the folder list of a multi-folder thread and optional managed artifact directory. */
+  readonly runtimePolicy?:
+    | Pick<
+        ProviderAdapterV2RuntimePolicy,
+        "cwd" | "workspace" | "interactionMode" | "managedArtifactRoots"
+      >
+    | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -62,11 +67,17 @@ export function buildRuntimeInstructions(runtime: {
   });
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
+  const artifactRoot = runtime.runtimePolicy?.managedArtifactRoots?.[0]?.trim();
+  const artifactHint =
+    artifactRoot && runtime.runtimePolicy?.interactionMode === "plan"
+      ? `<plan_artifact_dir>When saving implementation_plan.md or walkthrough.md in Plan Mode, prefer writing inside ${folderPath(artifactRoot)} so artifacts stay alongside this project workspace.</plan_artifact_dir>`
+      : "";
   return [
     runtimeInfo,
     ...(includeTaskProgress ? [TASK_PROGRESS_PANEL_INSTRUCTIONS] : []),
     ...(includePullRequestLinking ? [PULL_REQUEST_LINKING_INSTRUCTIONS] : []),
     ...(workspace === "" ? [] : [workspace]),
+    ...(artifactHint === "" ? [] : [artifactHint]),
   ].join("\n\n");
 }
 

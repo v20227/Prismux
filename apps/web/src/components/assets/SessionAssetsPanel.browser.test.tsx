@@ -237,7 +237,6 @@ describe("SessionAssetsPanel & Activity Bar (Chromium browser verification)", ()
     const actions = buildRightPanelActivityActions({
       order: DEFAULT_RIGHT_PANEL_ACTIVITY_ORDER,
       focusedSurfaceKind: "session-assets",
-      mobileSimulatorIdleActive: false,
       resolveMessage: m,
       locale: "zh",
       availability: {

@@ -509,6 +509,7 @@ export function mapRightPanelSurfaceKindToTabKind(
     case "file":
       return "files";
     case "session-assets":
+    case "plan":
     case "pull-requests":
     case "pull-request":
     case "pull-request-empty":

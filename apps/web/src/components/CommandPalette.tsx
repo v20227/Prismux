@@ -175,7 +175,6 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { getLatestThreadForProject, sortThreads } from "@prismux/client-runtime/state/thread-sort";
-import { effectiveSnoozed } from "@prismux/client-runtime/state/thread-settled";
 import {
   cn,
   getLocalFileManagerName,
@@ -837,11 +836,7 @@ function OpenCommandPaletteDialog(props: {
           ),
         )
       : null;
-    // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
-    const now = new Date().toISOString();
-    const openableThreads = threads.filter(
-      (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
-    );
+    const openableThreads = threads.filter((thread) => thread.settledOverride !== "settled");
     const latestThread = groupedProjectKeys
       ? (sortThreads(
           openableThreads.filter(

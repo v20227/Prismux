@@ -173,6 +173,14 @@ export const deviceHostProbeAtom = Atom.family((environmentId: EnvironmentId) =>
   ).pipe(Atom.withLabel(`device-host-probe:${environmentId}`)),
 );
 
+export const deviceBootstrapProbeAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    deviceEnvironment.bootstrapInspect
+      .run(get.registry, { environmentId, input: {} })
+      .pipe(Effect.ignore),
+  ).pipe(Atom.withLabel(`device-bootstrap-probe:${environmentId}`)),
+);
+
 export const NO_DEVICE_PROBE_ATOM = Atom.make(AsyncResult.initial<void, never>()).pipe(
   Atom.withLabel("device-host-probe:none"),
 );

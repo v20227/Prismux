@@ -17,12 +17,20 @@ import { type PendingApproval } from "../../session-logic";
 import { Badge } from "../ui/badge";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 
+export interface ComposerPendingApprovalSourceContext {
+  readonly kind: "subagent" | "side-chat";
+  readonly title: string;
+}
+
 export interface ComposerPendingApprovalCardProps {
   readonly approval: PendingApproval;
   readonly pendingCount: number;
   readonly isResponding: boolean;
   readonly canOperateThread: boolean;
   readonly isChiefWorkspace?: boolean;
+  readonly sourceContext?: ComposerPendingApprovalSourceContext | undefined;
+  readonly errorMessage?: string | null | undefined;
+  readonly className?: string | undefined;
   readonly onRespondToApproval: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -35,6 +43,9 @@ export const ComposerPendingApprovalCard = memo(function ComposerPendingApproval
   isResponding,
   canOperateThread,
   isChiefWorkspace = false,
+  sourceContext,
+  errorMessage,
+  className,
   onRespondToApproval,
 }: ComposerPendingApprovalCardProps) {
   const messages = useMessages();
@@ -56,9 +67,10 @@ export const ComposerPendingApprovalCard = memo(function ComposerPendingApproval
     <section
       data-composer-pending-approval-card="true"
       data-approval-guide-scope={guide.scope}
+      data-approval-source-kind={sourceContext?.kind}
       data-extreme-risk={guide.isExtremeHighRisk ? "1" : "0"}
-      aria-label={guide.titleZh}
-      className="flex flex-col gap-2 px-3.5 py-2.5 text-xs"
+      aria-label={sourceContext ? `${sourceContext.title} · ${guide.titleZh}` : guide.titleZh}
+      className={cn("flex flex-col gap-2 px-3.5 py-2.5 text-xs", className)}
     >
       {/* Top Action Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -70,6 +82,21 @@ export const ComposerPendingApprovalCard = memo(function ComposerPendingApproval
           ) : (
             <ShieldQuestionIcon className="size-4 shrink-0 text-warning" aria-hidden="true" />
           )}
+          {sourceContext ? (
+            <span
+              data-approval-source-badge="true"
+              style={{
+                borderColor:
+                  "var(--pmx-accent-border, color-mix(in srgb, var(--primary) 32%, transparent))",
+                backgroundColor:
+                  "var(--pmx-accent-soft, color-mix(in srgb, var(--primary) 12%, transparent))",
+                color: "var(--pmx-accent-text, var(--primary))",
+              }}
+              className="inline-flex max-w-48 shrink-0 items-center truncate rounded-full border px-2 py-0.5 text-3xs leading-none font-medium"
+            >
+              {sourceContext.kind === "side-chat" ? "旁路提问" : "子代理"} · {sourceContext.title}
+            </span>
+          ) : null}
           <span className="font-semibold text-foreground">{guide.titleZh}</span>
           <Badge variant={isDanger ? "error" : isInfo ? "info" : "warning"} size="sm">
             {guide.levelLabelZh}
@@ -195,7 +222,15 @@ export const ComposerPendingApprovalCard = memo(function ComposerPendingApproval
 
       {approval.responseCapability !== "live" ? (
         <p className="text-[11px] text-warning">
-          底层代理进程已离线，请中断或重启会话后再响应此审批。
+          {sourceContext
+            ? "子会话底层代理进程已离线，请中断或重启该子会话后再响应此审批。"
+            : "底层代理进程已离线，请中断或重启会话后再响应此审批。"}
+        </p>
+      ) : null}
+
+      {errorMessage ? (
+        <p role="alert" className="text-2xs text-destructive">
+          {errorMessage}
         </p>
       ) : null}
     </section>

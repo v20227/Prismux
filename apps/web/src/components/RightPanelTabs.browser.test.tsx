@@ -291,4 +291,26 @@ describe("device tab rename", () => {
     await userEvent.keyboard("{Enter}");
     expect(onRenameDevice).toHaveBeenCalledExactlyOnceWith(DEVICE_SURFACE.id, "日本語");
   });
+
+  it("closes a sidebar tab cleanly on middle-button press/release without double-closing on auxclick", async () => {
+    const onCloseSurface = vi.fn();
+    const props = panel(DEVICE_SURFACE).props as RightPanelTabsProps;
+    await using screen = await render(
+      <RightPanelTabs {...props} surfaces={[DEVICE_SURFACE]} onCloseSurface={onCloseSurface}>
+        {null}
+      </RightPanelTabs>,
+    );
+    const tabButton = screen.getByRole("button", { name: "Phone", exact: true }).element();
+    tabButton.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 }),
+    );
+    tabButton.dispatchEvent(
+      new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 1 }),
+    );
+    tabButton.dispatchEvent(
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+    expect(onCloseSurface).toHaveBeenCalledTimes(1);
+    expect(onCloseSurface).toHaveBeenCalledWith(DEVICE_SURFACE);
+  });
 });

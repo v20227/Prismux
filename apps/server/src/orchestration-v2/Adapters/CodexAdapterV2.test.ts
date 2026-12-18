@@ -4381,7 +4381,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.runtime.compactThread!(
         makeCodexTestTurnInput({
           threadId: harness.threadId,
-          providerThread: harness.providerThread,
+          providerThread: {
+            ...harness.providerThread,
+            contextUsage: { usedTokens: 140_000, maxTokens: 200_000 },
+          },
           now: yield* DateTime.now,
           attemptId: RunAttemptId.make("compact-attempt"),
           text: "/compact",
@@ -4398,6 +4401,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ["running", "completed"],
       );
       assert.equal(items[0]?.id, items[1]?.id);
+      const clearedThreadUpdates = harness.events.flatMap((event) =>
+        event.type === "provider_thread.updated" && event.providerThread.contextUsage === null
+          ? [event.providerThread]
+          : [],
+      );
+      assert.isAbove(clearedThreadUpdates.length, 0);
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
     }).pipe(
       Effect.provide(
@@ -4409,6 +4418,247 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ),
     ),
+  );
+
+  it("parses Codex /review slash command arguments into app-server review targets", () => {
+    assert.deepEqual(CodexAdapterV2.parseCodexReviewCommand({ text: "/review" }), {
+      ok: true,
+      target: { type: "uncommittedChanges" },
+    });
+    assert.deepEqual(
+      CodexAdapterV2.parseCodexReviewCommand({ text: "  /REVIEW --uncommitted  " }),
+      {
+        ok: true,
+        target: { type: "uncommittedChanges" },
+      },
+    );
+    assert.deepEqual(CodexAdapterV2.parseCodexReviewCommand({ text: "/review --base main" }), {
+      ok: true,
+      target: { type: "baseBranch", branch: "main" },
+    });
+    assert.deepEqual(CodexAdapterV2.parseCodexReviewCommand({ text: "/review -b origin/main" }), {
+      ok: true,
+      target: { type: "baseBranch", branch: "origin/main" },
+    });
+    assert.deepEqual(
+      CodexAdapterV2.parseCodexReviewCommand({ text: "/review --base=release/1.0" }),
+      {
+        ok: true,
+        target: { type: "baseBranch", branch: "release/1.0" },
+      },
+    );
+    assert.deepEqual(
+      CodexAdapterV2.parseCodexReviewCommand({ text: "/review --commit abc1234 Fix auth race" }),
+      {
+        ok: true,
+        target: { type: "commit", sha: "abc1234", title: "Fix auth race" },
+      },
+    );
+    assert.deepEqual(
+      CodexAdapterV2.parseCodexReviewCommand({ text: "/review --commit=deadbeef" }),
+      {
+        ok: true,
+        target: { type: "commit", sha: "deadbeef" },
+      },
+    );
+    assert.deepEqual(
+      CodexAdapterV2.parseCodexReviewCommand({ text: "/review Check SQL injection risks" }),
+      {
+        ok: true,
+        target: { type: "custom", instructions: "Check SQL injection risks" },
+      },
+    );
+    const missingBase = CodexAdapterV2.parseCodexReviewCommand({ text: "/review --base" });
+    assert.isNotNull(missingBase);
+    assert.equal(missingBase?.ok, false);
+    const missingCommit = CodexAdapterV2.parseCodexReviewCommand({ text: "/review --commit   " });
+    assert.isNotNull(missingCommit);
+    assert.equal(missingCommit?.ok, false);
+    const withAttachment = CodexAdapterV2.parseCodexReviewCommand({
+      text: "/review",
+      attachments: [{ id: "att-1" }],
+    });
+    assert.isNotNull(withAttachment);
+    assert.equal(withAttachment?.ok, false);
+    assert.isNull(CodexAdapterV2.parseCodexReviewCommand({ text: "/review-notes" }));
+    assert.isNull(CodexAdapterV2.parseCodexReviewCommand({ text: "please review this" }));
+  });
+
+  it.effect("routes /review to Codex native review/start and projects exitedReviewMode once", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "review-thread";
+      const nativeTurnId = "review-turn";
+      const reviewBody = "## Review findings\n- No blocking issues found.";
+      const transcript = makeCodexReplayTranscript({
+        scenario: "native-review",
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "unused" }).slice(0, 5),
+          {
+            type: "expect_outbound",
+            label: "review-start",
+            frame: {
+              id: 3,
+              method: "review/start",
+              params: {
+                threadId: nativeThreadId,
+                delivery: "inline",
+                target: { type: "baseBranch", branch: "main" },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "review-start",
+            frame: {
+              id: 3,
+              result: {
+                reviewThreadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "start",
+            frame: {
+              method: "turn/started",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "entered-review",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "enteredReviewMode", id: "review-enter", review: "base: main" },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "exited-review",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "exitedReviewMode", id: "review-exit", review: reviewBody },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "complete",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript);
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("review-attempt"),
+          text: "/review --base main",
+        }),
+      );
+      yield* harness.firstTerminal;
+      const assistantMessages = harness.events.flatMap((event) =>
+        event.type === "message.updated" && event.message.role === "assistant"
+          ? [event.message.text]
+          : [],
+      );
+      assert.deepEqual(assistantMessages, [reviewBody]);
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
+    "surfaces a clear upgrade message when Codex app-server rejects review/start with -32601",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "review-unsupported-thread";
+        const nativeTurnId = "review-unsupported-turn";
+        const transcript = makeCodexReplayTranscript({
+          scenario: "native-review-unsupported",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "unused" }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "review-start",
+              frame: {
+                id: 3,
+                method: "review/start",
+                params: {
+                  threadId: nativeThreadId,
+                  delivery: "inline",
+                  target: { type: "uncommittedChanges" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "review-start-unsupported",
+              frame: {
+                id: 3,
+                error: { code: -32601, message: "Method not found: review/start" },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        const exit = yield* Effect.exit(
+          harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("review-unsupported-attempt"),
+              text: "/review",
+            }),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(exit));
+        const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+        assert.instanceOf(failure, ProviderAdapter.ProviderAdapterTurnStartError);
+        const cause = (failure as ProviderAdapter.ProviderAdapterTurnStartError).cause;
+        assert.instanceOf(cause, ProviderAdapter.ProviderAdapterProtocolError);
+        assert.include(
+          (cause as ProviderAdapter.ProviderAdapterProtocolError).detail,
+          "review/start",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect.each([

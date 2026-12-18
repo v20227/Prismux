@@ -453,3 +453,36 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
 });
+
+it("never pins Windows completion notifications with requireInteraction and auto-closes them after fixed lifetime", async () => {
+  await using app = setup();
+  using _timers = fakeTimers();
+  const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  try {
+    state.mode = "notifications";
+    app.start();
+    state.shells.set(
+      "one",
+      shell({
+        latestTurn: {
+          turnId: "turn",
+          state: "completed",
+          completedAt: "2026-09-13T07:00:01.000Z",
+        },
+      }),
+    );
+
+    const notification = TestNotification.sent[0];
+    expect(notification).toBeDefined();
+    expect(notification!.options.requireInteraction).toBe(false);
+    expect(notification!.close).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(7_999);
+    expect(notification!.close).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(notification!.close).toHaveBeenCalledTimes(1);
+  } finally {
+    platformSpy.mockRestore();
+  }
+});

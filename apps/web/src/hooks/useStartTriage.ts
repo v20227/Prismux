@@ -58,7 +58,6 @@ export function useStartTriage() {
             command: TRIAGE_CLI_COMMAND,
           }),
         ),
-        timeout: 0,
         actionProps: {
           children: m(msg("Copy command")),
           onClick: () => void copyTriageCliCommand(),
@@ -105,7 +104,6 @@ export function useStartTriage() {
       pendingToastId = toastManager.add({
         type: "loading",
         title: m(msg("Starting triage…")),
-        timeout: 0,
       });
     }, 400);
     await openTriageDraft(

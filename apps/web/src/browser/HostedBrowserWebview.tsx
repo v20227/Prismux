@@ -1,24 +1,13 @@
 import type {
   DesktopPreviewColorScheme,
+  PreviewControlOwner,
   PreviewViewportSetting,
   ScopedThreadRef,
 } from "@prismux/core-contracts";
-import {
-  findPreviewViewportPreset,
-  resolvePreviewDeviceEmulation,
-  type PreviewViewportBezelStyle,
-} from "@prismux/core-shared/previewViewport";
 import { useShallow } from "zustand/react/shallow";
-import {
-  type ReactNode,
-  useEffect,
-  useEffectEvent,
-  useInsertionEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
+import { AgentControlOverlay } from "~/components/AgentControlOverlay";
 import { previewBridge } from "~/components/preview/previewBridge";
 import {
   preventThumbButtonFocus,
@@ -26,9 +15,7 @@ import {
 } from "~/components/preview/thumbButtons";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
-import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn, isMacPlatform } from "~/lib/utils";
-import { useRightPanelStore } from "~/rightPanelStore";
 
 import {
   resolveBrowserSurfacePanelRect,
@@ -37,7 +24,6 @@ import {
 } from "./browserSurfaceStore";
 import { useActiveBrowserRecordingTabIds } from "./browserRecording";
 import {
-  BROWSER_DEVICE_TOOLBAR_HEIGHT,
   browserViewportSettingKey,
   resolveBrowserViewportLayout,
   resolveBrowserViewportTransform,
@@ -71,28 +57,6 @@ declare global {
   }
 }
 
-const PHONE_BEZEL_STORAGE_KEY = "prismux.phoneSimulator.bezel.v1";
-
-export function loadPhoneBezelEnabled(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const raw = window.localStorage.getItem(PHONE_BEZEL_STORAGE_KEY);
-    if (raw === "false") return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-export function savePhoneBezelEnabled(enabled: boolean): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(PHONE_BEZEL_STORAGE_KEY, enabled ? "true" : "false");
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
 /**
  * Defense-in-depth viewport clamp ensuring the fixed preview wrapper NEVER overlaps
  * the bottom 20px Prismux status bar (`[data-prismux-status-bar="true"]`).
@@ -116,125 +80,10 @@ export function clampBrowserRectAboveStatusBar(
   };
 }
 
-export interface PhoneBezelChassisLayout {
-  readonly frameX: number;
-  readonly frameY: number;
-  readonly frameWidth: number;
-  readonly frameHeight: number;
-  readonly borderWidth: number;
-  readonly borderRadius: number;
-  readonly innerRadius: number;
-  readonly topChromeHeight: number;
-  readonly bottomChromeHeight: number;
-  readonly leftChromeWidth: number;
-  readonly screenX: number;
-  readonly screenY: number;
-  readonly screenWidth: number;
-  readonly screenHeight: number;
-  readonly viewportScale: number;
-  readonly isLandscape: boolean;
-}
-
-const PHONE_BEZEL_BORDER_PX = 9;
-const PHONE_BEZEL_STAGE_MARGIN_X = 12;
-const PHONE_BEZEL_STAGE_MARGIN_TOP = 8;
-const PHONE_BEZEL_STAGE_MARGIN_BOTTOM = 10;
-
-/**
- * Computes an inside-fit chassis box for the Phone Simulator bezel so the entire physical
- * phone frame (border, hardware buttons, top status bar / Dynamic Island, webview screen,
- * and bottom Home Indicator) fits strictly INSIDE `[toolbarHeight + marginTop, container.height - marginBottom]`
- * with ZERO negative margins, ZERO toolbar collision, and ZERO bottom status bar overlap.
- */
-export function resolvePhoneBezelChassisLayout(
-  container: { readonly width: number; readonly height: number },
-  setting: Exclude<PreviewViewportSetting, { readonly _tag: "fill" }>,
-  zoomFactor: number,
-  bezelStyle: PreviewViewportBezelStyle,
-  toolbarHeight = BROWSER_DEVICE_TOOLBAR_HEIGHT,
-): PhoneBezelChassisLayout {
-  const containerW = Math.max(120, Math.floor(container.width));
-  const containerH = Math.max(160, Math.floor(container.height));
-  const isLandscape = setting.width > setting.height;
-  const isTablet = bezelStyle === "tablet" || bezelStyle === "foldable";
-  const isClassic = bezelStyle === "classic-chin";
-  const borderWidth = PHONE_BEZEL_BORDER_PX;
-  const topChromeHeight = isLandscape ? 0 : 22;
-  const bottomChromeHeight = isLandscape ? 12 : isClassic ? 22 : 14;
-  const leftChromeWidth = isLandscape && !isTablet ? 18 : 0;
-
-  const availFrameW = Math.max(80, containerW - PHONE_BEZEL_STAGE_MARGIN_X * 2);
-  const availFrameH = Math.max(
-    80,
-    containerH - toolbarHeight - PHONE_BEZEL_STAGE_MARGIN_TOP - PHONE_BEZEL_STAGE_MARGIN_BOTTOM,
-  );
-  const availScreenW = Math.max(40, availFrameW - borderWidth * 2 - leftChromeWidth);
-  const availScreenH = Math.max(
-    40,
-    availFrameH - borderWidth * 2 - topChromeHeight - bottomChromeHeight,
-  );
-
-  const normalizedZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
-  const renderedW = setting.width * normalizedZoom;
-  const renderedH = setting.height * normalizedZoom;
-  const viewportScale = Math.min(1, availScreenW / renderedW, availScreenH / renderedH);
-  const screenWidth = Math.max(1, Math.floor(renderedW * viewportScale));
-  const screenHeight = Math.max(1, Math.floor(renderedH * viewportScale));
-
-  const frameWidth = screenWidth + leftChromeWidth + borderWidth * 2;
-  const frameHeight = screenHeight + topChromeHeight + bottomChromeHeight + borderWidth * 2;
-  const frameX = Math.max(PHONE_BEZEL_STAGE_MARGIN_X, Math.round((containerW - frameWidth) / 2));
-  const frameY =
-    toolbarHeight +
-    PHONE_BEZEL_STAGE_MARGIN_TOP +
-    Math.max(0, Math.floor((availFrameH - frameHeight) / 2));
-
-  const baseRadius = isClassic ? 26 : isTablet ? 20 : 32;
-  const borderRadius = Math.max(
-    12,
-    Math.round(baseRadius * Math.min(1, Math.max(0.65, viewportScale))),
-  );
-  const innerRadius = Math.max(4, borderRadius - borderWidth);
-
-  return {
-    frameX,
-    frameY,
-    frameWidth,
-    frameHeight,
-    borderWidth,
-    borderRadius,
-    innerRadius,
-    topChromeHeight,
-    bottomChromeHeight,
-    leftChromeWidth,
-    screenX: frameX + borderWidth + leftChromeWidth,
-    screenY: frameY + borderWidth + topChromeHeight,
-    screenWidth,
-    screenHeight,
-    viewportScale,
-    isLandscape,
-  };
-}
-
-/**
- * Resolves the `<webview>` element's CSS box & transform using Electron 44 probe-verified scaling:
- * - Electron 44 OOPIF `<webview>` honors `Emulation.setDeviceMetricsOverride({ width, height, deviceScaleFactor, mobile })`
- *   as the guest layout viewport, but ignores CDP `scale` for visual shrinking into a narrower slot.
- * - Therefore CDP always keeps `scale: 1`, while `<webview>` keeps its exact logical viewport box
- *   (`logicalWidth × logicalHeight`, guarded with `minWidth`/`maxWidth: "none"` so flex ancestors never
- *   squash it) and scales visually via CSS `transform: scale(fitScale)` with `transformOrigin: "top left"`
- *   inside the `overflow-hidden` bezel screen slot (`viewportWidth × viewportHeight`).
- * - Computing `fitScale = Math.min(1, viewportWidth / logicalWidth, viewportHeight / logicalHeight)`
- *   guarantees `logicalWidth * fitScale <= viewportWidth` and `logicalHeight * fitScale <= viewportHeight`,
- *   preventing even 1px subpixel floor-rounding clipping on both right and bottom edges.
- */
 export function resolveHostedWebviewRenderStyle(input: {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly viewportScale: number;
-  readonly logicalWidth?: number | null;
-  readonly logicalHeight?: number | null;
-  readonly cdpEmulationActive: boolean;
   readonly fullDetail: boolean;
 }): {
   readonly width: number;
@@ -248,34 +97,6 @@ export function resolveHostedWebviewRenderStyle(input: {
 } {
   const safeScale =
     Number.isFinite(input.viewportScale) && input.viewportScale > 0 ? input.viewportScale : 1;
-  const hasExplicitLogical =
-    typeof input.logicalWidth === "number" &&
-    Number.isFinite(input.logicalWidth) &&
-    input.logicalWidth > 0 &&
-    typeof input.logicalHeight === "number" &&
-    Number.isFinite(input.logicalHeight) &&
-    input.logicalHeight > 0;
-
-  if (input.cdpEmulationActive && hasExplicitLogical) {
-    const logicalWidth = input.logicalWidth!;
-    const logicalHeight = input.logicalHeight!;
-    const fitScale = Math.min(
-      1,
-      input.viewportWidth / logicalWidth,
-      input.viewportHeight / logicalHeight,
-    );
-    return {
-      width: logicalWidth,
-      height: logicalHeight,
-      minWidth: logicalWidth,
-      maxWidth: "none",
-      minHeight: logicalHeight,
-      maxHeight: "none",
-      transform: resolveBrowserViewportTransform(fitScale, input.fullDetail),
-      transformOrigin: "top left",
-    };
-  }
-
   const width = input.viewportWidth / safeScale;
   const height = input.viewportHeight / safeScale;
   return {
@@ -290,173 +111,6 @@ export function resolveHostedWebviewRenderStyle(input: {
   };
 }
 
-export function PhoneBezelChassis(props: {
-  readonly bezelStyle: PreviewViewportBezelStyle;
-  readonly colorScheme: DesktopPreviewColorScheme;
-  readonly label: string;
-  readonly layout: PhoneBezelChassisLayout;
-  readonly interactive?: boolean;
-  readonly children?: ReactNode;
-}) {
-  const { bezelStyle, colorScheme, label, layout, interactive = false, children } = props;
-  const isClassic = bezelStyle === "classic-chin";
-  const isLightChrome = colorScheme === "light";
-  const statusToneClass = isLightChrome
-    ? "bg-white text-neutral-900"
-    : "bg-neutral-950 text-neutral-100";
-
-  return (
-    <div
-      data-testid="prismux-phone-bezel-frame"
-      data-bezel-style={bezelStyle}
-      data-orientation={layout.isLandscape ? "landscape" : "portrait"}
-      className={cn(
-        "absolute z-10 box-border flex flex-col bg-[#181a1f] transition-[left,top,width,height,border-radius] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-        !interactive && "pointer-events-none",
-      )}
-      style={{
-        left: layout.frameX,
-        top: layout.frameY,
-        width: layout.frameWidth,
-        height: layout.frameHeight,
-        borderRadius: layout.borderRadius,
-        border: `${layout.borderWidth}px solid #181a1f`,
-        boxShadow:
-          "0 0 0 1px rgba(255,255,255,0.20), 0 10px 26px rgba(0,0,0,0.40), inset 0 0 0 1px rgba(255,255,255,0.08)",
-      }}
-    >
-      {/* Side hardware buttons sit cleanly within the 12px horizontal stage margin */}
-      {!layout.isLandscape ? (
-        <>
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-14 -left-[12px] h-6 w-[3px] rounded-l-sm bg-neutral-500/80"
-          />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-23 -left-[12px] h-9 w-[3px] rounded-l-sm bg-neutral-500/80"
-          />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-19 -right-[12px] h-11 w-[3px] rounded-r-sm bg-neutral-500/80"
-          />
-        </>
-      ) : (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-[12px] left-16 h-[3px] w-11 rounded-t-sm bg-neutral-500/80"
-        />
-      )}
-
-      {/* Inner clipped glass display stack (status bar + viewport screen + home indicator) */}
-      <div
-        className={cn(
-          "relative flex min-h-0 flex-1 overflow-hidden",
-          layout.isLandscape ? "flex-row" : "flex-col",
-          isLightChrome ? "bg-white" : "bg-neutral-950",
-        )}
-        style={{ borderRadius: layout.innerRadius }}
-      >
-        {/* Portrait top status bar & camera cutout (sits ABOVE the webview screen — zero occlusion) */}
-        {!layout.isLandscape && layout.topChromeHeight > 0 ? (
-          <div
-            aria-hidden="true"
-            className={cn(
-              "flex shrink-0 select-none items-center justify-between px-3 text-[10px] font-semibold tabular-nums",
-              statusToneClass,
-            )}
-            style={{ height: layout.topChromeHeight }}
-          >
-            <span>9:41</span>
-
-            {bezelStyle === "dynamic-island" ? (
-              <span className="flex h-3.5 w-16 items-center justify-end rounded-full bg-neutral-950 px-1.5 shadow-inner ring-1 ring-white/15">
-                <span className="size-1.5 rounded-full bg-sky-900/90 ring-1 ring-sky-400/35" />
-              </span>
-            ) : bezelStyle === "notch" ? (
-              <span className="h-3.5 w-20 rounded-b-lg bg-neutral-950" />
-            ) : bezelStyle === "punch-hole" ? (
-              <span className="size-2.5 rounded-full bg-neutral-950 ring-1 ring-white/20" />
-            ) : bezelStyle === "classic-chin" ? (
-              <span className="h-1 w-10 rounded-full bg-neutral-600" />
-            ) : (
-              <span className="text-[9px] font-medium opacity-75">{label}</span>
-            )}
-
-            <span className="inline-flex items-center gap-1">
-              <svg viewBox="0 0 16 10" className="h-2.5 w-3.5 fill-current">
-                <rect x="0" y="6" width="2.4" height="4" rx="0.6" />
-                <rect x="3.4" y="4.2" width="2.4" height="5.8" rx="0.6" />
-                <rect x="6.8" y="2.2" width="2.4" height="7.8" rx="0.6" />
-                <rect x="10.2" y="0.4" width="2.4" height="9.6" rx="0.6" />
-              </svg>
-              <span className="inline-flex h-2.5 w-4.5 items-center rounded-[3px] border border-current p-[1px]">
-                <span className="h-full w-3 rounded-[1px] bg-current" />
-              </span>
-            </span>
-          </div>
-        ) : null}
-
-        {/* Landscape left camera cutout strip */}
-        {layout.isLandscape && layout.leftChromeWidth > 0 ? (
-          <div
-            aria-hidden="true"
-            className={cn("flex shrink-0 items-center justify-center", statusToneClass)}
-            style={{ width: layout.leftChromeWidth }}
-          >
-            {bezelStyle === "dynamic-island" || bezelStyle === "notch" ? (
-              <span className="h-14 w-3 rounded-full bg-neutral-950 ring-1 ring-white/15" />
-            ) : bezelStyle === "punch-hole" ? (
-              <span className="size-2.5 rounded-full bg-neutral-950 ring-1 ring-white/20" />
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Main display area (contains webview or blank start guide) */}
-        <div
-          className={cn(
-            "relative flex min-h-0 flex-1 flex-col overflow-hidden",
-            layout.isLandscape && "min-w-0",
-          )}
-        >
-          <div
-            className="relative shrink-0 overflow-hidden"
-            style={{ width: layout.screenWidth, height: layout.screenHeight }}
-          >
-            {children}
-          </div>
-
-          {/* Bottom Home Indicator / Classic Touch ID (sits cleanly BELOW the screen) */}
-          {layout.bottomChromeHeight > 0 ? (
-            <div
-              aria-hidden="true"
-              className={cn("flex shrink-0 items-center justify-center", statusToneClass)}
-              style={{ height: layout.bottomChromeHeight }}
-            >
-              {isClassic ? (
-                <span className="size-4 rounded-full border border-neutral-500/80 bg-neutral-900/90" />
-              ) : (
-                <span className="h-1 w-24 rounded-full bg-neutral-400/85" />
-              )}
-            </div>
-          ) : null}
-        </div>
-
-        {/* Foldable subtle center hinge crease shimmer */}
-        {bezelStyle === "foldable" ? (
-          <span
-            aria-hidden="true"
-            className={cn(
-              "pointer-events-none absolute bg-gradient-to-r from-transparent via-white/18 to-transparent",
-              layout.isLandscape ? "inset-x-0 top-1/2 h-px" : "inset-y-0 left-1/2 w-px",
-            )}
-          />
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 export function HostedBrowserWebview(props: {
   readonly threadRef: ScopedThreadRef;
   readonly tabId: string;
@@ -467,6 +121,11 @@ export function HostedBrowserWebview(props: {
   /** Fixed for the tab lifetime; Electron reads partition before guest attachment. */
   readonly profileId: string | undefined;
   readonly zoomFactor: number;
+  readonly controlOwner?: PreviewControlOwner | undefined;
+  readonly controlAgentName?: string | undefined;
+  readonly controlAction?: string | undefined;
+  readonly onTakeOver?: (() => void) | undefined;
+  readonly onReturnToAgent?: (() => void) | undefined;
   readonly serverDriven?: boolean;
   readonly serverRendering?: {
     readonly colorScheme: DesktopPreviewColorScheme;
@@ -493,26 +152,6 @@ export function HostedBrowserWebview(props: {
   const webviewRef = useRef<ElectronWebview | null>(null);
   const crashRecoveryRef = useRef<WebviewCrashRecoveryState>(INITIAL_WEBVIEW_CRASH_RECOVERY_STATE);
   const [aspectRatioLocked, setAspectRatioLocked] = useState(false);
-  const storeBezelEnabled = useRightPanelStore((state) => state.mobileSimulatorBezelEnabled);
-  const setStoreBezelEnabled = useRightPanelStore((state) => state.setMobileSimulatorBezelEnabled);
-  const storeColorScheme = useRightPanelStore((state) => state.mobileSimulatorColorScheme);
-  const setStoreColorScheme = useRightPanelStore((state) => state.setMobileSimulatorColorScheme);
-  const [bezelEnabled, setBezelEnabledState] = useState<boolean>(
-    () => loadPhoneBezelEnabled() && storeBezelEnabled,
-  );
-  const [emulatedColorScheme, setEmulatedColorSchemeState] = useState<DesktopPreviewColorScheme>(
-    () => serverRendering?.colorScheme ?? storeColorScheme,
-  );
-  const mobileSimulatorLaunchSeq = useRightPanelStore((state) => state.mobileSimulatorLaunchSeq);
-  const handleBezelEnabledChange = (enabled: boolean) => {
-    setBezelEnabledState(enabled);
-    setStoreBezelEnabled(enabled);
-    savePhoneBezelEnabled(enabled);
-  };
-  const handleColorSchemeChange = (scheme: DesktopPreviewColorScheme) => {
-    setEmulatedColorSchemeState(scheme);
-    setStoreColorScheme(scheme);
-  };
   const presentation = useBrowserSurfaceStore(
     useShallow((state) => {
       const current = state.byTabId[runtimeTabId];
@@ -578,8 +217,6 @@ export function HostedBrowserWebview(props: {
     webviewRef.current = node as ElectronWebview | null;
   };
 
-  const syncDeviceEmulationRef = useRef<() => void>(() => {});
-
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- registers the webview's webContents with the desktop bridge and listens for crashes and focus
   useEffect(() => {
     const webview = webviewRef.current;
@@ -601,15 +238,9 @@ export function HostedBrowserWebview(props: {
             await bridge.registerWebview(runtimeTabId, webContentsId);
             registeredWebContentsId = webContentsId;
             withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, reportedShown()));
-            // Replay current CDP mobile emulation right after guest webContents attaches.
-            syncDeviceEmulationRef.current();
           }
         } catch {}
       })();
-    };
-    const replayEmulation = () => {
-      if (disposed) return;
-      syncDeviceEmulationRef.current();
     };
     const recoverGuest = () => {
       if (disposed || recoveryTimeout !== null) return;
@@ -643,8 +274,6 @@ export function HostedBrowserWebview(props: {
     });
     webview.addEventListener("did-attach", register);
     webview.addEventListener("dom-ready", register);
-    webview.addEventListener("did-finish-load", replayEmulation);
-    webview.addEventListener("did-navigate", replayEmulation);
     webview.addEventListener("render-process-gone", recoverGuest);
     webview.addEventListener("focus", dismissHostPopups);
     webview.addEventListener("ipc-message", guestPointerDown);
@@ -655,8 +284,6 @@ export function HostedBrowserWebview(props: {
       unsubscribeState();
       webview.removeEventListener("did-attach", register);
       webview.removeEventListener("dom-ready", register);
-      webview.removeEventListener("did-finish-load", replayEmulation);
-      webview.removeEventListener("did-navigate", replayEmulation);
       webview.removeEventListener("render-process-gone", recoverGuest);
       webview.removeEventListener("focus", dismissHostPopups);
       webview.removeEventListener("ipc-message", guestPointerDown);
@@ -736,104 +363,10 @@ export function HostedBrowserWebview(props: {
     presentation.fitSourceContent && lastRect
       ? resolveFittedBrowserViewport(viewport, presentation.fittedSourceContent, layoutZoomFactor)
       : null;
-  const baseLayout =
+  const layout =
     fittedSourceViewport && lastRect
       ? resolveBrowserViewportLayout(lastRect, fittedSourceViewport, layoutZoomFactor)
       : viewportLayout;
-
-  const activePreset =
-    effectiveViewport._tag === "preset"
-      ? (findPreviewViewportPreset(effectiveViewport.presetId) ?? null)
-      : null;
-  const showPhoneBezel = Boolean(
-    active &&
-    bezelEnabled &&
-    activePreset &&
-    activePreset.bezelStyle !== "none" &&
-    effectiveViewport._tag !== "fill" &&
-    !fittedSourceViewport,
-  );
-  const bezelLayout =
-    showPhoneBezel && activePreset && effectiveViewport._tag !== "fill"
-      ? resolvePhoneBezelChassisLayout(
-          containerSize,
-          effectiveViewport,
-          layoutZoomFactor,
-          activePreset.bezelStyle,
-        )
-      : null;
-  const layout = bezelLayout
-    ? {
-        canvasWidth: baseLayout.canvasWidth,
-        canvasHeight: baseLayout.canvasHeight,
-        viewportX: bezelLayout.screenX,
-        viewportY: bezelLayout.screenY,
-        viewportWidth: bezelLayout.screenWidth,
-        viewportHeight: bezelLayout.screenHeight,
-        viewportScale: bezelLayout.viewportScale,
-        fillsPanel: false,
-      }
-    : baseLayout;
-
-  // Consume one-click "手机模拟器" launch intent (including any preset/rotation customized on blank stage).
-  const applyPendingMobileSimulator = useEffectEvent(() => {
-    if (!active) return;
-    const store = useRightPanelStore.getState();
-    const nextViewport = store.consumeMobileSimulatorSetting();
-    if (!nextViewport) return;
-    handleBezelEnabledChange(store.mobileSimulatorBezelEnabled);
-    if (serverColorScheme === undefined) {
-      setEmulatedColorSchemeState(store.mobileSimulatorColorScheme);
-    }
-    store.setMobileSimulatorIdleActive(false);
-    void commitViewportChange(nextViewport).catch(() => undefined);
-  });
-
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- applies pending mobile simulator launch intent when the preview webview becomes active
-  useEffect(() => {
-    applyPendingMobileSimulator();
-  }, [active, mobileSimulatorLaunchSeq, runtimeTabId]);
-
-  // Keep CDP Emulation.setDeviceMetricsOverride scale fixed at 1: Electron 44 OOPIF <webview>
-  // ignores CDP scale for visual shrinking, so CSS transform: scale(fitScale) handles visual fit.
-  const currentDeviceEmulation = resolvePreviewDeviceEmulation(
-    effectiveViewport,
-    emulatedColorScheme,
-    1,
-  );
-  const cdpEmulationActive = Boolean(currentDeviceEmulation?.enabled);
-
-  const syncDeviceEmulation = useStableCallback(() => {
-    const bridge = window.desktopBridge?.preview;
-    if (!clientSettingsHydrated || !bridge) return;
-    if (typeof bridge.setDeviceEmulation === "function") {
-      withDesktopTab(runtimeTabId, () =>
-        bridge.setDeviceEmulation!(runtimeTabId, currentDeviceEmulation),
-      );
-    }
-    if (currentDeviceEmulation === null && serverColorScheme === undefined) {
-      withDesktopTab(runtimeTabId, () => bridge.setColorScheme(runtimeTabId, emulatedColorScheme));
-    }
-  });
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- exposes stable syncDeviceEmulation callback to the earlier webview registration effect
-  useInsertionEffect(() => {
-    syncDeviceEmulationRef.current = syncDeviceEmulation;
-  }, [syncDeviceEmulation]);
-
-  // Synchronize Electron CDP mobile emulation (mobile, DPR, scale=1, touch, mobile UA, color scheme) whenever viewport or color scheme changes.
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- forwards viewport emulation overrides to the Electron preview bridge and restores desktop on fill/unmount
-  useEffect(() => {
-    syncDeviceEmulation();
-  }, [
-    active,
-    clientSettingsHydrated,
-    effectiveViewport,
-    emulatedColorScheme,
-    runtimeTabId,
-    serverColorScheme,
-    syncDeviceEmulation,
-    webviewGeneration,
-  ]);
 
   const syncContentPresentation = () => {
     const wrapper = wrapperRef.current;
@@ -896,27 +429,19 @@ export function HostedBrowserWebview(props: {
   if (!clientSettingsHydrated || !config) return null;
 
   // This fixed wrapper sits outside the right panel shell, so it takes thumb presses itself.
+  const controlOwner = props.controlOwner ?? "unclaimed";
+  const isAgentControlled = controlOwner === "agent";
   const navigateThumb = (direction: "back" | "forward") => {
+    if (isAgentControlled) return;
     if (direction === "back") void previewBridge?.goBack(runtimeTabId);
     else void previewBridge?.goForward(runtimeTabId);
   };
 
   const renderingActive = active || backgroundActivity || pictureInPicture || recordingActive;
-  const logicalWebviewWidth =
-    !fittedSourceViewport && effectiveViewport._tag !== "fill"
-      ? effectiveViewport.width * layoutZoomFactor
-      : null;
-  const logicalWebviewHeight =
-    !fittedSourceViewport && effectiveViewport._tag !== "fill"
-      ? effectiveViewport.height * layoutZoomFactor
-      : null;
   const webviewRenderStyle = resolveHostedWebviewRenderStyle({
     viewportWidth: layout.viewportWidth,
     viewportHeight: layout.viewportHeight,
     viewportScale: layout.viewportScale,
-    logicalWidth: logicalWebviewWidth,
-    logicalHeight: logicalWebviewHeight,
-    cdpEmulationActive,
     fullDetail,
   });
   const preserveFullDetailTransform = Boolean(webviewRenderStyle.transform && fullDetail);
@@ -947,29 +472,18 @@ export function HostedBrowserWebview(props: {
         style={{ width: layout.canvasWidth, height: layout.canvasHeight }}
       >
         {deviceToolbarVisible && effectiveViewport._tag !== "fill" ? (
-          <BrowserDeviceToolbar
-            setting={effectiveViewport}
-            width={Math.max(1, Math.round(active && lastRect ? lastRect.width : hiddenWidth))}
-            aspectRatio={lockedAspectRatio}
-            onAspectRatioChange={handleAspectRatioChange}
-            onChange={commitViewportChange}
-            bezelEnabled={bezelEnabled}
-            onBezelEnabledChange={handleBezelEnabledChange}
-            emulatedColorScheme={emulatedColorScheme}
-            onEmulatedColorSchemeChange={handleColorSchemeChange}
-          />
-        ) : null}
-        {showPhoneBezel && activePreset && bezelLayout ? (
-          <PhoneBezelChassis
-            bezelStyle={activePreset.bezelStyle}
-            colorScheme={emulatedColorScheme}
-            label={activePreset.label}
-            layout={bezelLayout}
-          />
+          <div className={cn(isAgentControlled && "pointer-events-none opacity-45 select-none")}>
+            <BrowserDeviceToolbar
+              setting={effectiveViewport}
+              width={Math.max(1, Math.round(active && lastRect ? lastRect.width : hiddenWidth))}
+              aspectRatio={lockedAspectRatio}
+              onAspectRatioChange={handleAspectRatioChange}
+              onChange={commitViewportChange}
+            />
+          </div>
         ) : null}
         <div
           // Keyed here, not on the webview: a destroyed guest's element may already be detached.
-          // Always kept at the exact same tree position so toggling phone bezel never reparents <webview>.
           key={webviewGeneration}
           className={cn(
             "absolute z-20 transition-[left,top,width,height] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
@@ -1012,12 +526,28 @@ export function HostedBrowserWebview(props: {
             aria-hidden={active ? undefined : true}
             className={cn(
               "absolute top-0 left-0 flex overflow-hidden bg-white",
-              active && !layout.fillsPanel && !showPhoneBezel && "ring-1 ring-border/70 shadow-sm",
+              active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
+              isAgentControlled && "pointer-events-none",
             )}
             style={webviewRenderStyle}
           />
+          {active && controlOwner !== "unclaimed" ? (
+            <AgentControlOverlay
+              owner={controlOwner}
+              agentName={props.controlAgentName}
+              lastAction={props.controlAction}
+              canToggle={Boolean(props.onTakeOver || props.onReturnToAgent)}
+              compact={pictureInPicture}
+              onTakeOver={() => props.onTakeOver?.()}
+              onReturnToAgent={() => props.onReturnToAgent?.()}
+              className="inset-0 z-30"
+            />
+          ) : null}
         </div>
-        {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport ? (
+        {active &&
+        !isAgentControlled &&
+        effectiveViewport._tag !== "fill" &&
+        !fittedSourceViewport ? (
           <>
             <BrowserViewportResizeHandles
               layout={layout}

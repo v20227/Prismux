@@ -29,6 +29,10 @@ import {
   providerModelsFromSettings,
   type ServerProviderDraft,
 } from "@prismux/provider-core/server/snapshotProbe";
+import {
+  discoverProviderDiskSkillsSync,
+  mergeDiscoveredSkills,
+} from "@prismux/provider-core/server/diskSkills";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import type { ProbedOpenCode } from "./versionProbe.ts";
 import type { Agent, ProviderListResponse } from "@opencode-ai/sdk/v2";
@@ -940,7 +944,21 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
   const models =
     catalogModels ??
     providerModelsFromSettings([], customModels, DEFAULT_OPENCODE_MODEL_CAPABILITIES);
-  const skills = openCodeSkillsToServerProviderSkills(inventoryExit.value.skills);
+  const diskOpenCodeSkills = discoverProviderDiskSkillsSync({
+    homeSubdirs: [
+      { segments: [".config", "opencode", "skills"], scope: "user" },
+      { segments: [".opencode", "skills"], scope: "user" },
+    ],
+    projectSubdirs: [
+      [".opencode", "skills"],
+      [".agents", "skills"],
+    ],
+    cwd,
+  });
+  const skills = mergeDiscoveredSkills(
+    openCodeSkillsToServerProviderSkills(inventoryExit.value.skills),
+    diskOpenCodeSkills,
+  );
   const connectedCount = inventoryExit.value.providerList.connected.length;
   const catalogReady = connectedCount > 0 && catalogModels !== undefined;
   if (connectedCount > 0 && catalogModels === undefined) {

@@ -19,6 +19,19 @@ import { m, type MessageResolver } from "~/i18n/messages";
 
 const platformName = (platform: DevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 
+export function mapAppLocaleToDeviceBcp47(appLocale: string): string {
+  const lowered = appLocale.trim().toLowerCase();
+  if (lowered === "zh" || lowered === "zh-cn" || lowered === "zh-hans") return "zh-CN";
+  if (lowered === "zh-tw" || lowered === "zh-hant") return "zh-TW";
+  if (lowered === "en" || lowered === "en-us") return "en-US";
+  if (lowered === "ja" || lowered === "ja-jp") return "ja-JP";
+  if (lowered === "ko" || lowered === "ko-kr") return "ko-KR";
+  if (lowered === "de" || lowered === "de-de") return "de-DE";
+  if (lowered === "fr" || lowered === "fr-fr") return "fr-FR";
+  if (lowered === "es" || lowered === "es-es") return "es-ES";
+  return appLocale;
+}
+
 const deviceHubDescription = msg(
   "Enable this environment to open simulators and emulators, whether they run here or on a remote device host.",
 );

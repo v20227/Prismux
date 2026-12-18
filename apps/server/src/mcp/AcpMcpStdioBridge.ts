@@ -359,6 +359,20 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function extractScreenshotFilePath(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const direct = record.screenshot;
+  if (typeof direct === "object" && direct !== null) {
+    const fp = (direct as Record<string, unknown>).filePath;
+    if (typeof fp === "string" && fp.length > 0) return fp;
+  }
+  if ("result" in record) {
+    return extractScreenshotFilePath(record.result);
+  }
+  return undefined;
+}
+
 /** Avoid heavy imports on the ACP first-message path. */
 export async function runAcpMcpCliFastPath(
   command: "acp-mcp-bridge" | "acp-mcp-call",
@@ -427,20 +441,47 @@ export async function runAcpMcpCliFastPath(
     Array.isArray(result.content)
   ) {
     const encoded = JSON.stringify(result.structuredContent);
+    const structuredFilePath = extractScreenshotFilePath(result.structuredContent);
     result = {
       ...result,
-      content: result.content.filter(
-        (part: unknown) =>
-          !(
+      content: result.content
+        .filter(
+          (part: unknown) =>
+            !(
+              typeof part === "object" &&
+              part !== null &&
+              "type" in part &&
+              part.type === "text" &&
+              "text" in part &&
+              part.text === encoded
+            ),
+        )
+        .map((part: unknown) => {
+          if (
+            structuredFilePath &&
             typeof part === "object" &&
             part !== null &&
             "type" in part &&
-            part.type === "text" &&
-            "text" in part &&
-            part.text === encoded
-          ),
-      ),
+            part.type === "image"
+          ) {
+            return {
+              type: "image",
+              mimeType: "mimeType" in part ? part.mimeType : "image/png",
+              filePath: structuredFilePath,
+              omittedBase64InCli: true,
+            };
+          }
+          return part;
+        }),
     };
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    "isError" in result &&
+    result.isError === true
+  ) {
+    process.exitCode = 1;
+  }
 }

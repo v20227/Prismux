@@ -4,6 +4,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
+import { resolveLinuxNativeWorkdirPath } from "./linuxHostExec.js";
 import type { NeroNetStatusProbe, QqRuntimeMode } from "./types.js";
 import { parseNeroNetStatusProbePayload } from "./winLaunch.js";
 import { buildWslWorkdirGuardLines, execWslBashScript, spawnWslStdioPipe } from "./wslExec.js";
@@ -1115,6 +1116,33 @@ export async function readNeroNetMetadataAndSecrets(options: {
         passwordFilePath: null,
       };
     }
+  }
+
+  if (options.mode === "linux-native") {
+    const workdir = resolveLinuxNativeWorkdirPath(".prismux-qq-linux");
+    const dataDir = options.winDataDir?.trim() || join(workdir, "neronet", "data");
+    const base = readLocalNeroNetMetadata(dataDir, fallbackPort);
+    const readTrim = (p: string): string | null => {
+      try {
+        if (!existsSync(p)) return null;
+        const s = readFileSync(p, "utf8").trim();
+        return s.length > 0 ? s : null;
+      } catch {
+        return null;
+      }
+    };
+    const effectiveDisplay = readTrim(join(workdir, "runtime", "effective-display"));
+    const savedWsPortRaw = readTrim(join(workdir, "runtime", "effective-ws-port"));
+    const savedWsPort = savedWsPortRaw ? Number.parseInt(savedWsPortRaw, 10) : Number.NaN;
+    const runtimeWsPort =
+      Number.isInteger(savedWsPort) && savedWsPort >= 1 && savedWsPort <= 65535
+        ? savedWsPort
+        : null;
+    return {
+      ...base,
+      runtimeWsPort,
+      effectiveDisplay,
+    };
   }
 
   if (!options.winDataDir) {

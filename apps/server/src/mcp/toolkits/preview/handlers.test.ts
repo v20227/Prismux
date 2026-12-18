@@ -25,8 +25,8 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { claimPreviewRecording, layerStandard } from "./handlers.ts";
-import { PreviewStandardToolkit } from "./tools.ts";
+import { claimPreviewRecording, layerInspect, layerStandard } from "./handlers.ts";
+import { PreviewInspectToolkit, PreviewStandardToolkit } from "./tools.ts";
 
 it.effect("preview_open navigates the opened tab to a dev server in one tool call", () =>
   Effect.gen(function* () {
@@ -107,6 +107,85 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
   ),
 );
 
+it.effect("preview_inspect(evaluate) preserves { value } in encodedResult alongside toolIcon", () =>
+  Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const connected = yield* Deferred.make<void>();
+    const tabId = PreviewTabId.make("eval-tab");
+    const events = yield* broker.connect({
+      clientId: "client-eval",
+      environmentId: scope.environmentId,
+    });
+    yield* Stream.runForEach(events, (event) => {
+      if (event.type === "connected") return Deferred.succeed(connected, undefined);
+      if (event.request.operation === "evaluate") {
+        return broker.respond({
+          clientId: "client-eval",
+          connectionId: event.connectionId,
+          requestId: event.request.requestId,
+          ok: true,
+          result: { title: "Example Domain", count: 42 },
+        });
+      }
+      return broker.respond({
+        clientId: "client-eval",
+        connectionId: event.connectionId,
+        requestId: event.request.requestId,
+        ok: true,
+        result: {
+          available: true,
+          visible: true,
+          tabId,
+          url: "https://example.com/",
+          title: "Example Domain",
+          loading: false,
+        },
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Deferred.await(connected);
+    const toolkit = yield* PreviewInspectToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerInspect)),
+    );
+    const results = yield* toolkit
+      .handle("preview_inspect", {
+        action: "evaluate",
+        tabId,
+        expression: "({ title: document.title, count: 42 })",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    const finalResult = results.at(-1);
+    expect(finalResult?.result).toEqual({
+      value: { title: "Example Domain", count: 42 },
+      toolIcon: { _tag: "website", pageUrl: "https://example.com/" },
+    });
+    expect(finalResult?.encodedResult).toEqual({
+      value: { title: "Example Domain", count: 42 },
+      toolIcon: { _tag: "website", pageUrl: "https://example.com/" },
+    });
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, {
+      environmentId: EnvironmentId.make("environment-1"),
+      requestNamespace: "provider-session-eval",
+      thread: {
+        threadId: ThreadId.make("thread-eval"),
+        providerSessionId: "provider-session-eval",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["preview"] as const),
+      issuedAt: 1,
+    }),
+    Effect.provide(
+      Layer.mergeAll(
+        PreviewAutomationBroker.layer,
+        liveThreadsLayer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-eval-" }),
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ),
+  ),
+);
+
 describe("claimPreviewRecording", () => {
   it.effect("overlapping and repeated claims return the same retained recording", () =>
     Effect.gen(function* () {
@@ -130,6 +209,7 @@ describe("claimPreviewRecording", () => {
       const [first, second] = yield* Effect.all([claim, claim], { concurrency: "unbounded" });
       expect(first).toEqual(second);
       expect(yield* claim).toEqual(first);
+      expect(first.path).toContain(path.join("thread-1", "recordings"));
       expect(yield* fileSystem.readFileString(first.path)).toBe("video!");
       expect(yield* fileSystem.exists(pendingPath)).toBe(false);
       const wrongThread = yield* claimPreviewRecording(ThreadId.make("thread-2"), response).pipe(

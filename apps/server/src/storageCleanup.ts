@@ -67,6 +67,11 @@ import {
   managedProjectWorktreesDirectories,
   managedWorktreesDirectories,
 } from "./worktreesDirectory.ts";
+import {
+  managedProjectArtifactsDirectories,
+  resolveArtifactsDirectory,
+  SESSION_MEDIA_ARTIFACT_SUBDIRS,
+} from "./workspaceArtifactsDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
@@ -2051,6 +2056,221 @@ const make = Effect.gen(function* () {
     return removed;
   });
 
+  const cleanManagedArtifactMedia = Effect.fn("StorageCleanup.cleanManagedArtifactMedia")(
+    function* (
+      serverSettings: ServerSettings,
+      days: number | null,
+      now: number,
+      removed: { files: number; bytes: number },
+    ) {
+      const projects = yield* projectStore.listShells().pipe(Effect.orElseSucceed(() => []));
+      const home = yield* HostProcess.HomeDirectory;
+      const defaultArtifactsRoot = path.join(config.baseDir, "artifacts");
+      const rootCandidates = new Set<string>([
+        defaultArtifactsRoot,
+        ...managedProjectArtifactsDirectories(
+          projects.map((project) => project.workspaceRoot),
+          path,
+        ),
+      ]);
+      for (const settingDir of [
+        serverSettings.artifactsDirectory,
+        ...serverSettings.previousArtifactsDirectories,
+      ]) {
+        if (!settingDir) continue;
+        const resolved = resolveArtifactsDirectory(settingDir, defaultArtifactsRoot, path, home);
+        if (resolved !== null) rootCandidates.add(resolved);
+      }
+
+      const mediaSubdirNames = new Set<string>(SESSION_MEDIA_ARTIFACT_SUBDIRS);
+      type RetainedMediaFile = {
+        readonly target: string;
+        readonly mtimeMs: number;
+        readonly size: number;
+      };
+      const surviving: Array<RetainedMediaFile> = [];
+
+      const scanMediaDir = Effect.fn("StorageCleanup.scanMediaDir")(function* (
+        mediaRoot: string,
+        allowedRoot: string,
+      ) {
+        const names = yield* fs.readDirectory(mediaRoot).pipe(Effect.orElseSucceed(() => []));
+        for (const name of names) {
+          const target = path.join(mediaRoot, name);
+          if (!inside(allowedRoot, target)) continue;
+          const stat = yield* fs.lstat(target).pipe(Effect.orElseSucceed(() => null));
+          if (stat === null || stat.type === "SymbolicLink") continue;
+          const realTarget = yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => null));
+          if (realTarget !== target) continue;
+          if (stat.type === "File") {
+            const modified = Option.getOrNull(stat.mtime);
+            const mtimeMs = modified?.getTime() ?? null;
+            const size = Number(stat.size);
+            if (days !== null && mtimeMs !== null && mtimeMs < now - days * DAY_MS) {
+              const current = (yield* settingsService.getSettings).storageCleanup;
+              if (current.browserArtifactsAfterDays !== days) return;
+              yield* fs.remove(target).pipe(Effect.ignore);
+              removed.files++;
+              removed.bytes += size;
+            } else {
+              surviving.push({ target, mtimeMs: mtimeMs ?? now, size });
+            }
+          }
+        }
+      });
+
+      const walkForMediaSubdirs = Effect.fn("StorageCleanup.walkForMediaSubdirs")(function* (
+        dir: string,
+        allowedRoot: string,
+        depth: number,
+      ): Effect.fn.Return<void, ServerSettingsError> {
+        if (depth > 3) return;
+        const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+        for (const name of names) {
+          const child = path.join(dir, name);
+          if (!inside(allowedRoot, child)) continue;
+          const stat = yield* fs.lstat(child).pipe(Effect.orElseSucceed(() => null));
+          if (stat === null || stat.type !== "Directory") continue;
+          const realChild = yield* fs.realPath(child).pipe(Effect.orElseSucceed(() => null));
+          if (realChild !== child) continue;
+          if (mediaSubdirNames.has(name)) {
+            yield* scanMediaDir(child, allowedRoot);
+          } else if (name !== "plans" && name !== "walkthroughs") {
+            yield* walkForMediaSubdirs(child, allowedRoot, depth + 1);
+          }
+        }
+      });
+
+      for (const candidate of rootCandidates) {
+        const realRoot = yield* resolveSafeRoot(candidate).pipe(Effect.orElseSucceed(() => null));
+        if (realRoot === null) continue;
+        yield* walkForMediaSubdirs(realRoot, realRoot, 0);
+      }
+
+      // Also cover legacy `<baseDir>/device/screenshots` directory if present.
+      const legacyDeviceScreenshots = yield* resolveSafeRoot(
+        path.join(config.baseDir, "device", "screenshots"),
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (legacyDeviceScreenshots !== null) {
+        yield* scanMediaDir(legacyDeviceScreenshots, legacyDeviceScreenshots);
+      }
+
+      let totalBytes = surviving.reduce((sum, item) => sum + item.size, 0);
+      if (totalBytes > caps.browserArtifactsMaxBytes) {
+        surviving.sort((a, b) => a.mtimeMs - b.mtimeMs || a.target.localeCompare(b.target));
+        for (const item of surviving) {
+          if (totalBytes <= caps.browserArtifactsMaxBytes) break;
+          yield* fs.remove(item.target).pipe(Effect.ignore);
+          totalBytes -= item.size;
+          removed.files++;
+          removed.bytes += item.size;
+        }
+      }
+      return removed;
+    },
+  );
+
+  const cleanDeletedAndArchivedThreadArtifacts = Effect.fn(
+    "StorageCleanup.cleanDeletedAndArchivedThreadArtifacts",
+  )(function* (serverSettings: ServerSettings, now: number) {
+    const cleanupSettings = serverSettings.storageCleanup;
+    if (!cleanupSettings.artifactOnDelete && cleanupSettings.artifactArchivedAfterDays === null) {
+      return;
+    }
+    const threadRows = yield* sql<{
+      threadId: string;
+      archivedAt: string | null;
+      deletedAt: string | null;
+    }>`
+      SELECT thread_id AS "threadId", archived_at AS "archivedAt", deleted_at AS "deletedAt"
+      FROM orchestration_v2_projection_threads
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    if (threadRows.length === 0) return;
+
+    const activeIds = new Set<string>();
+    const deletedIds = new Set<string>();
+    const archivedAtMs = new Map<string, number>();
+    for (const row of threadRows) {
+      if (row.deletedAt !== null) {
+        deletedIds.add(row.threadId);
+      } else if (row.archivedAt !== null) {
+        const parsed = Date.parse(row.archivedAt);
+        archivedAtMs.set(row.threadId, Number.isFinite(parsed) ? parsed : 0);
+      } else {
+        activeIds.add(row.threadId);
+      }
+    }
+
+    const projects = yield* projectStore.listShells().pipe(Effect.orElseSucceed(() => []));
+    const home = yield* HostProcess.HomeDirectory;
+    const defaultArtifactsRoot = path.join(config.baseDir, "artifacts");
+    const rootCandidates = new Set<string>([
+      defaultArtifactsRoot,
+      ...managedProjectArtifactsDirectories(
+        projects.map((project) => project.workspaceRoot),
+        path,
+      ),
+    ]);
+    for (const settingDir of [
+      serverSettings.artifactsDirectory,
+      ...serverSettings.previousArtifactsDirectories,
+    ]) {
+      if (!settingDir) continue;
+      const resolved = resolveArtifactsDirectory(settingDir, defaultArtifactsRoot, path, home);
+      if (resolved !== null) rootCandidates.add(resolved);
+    }
+
+    const archivedCutoffMs =
+      cleanupSettings.artifactArchivedAfterDays !== null
+        ? now - cleanupSettings.artifactArchivedAfterDays * DAY_MS
+        : null;
+
+    const inspectThreadDir = Effect.fnUntraced(function* (
+      dirPath: string,
+      threadId: string,
+      allowedRoot: string,
+    ) {
+      if (activeIds.has(threadId)) return;
+      const shouldRemoveDeleted = cleanupSettings.artifactOnDelete && deletedIds.has(threadId);
+      const archivedTs = archivedAtMs.get(threadId);
+      const shouldRemoveArchived =
+        archivedCutoffMs !== null && archivedTs !== undefined && archivedTs <= archivedCutoffMs;
+      if (!shouldRemoveDeleted && !shouldRemoveArchived) return;
+      if (!inside(allowedRoot, dirPath)) return;
+      const stat = yield* fs.lstat(dirPath).pipe(Effect.orElseSucceed(() => null));
+      if (stat === null || stat.type !== "Directory") return;
+      if (!shouldRemoveDeleted && archivedCutoffMs !== null) {
+        const modified = Option.getOrNull(stat.mtime);
+        if (modified !== null && modified.getTime() > archivedCutoffMs) return;
+      }
+      yield* fs.remove(dirPath, { recursive: true }).pipe(Effect.ignore);
+    });
+
+    for (const candidate of rootCandidates) {
+      const realRoot = yield* resolveSafeRoot(candidate).pipe(Effect.orElseSucceed(() => null));
+      if (realRoot === null) continue;
+      const topNames = yield* fs.readDirectory(realRoot).pipe(Effect.orElseSucceed(() => []));
+      for (const topName of topNames) {
+        const topPath = path.join(realRoot, topName);
+        if (!inside(realRoot, topPath)) continue;
+        const topStat = yield* fs.lstat(topPath).pipe(Effect.orElseSucceed(() => null));
+        if (topStat === null || topStat.type !== "Directory") continue;
+        if (deletedIds.has(topName) || archivedAtMs.has(topName) || activeIds.has(topName)) {
+          yield* inspectThreadDir(topPath, topName, realRoot);
+          continue;
+        }
+        const subNames = yield* fs.readDirectory(topPath).pipe(Effect.orElseSucceed(() => []));
+        for (const subName of subNames) {
+          if (!deletedIds.has(subName) && !archivedAtMs.has(subName)) continue;
+          yield* inspectThreadDir(path.join(topPath, subName), subName, realRoot);
+        }
+      }
+    }
+  });
+
   const cleanOrphanAttachments = Effect.fn("StorageCleanup.cleanOrphanAttachments")(function* (
     now: number,
   ) {
@@ -2321,6 +2541,7 @@ const make = Effect.gen(function* () {
     yield* cleanTriageDir(now).pipe(
       Effect.catch((cause) => Effect.logWarning("triage directory cleanup failed", { cause })),
     );
+    yield* cleanDeletedAndArchivedThreadArtifacts(serverSettings, now);
     const deletedWorktrees = yield* cleanWorktrees(serverSettings, now, entries, trigger).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
@@ -2359,6 +2580,11 @@ const make = Effect.gen(function* () {
     ]) {
       const removed = { files: 0, bytes: 0 };
       yield* cleanFiles(category.root, category.days, now, category.kind === "logs", removed).pipe(
+        Effect.andThen(
+          category.kind === "browser-artifacts"
+            ? cleanManagedArtifactMedia(serverSettings, category.days, now, removed)
+            : Effect.succeed(removed),
+        ),
         Effect.map(({ files, bytes }) => {
           if (category.days === null && files === 0) return;
           entries.push({

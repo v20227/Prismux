@@ -1,4 +1,4 @@
-import { managedCapabilityDenial } from "@prismux/client-runtime/contract-labels";
+import { DeviceBootstrapPanel } from "../device/DeviceBootstrapPanel";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
 import { DeviceToolVersions } from "../device/DeviceToolVersions";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -34,22 +34,20 @@ import {
   type PreviewAppearancePreference,
   type PreviewViewportSetting,
 } from "@prismux/core-contracts";
-import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { isValidSearchUrlTemplate } from "@prismux/core-shared/preview";
 import { PREVIEW_VIEWPORT_PRESETS } from "@prismux/core-shared/previewViewport";
 import { MoreVertical, Plus as PlusIcon } from "lucide-react";
-import * as Schema from "effect/Schema";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
 import { getI18nSnapshot, subscribeI18n } from "../../i18n/runtime";
 import { formatBrowserProfileLabel } from "../../lib/browserProfileLabel";
 
+import { normalizeBrowserDefaultViewport } from "~/browser/browserDefaults";
 import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
-import { resolveEnvironmentOptionLabel } from "~/components/BranchToolbar.logic";
 import { previewBridge } from "~/components/preview/previewBridge";
 import { cn, randomUUID } from "~/lib/utils";
-import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
+import { useEnvironments } from "~/state/environments";
 import { deviceEnvironment, useDeviceState } from "~/state/device";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -65,16 +63,7 @@ import {
 import { isElectron } from "../../env";
 
 import { Badge } from "../ui/badge";
-import {
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
-import { readLocalApi } from "~/localApi";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 
 import { toastManager } from "../ui/toast";
 import {
@@ -102,7 +91,6 @@ import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   getClientSettings,
-  persistClientSettingsUpdate,
   useClientSettings,
   useClientSettingsHydrated,
   useUpdatePrimarySettings,
@@ -142,8 +130,11 @@ export const BROWSER_SETTINGS_TAB_ANCHORS = {
   ],
   devices: [
     "devices",
+    "device-bootstrap",
     "device-hub",
     "agent-device-access",
+    "device-idle-shutdown",
+    "device-remote-privileged-control",
     "device-sources",
     "device-platform-support",
   ],
@@ -203,17 +194,6 @@ const APPEARANCE_LABELS: Readonly<Record<PreviewAppearancePreference, string>> =
 
 const zoomLabel = (zoomFactor: number) => `${Math.round(zoomFactor * 100)}%`;
 
-/** IPC carries reason tokens inside messages; treat unknown tokens as read failures without exposing raw
- * text. */
-class ProfileLimitReachedError extends Schema.TaggedError<ProfileLimitReachedError>()(
-  "ProfileLimitReachedError",
-  {},
-) {
-  override get message(): string {
-    return "Browser profile limit reached.";
-  }
-}
-
 const viewportSelectValue = (viewport: PreviewViewportSetting): string => {
   if (viewport._tag === "fill") return FILL_VALUE;
   if (
@@ -256,7 +236,8 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
-  const viewport = useClientSettings((settings) => settings.browserDefaultViewport);
+  const rawViewport = useClientSettings((settings) => settings.browserDefaultViewport);
+  const viewport = normalizeBrowserDefaultViewport(rawViewport);
   const updateSettings = useUpdateScopedSettings();
 
   const sized = viewport._tag === "fill" ? null : viewport;
@@ -810,16 +791,27 @@ function DeviceIntegrationSettings() {
   const connected = selected?.connection.phase === "connected" && selected.serverConfig !== null;
   const environmentId = connected ? selected.environmentId : null;
 
-  useDeviceState(environmentId);
+  const { state } = useDeviceState(environmentId);
 
   return (
     <>
+      {environmentId ? (
+        <SettingsSection
+          id="device-bootstrap"
+          title={gt("One-click mobile emulator setup")}
+          variant="plain"
+        >
+          <DeviceBootstrapPanel compact collapsible environmentId={environmentId} state={state} />
+        </SettingsSection>
+      ) : null}
       <SettingsSection id="devices" title={gt("Devices")}>
         <DeviceIntegrationControls
           key={`${environmentId}:${JSON.stringify(search)}`}
           environmentId={environmentId}
           enabled={settings.enableDeviceSupport}
           agentAccessEnabled={settings.enableAgentDeviceAccess}
+          idleShutdownMinutes={settings.deviceIdleShutdownMinutes}
+          allowRemotePrivileged={settings.allowRemoteDevicePrivilegedControl}
         />
       </SettingsSection>
       <DeviceSourcesSettings supportsEas={false} supportsSimlock={false} />
@@ -831,10 +823,14 @@ function DeviceIntegrationControls({
   environmentId,
   enabled,
   agentAccessEnabled,
+  idleShutdownMinutes,
+  allowRemotePrivileged,
 }: {
   environmentId: EnvironmentId | null;
   enabled: boolean;
   agentAccessEnabled: boolean;
+  idleShutdownMinutes: number;
+  allowRemotePrivileged: boolean;
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1021,6 +1017,73 @@ function DeviceIntegrationControls({
           </>
         }
       />
+      <SettingsRow
+        {...searchableSetting("device-idle-shutdown")}
+        serverScoped
+        settingKeys={["deviceIdleShutdownMinutes"]}
+        description={gt(
+          "Automatically power off idle local Android emulators to free RAM and CPU. Active AI debugging sessions are never interrupted.",
+        )}
+        control={
+          <Select
+            value={String(idleShutdownMinutes)}
+            disabled={!canConfigure || projectScope || !loaded || !enabled}
+            onValueChange={(value) => {
+              const parsed = Number.parseInt(String(value ?? ""), 10);
+              if (!Number.isFinite(parsed) || parsed < 0) return;
+              void updateSettings({ deviceIdleShutdownMinutes: parsed });
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-40"
+              aria-label={gt("Auto-shutdown idle emulators")}
+            >
+              <SelectValue>
+                {idleShutdownMinutes === 0
+                  ? gt("Never")
+                  : idleShutdownMinutes === 5
+                    ? gt("After 5 minutes")
+                    : idleShutdownMinutes === 15
+                      ? gt("After 15 minutes")
+                      : idleShutdownMinutes === 30
+                        ? gt("After 30 minutes")
+                        : idleShutdownMinutes === 60
+                          ? gt("After 60 minutes")
+                          : gt("After {minutes} minutes", { minutes: idleShutdownMinutes })}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="5">{gt("After 5 minutes")}</SelectItem>
+              <SelectItem value="15">{gt("After 15 minutes")}</SelectItem>
+              <SelectItem value="30">{gt("After 30 minutes")}</SelectItem>
+              <SelectItem value="60">{gt("After 60 minutes")}</SelectItem>
+              <SelectItem value="0">{gt("Never")}</SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <AdvancedSettings targetIds={[searchableSetting("device-remote-privileged-control").id]}>
+        <SettingsRow
+          {...searchableSetting("device-remote-privileged-control")}
+          serverScoped
+          settingKeys={["allowRemoteDevicePrivilegedControl"]}
+          description={gt(
+            "Local emulators allow root shell, app data, and system control by default. Turn this on only if you want agents to run privileged shell/file/app commands on remote SSH or cloud device hosts.",
+          )}
+          control={
+            <ScopedSwitch
+              settingKeys={["allowRemoteDevicePrivilegedControl"]}
+              checked={allowRemotePrivileged}
+              disabled={!canConfigure || projectScope || !loaded || !enabled}
+              aria-label={gt("Allow privileged control on remote hosts")}
+              onCheckedChange={(checked) =>
+                void updateSettings({ allowRemoteDevicePrivilegedControl: Boolean(checked) })
+              }
+            />
+          }
+        />
+      </AdvancedSettings>
       {environmentId ? (
         <DeviceHostUpdates
           state={{ ...state, hosts: state.hosts.filter((host) => host.kind === "local") }}

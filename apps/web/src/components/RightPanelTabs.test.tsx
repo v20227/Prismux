@@ -301,7 +301,6 @@ describe("RightPanel 8-item strict order, synced top/bottom DnD & Session assets
     const actions = buildRightPanelActivityActions({
       order: DEFAULT_RIGHT_PANEL_ACTIVITY_ORDER,
       focusedSurfaceKind: "session-assets",
-      mobileSimulatorIdleActive: false,
       resolveMessage: m,
       locale: "zh",
       availability: allAvailable,
@@ -366,12 +365,10 @@ describe("RightPanel 8-item strict order, synced top/bottom DnD & Session assets
   it("tracks active highlight accurately for all 8 activity bar surfaces without highlighting for PR detail or wallpaper", () => {
     const checkActive = (
       kind: Parameters<typeof buildRightPanelActivityActions>[0]["focusedSurfaceKind"],
-      mobileSimulatorIdleActive = false,
     ) =>
       buildRightPanelActivityActions({
         order: DEFAULT_RIGHT_PANEL_ACTIVITY_ORDER,
         focusedSurfaceKind: kind,
-        mobileSimulatorIdleActive,
         resolveMessage: m,
         locale: "zh",
         availability: allAvailable,
@@ -386,8 +383,8 @@ describe("RightPanel 8-item strict order, synced top/bottom DnD & Session assets
     expect(checkActive("files")).toEqual(["files"]);
     expect(checkActive("file")).toEqual(["files"]);
     expect(checkActive("terminal")).toEqual(["terminal"]);
-    expect(checkActive("preview", false)).toEqual(["preview"]);
-    expect(checkActive("preview", true)).toEqual(["mobile-simulator"]);
+    expect(checkActive("preview")).toEqual(["preview"]);
+    expect(checkActive("device")).toEqual(["mobile-simulator"]);
     expect(checkActive("thread")).toEqual(["side-chat"]);
     expect(checkActive("side-chat-empty")).toEqual(["side-chat"]);
     expect(checkActive("pull-request")).toEqual([]);
@@ -627,7 +624,6 @@ describe("RightPanel 8-item strict order, synced top/bottom DnD & Session assets
       const topActions = buildRightPanelActivityActions({
         order,
         focusedSurfaceKind: null,
-        mobileSimulatorIdleActive: false,
         resolveMessage: m,
         locale: "zh",
         availability,

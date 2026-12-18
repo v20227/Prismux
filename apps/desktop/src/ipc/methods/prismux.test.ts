@@ -302,6 +302,53 @@ describe("Prismux installDownloadedUpdate security & lifecycle", () => {
     });
   });
 
+  it("accepts verified .AppImage and .deb updates on linux without NSIS args and rejects scripts", async () => {
+    await withTempUpdatesEnv(async ({ updatesDir }) => {
+      const appImagePath = NodePath.join(updatesDir, "Prismux-1.0.0-linux-x64.AppImage");
+      await NodeFSP.writeFile(appImagePath, "linux-appimage-payload");
+      const appImageHash = await computeFileSha256Hex(appImagePath);
+
+      const spawnedArgs: Array<readonly string[]> = [];
+      const makeDeps = (filePath: string, sha256: string): PrismuxInstallDownloadedUpdateDeps => ({
+        platform: "linux",
+        portableMode: false,
+        allowedUpdatesDirs: [updatesDir],
+        resolveAuthoritativeDownload: () =>
+          Effect.succeed({ downloadedFilePath: filePath, downloadedSha256: sha256 }),
+        showItemInFolder: () => {},
+        stopManagedProcesses: () => Effect.void,
+        spawnInstaller: (_filePath, args) => {
+          spawnedArgs.push(args);
+        },
+        scheduleQuit: () => Effect.void,
+        markQuitting: () => Effect.void,
+      });
+
+      const appImageRes = await Effect.runPromise(
+        executePrismuxInstallDownloadedUpdate(
+          { filePath: appImagePath, expectedSha256: appImageHash, silent: true },
+          makeDeps(appImagePath, appImageHash),
+        ),
+      );
+      assert.isTrue(appImageRes.ok);
+      assert.equal(appImageRes.mode, "installer-launched");
+      assert.deepEqual(spawnedArgs, [[]]);
+
+      const badSh = NodePath.join(updatesDir, "pwn.sh");
+      await NodeFSP.writeFile(badSh, "#!/bin/sh\necho pwned\n");
+      const badHash = sha256Of("#!/bin/sh\necho pwned\n");
+      const extErr = await Effect.runPromise(
+        Effect.flip(
+          executePrismuxInstallDownloadedUpdate(
+            { filePath: badSh, expectedSha256: badHash },
+            makeDeps(badSh, badHash),
+          ),
+        ),
+      );
+      assert.equal(extErr.reason, "invalid_extension");
+    });
+  });
+
   it("opens folder without launching NSIS in portable mode", async () => {
     await withTempUpdatesEnv(async ({ portableUpdatesDir }) => {
       const portablePkg = NodePath.join(

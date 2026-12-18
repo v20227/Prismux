@@ -686,4 +686,87 @@ describe("handoff delivery", () => {
       assert.equal(calls, 0);
     }),
   );
+
+  it("excerpts oversized latest user/assistant anchor messages instead of dropping handoff to 0 items", () => {
+    const hugeUser = message(
+      "item:huge-user",
+      "user",
+      `开始任务目标：修复上下文转接 ${"中文上下文内容🧪".repeat(800)} 尾部关键约束：保留原分支`,
+    );
+    const hugeAssistant = message(
+      "item:huge-assistant",
+      "assistant",
+      `已完成第一阶段排查 ${"详细诊断输出界".repeat(900)} 最终待办结论：切换后继续收尾`,
+    );
+    const selected = selectHistory({
+      messages: [hugeUser, hugeAssistant],
+      coverage: handoffCoverage({ threadId, coveredRunOrdinals: { from: 1, to: 2 }, items: [] }),
+      budget: 6_000,
+    });
+    assert.isAtLeast(selected.messages.length, 2);
+    assert.isAtMost(historyCost(selected.messages, selected.context), 6_000);
+    for (const msg of selected.messages) {
+      assert.isTrue(msg.text.isWellFormed());
+    }
+    const userExcerpt = selected.messages.find((m) => m.itemId === hugeUser.itemId);
+    const assistantExcerpt = selected.messages.find((m) => m.itemId === hugeAssistant.itemId);
+    assert.include(userExcerpt?.text ?? "", "开始任务目标：修复上下文转接");
+    assert.include(userExcerpt?.text ?? "", "尾部关键约束：保留原分支");
+    assert.include(assistantExcerpt?.text ?? "", "已完成第一阶段排查");
+    assert.include(assistantExcerpt?.text ?? "", "最终待办结论：切换后继续收尾");
+    // Full verbatim text was truncated so itemIds remain recoverable via prismux_thread_read.
+    assert.include(selected.omittedItemIds, hugeUser.itemId);
+    assert.include(selected.omittedItemIds, hugeAssistant.itemId);
+  });
+
+  it("preserves completed compaction summaries and workspace Git state in handoff", () => {
+    const compactionMsg = historicalMessage({
+      id: TurnItemId.make("item:compaction-1"),
+      threadId,
+      runId: RunId.make("run:source"),
+      nodeId: null,
+      providerThreadId: providerThread.id,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "completed",
+      title: "Context compacted",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "compaction",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      summary: "Summary of turns 1-20: refactored auth and fixed 3 tests.",
+    });
+    assert.equal(compactionMsg?.role, "assistant");
+    assert.include(compactionMsg?.text ?? "", "refactored auth and fixed 3 tests");
+
+    const coverage = handoffCoverage({
+      threadId,
+      coveredRunOrdinals: { from: 1, to: 5 },
+      items: [],
+      workspaceGitContext: {
+        branch: "feat/review-continuity",
+        worktreePath: "/repo/.worktrees/review",
+        diffTotals: { insertions: 10_240, deletions: 320, fileCount: 12 },
+        modifiedFiles: [
+          {
+            path: "apps/web/src/components/overview/SessionOverviewPanel.tsx",
+            additions: 80,
+            deletions: 12,
+          },
+          {
+            path: "packages/provider-core/src/server/handoffBudget.ts",
+            additions: 120,
+            deletions: 8,
+          },
+        ],
+      },
+    });
+    assert.include(coverage, "branch=feat/review-continuity");
+    assert.include(coverage, "worktree=/repo/.worktrees/review");
+    assert.include(coverage, "+10240 / -320");
+    assert.include(coverage, "SessionOverviewPanel.tsx");
+  });
 });

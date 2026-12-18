@@ -38,6 +38,8 @@ function getSlashItemSkillCategory(item: SlashSearchItem): ComposerSkillCategory
 
 function isHiddenSlashSearchItem(item: SlashSearchItem): boolean {
   if (item.type === "provider-slash-command") {
+    // Never filter provider-slash-commands that have been explicitly classified as skills.
+    if (item.skillCategory !== undefined) return false;
     return isHiddenSlashCommand(item.command.name);
   }
   if (item.type === "slash-command") {
@@ -46,7 +48,7 @@ function isHiddenSlashSearchItem(item: SlashSearchItem): boolean {
   return false;
 }
 
-/** Provider commands, `/side`, `/btw`, `/compact`, `/browser`, and `/clear` work only at the message start. */
+/** Provider commands, `/compact`, `/plan`, `/side`, `/btw`, `/browser`, and `/clear` work only at the message start. */
 export function slashCommandItemsForPromptPosition(
   items: ReadonlyArray<SlashSearchItem>,
   isAtPromptStart: boolean,
@@ -59,15 +61,16 @@ export function slashCommandItemsForPromptPosition(
     (item) =>
       item.type === "skill" ||
       (item.type === "slash-command" &&
+        item.command !== "compact" &&
+        item.command !== "plan" &&
         item.command !== "side" &&
         item.command !== "btw" &&
-        item.command !== "compact" &&
         item.command !== "browser" &&
         item.command !== "clear"),
   );
 }
 
-/** Orders slash menu items: native Agent commands -> personal skills -> built-in skills. */
+/** Orders slash menu items: Prismux extensions -> Agent native commands -> personal skills -> built-in skills. */
 export function orderSlashCommandItems(items: ReadonlyArray<SlashSearchItem>): SlashSearchItem[] {
   const builtInCommands: SlashSearchItem[] = [];
   const providerCommands: SlashSearchItem[] = [];

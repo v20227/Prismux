@@ -577,7 +577,7 @@ export const AgyTodoChecklist = memo(function AgyTodoChecklist({
       onMouseLeave={() => setIsPointerHovering(false)}
       className={cn(
         "pmx-todo-dock-shell",
-        variant === "dock" ? "space-y-1.5" : "mt-1 mb-1 ml-1 space-y-1.5",
+        variant === "dock" ? undefined : "mt-1 mb-1 ml-1",
         className,
       )}
     >
@@ -613,7 +613,7 @@ export const AgyTodoChecklist = memo(function AgyTodoChecklist({
           <ChevronRightIcon
             aria-hidden="true"
             className={cn(
-              "size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+              "size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
               snapshot.hasActiveWork ? "text-primary" : "text-muted-foreground/75",
               expanded && "rotate-90",
             )}
@@ -633,8 +633,13 @@ export const AgyTodoChecklist = memo(function AgyTodoChecklist({
           >
             {snapshot.stepCountLabelZh}
           </span>
-          {!expanded && activePreviewStep ? (
-            <span className="ml-1 min-w-0 truncate text-2xs text-muted-foreground/85">
+          {activePreviewStep ? (
+            <span
+              aria-hidden={expanded}
+              data-agy-todo-preview="true"
+              data-visible={!expanded ? "true" : "false"}
+              className="pmx-todo-preview-snippet min-w-0 truncate text-2xs text-muted-foreground/85"
+            >
               · {activePreviewStep.title}
             </span>
           ) : null}
@@ -657,7 +662,7 @@ export const AgyTodoChecklist = memo(function AgyTodoChecklist({
       </div>
 
       {autoDismissActive && !expanded && autoCollapseState ? (
-        <div aria-hidden="true" className="pmx-todo-autocollapse-track rounded-full">
+        <div aria-hidden="true" className="pmx-todo-autocollapse-track mt-1.5 rounded-full">
           <div
             key={`pill-${autoCollapseState.signature}`}
             data-paused={isPointerHovering ? "true" : "false"}
@@ -667,7 +672,7 @@ export const AgyTodoChecklist = memo(function AgyTodoChecklist({
         </div>
       ) : null}
 
-      {/* Collapsible Frosted Glass Checklist Card with continuous cubic-bezier motion */}
+      {/* Collapsible Frosted Glass Checklist Card with synchronized smooth disclosure motion */}
       <div
         id={listId}
         data-disclosure-panel={expanded ? "open" : "closed"}
@@ -675,39 +680,44 @@ export const AgyTodoChecklist = memo(function AgyTodoChecklist({
         className="pmx-todo-disclosure"
       >
         <div className="pmx-todo-disclosure-inner">
-          <div data-agy-todo-card="true" className={cn(AGY_CARD_SURFACE_CLASS, "overflow-hidden")}>
-            {snapshot.isStale ? (
-              <div
-                data-agy-todo-stale-notice="true"
-                className="border-b border-border/45 bg-muted/35 px-3.5 py-1.5 text-2xs text-muted-foreground [[data-pmx-glass='1']_&]:border-foreground/12 [[data-pmx-glass='1']_&]:bg-foreground/[0.04]"
-              >
-                {AGY_TODO_COPY_ZH.staleNotice}
-              </div>
-            ) : null}
-            {snapshot.explanation ? (
-              <div className="border-b border-border/45 bg-muted/30 px-3.5 py-1.5 text-2xs text-muted-foreground [[data-pmx-glass='1']_&]:border-foreground/12 [[data-pmx-glass='1']_&]:bg-foreground/[0.04]">
-                {snapshot.explanation}
-              </div>
-            ) : null}
-            <ul role="list" className="max-h-52 space-y-0.5 overflow-y-auto px-2.5 py-2">
-              {snapshot.steps.map((step) => (
-                <AgyStepRow
-                  key={`${step.id}:${step.title}`}
-                  step={step}
-                  isStale={snapshot.isStale}
-                />
-              ))}
-            </ul>
-            {autoCollapseActive && autoCollapseState ? (
-              <div aria-hidden="true" className="pmx-todo-autocollapse-track">
+          <div className="pt-1.5">
+            <div
+              data-agy-todo-card="true"
+              className={cn(AGY_CARD_SURFACE_CLASS, "overflow-hidden")}
+            >
+              {snapshot.isStale ? (
                 <div
-                  key={autoCollapseState.signature}
-                  data-paused={isPointerHovering ? "true" : "false"}
-                  className="pmx-todo-autocollapse-fill"
-                  style={{ animationDuration: `${autoCollapseState.durationMs}ms` }}
-                />
-              </div>
-            ) : null}
+                  data-agy-todo-stale-notice="true"
+                  className="border-b border-border/45 bg-muted/35 px-3.5 py-1.5 text-2xs text-muted-foreground [[data-pmx-glass='1']_&]:border-foreground/12 [[data-pmx-glass='1']_&]:bg-foreground/[0.04]"
+                >
+                  {AGY_TODO_COPY_ZH.staleNotice}
+                </div>
+              ) : null}
+              {snapshot.explanation ? (
+                <div className="border-b border-border/45 bg-muted/30 px-3.5 py-1.5 text-2xs text-muted-foreground [[data-pmx-glass='1']_&]:border-foreground/12 [[data-pmx-glass='1']_&]:bg-foreground/[0.04]">
+                  {snapshot.explanation}
+                </div>
+              ) : null}
+              <ul role="list" className="max-h-52 space-y-0.5 overflow-y-auto px-2.5 py-2">
+                {snapshot.steps.map((step) => (
+                  <AgyStepRow
+                    key={`${step.id}:${step.title}`}
+                    step={step}
+                    isStale={snapshot.isStale}
+                  />
+                ))}
+              </ul>
+              {autoCollapseActive && autoCollapseState ? (
+                <div aria-hidden="true" className="pmx-todo-autocollapse-track">
+                  <div
+                    key={autoCollapseState.signature}
+                    data-paused={isPointerHovering ? "true" : "false"}
+                    className="pmx-todo-autocollapse-fill"
+                    style={{ animationDuration: `${autoCollapseState.durationMs}ms` }}
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

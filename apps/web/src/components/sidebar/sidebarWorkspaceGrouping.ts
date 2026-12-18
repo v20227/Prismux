@@ -159,6 +159,32 @@ import {
 
 export { isChiefWorkspacePath, isChiefWorkspaceProject };
 
+/**
+ * Single source of truth for Chief Secretary protected threads whose lifecycle
+ * (settle, pin, snooze, archive, delete, rename, title regeneration, worktree/branch switching)
+ * must remain locked across keyboard shortcuts, menus, command palette, and underlying mutations.
+ */
+export function isChiefProtectedThread(input: {
+  readonly threadId?: string | null | undefined;
+  readonly project?: Parameters<typeof isChiefWorkspaceProject>[0];
+  readonly projectCwd?: string | null | undefined;
+  readonly worktreePath?: string | null | undefined;
+}): boolean {
+  if (typeof input.threadId === "string" && input.threadId.startsWith("chief-main-")) {
+    return true;
+  }
+  if (input.project && isChiefWorkspaceProject(input.project)) {
+    return true;
+  }
+  if (typeof input.projectCwd === "string" && isChiefWorkspacePath(input.projectCwd)) {
+    return true;
+  }
+  if (typeof input.worktreePath === "string" && isChiefWorkspacePath(input.worktreePath)) {
+    return true;
+  }
+  return false;
+}
+
 export const PRIMARY_WORKTREE_SENTINEL = "__primary__" as const;
 
 export function isChiefWorkspaceGroup(

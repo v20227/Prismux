@@ -20,33 +20,13 @@ export interface DshAvailableCommands {
 }
 
 /**
- * Canonical slash commands registered by DeepSeek Harness (`@deepseek-ai/dsh-base`).
- * `@deepseek-ai/dsh-acp` v0.0.1 does not emit `available_commands_update`, so Prismux
- * surfaces these defaults and lets live ACP `available_commands_update` entries take
- * precedence whenever DSH advertises them natively (including `/compact`).
+ * `@deepseek-ai/dsh-acp` v0.0.1 sends `session/prompt` straight to `agent.followup()` without
+ * dispatching CLI `ctx.commands` (`/plan`, `/goal`, `/permission`, `/feedback`), and never emits
+ * `available_commands_update`. Advertising fake built-in commands here masks Prismux's working
+ * `/plan` command and presents dead entries in the menu, so keep the fallback list empty and
+ * rely on live ACP `available_commands_update` whenever upstream DSH starts supporting them.
  */
-export const DSH_BUILTIN_SLASH_COMMANDS: ReadonlyArray<ServerProviderSlashCommand> = [
-  {
-    name: "plan",
-    description: "Enter or leave plan mode",
-    input: { hint: "[off|message]" },
-  },
-  {
-    name: "goal",
-    description: "Set or view the goal for a long-running task",
-    input: { hint: "[<objective>|clear|edit <objective>|pause|resume]" },
-  },
-  {
-    name: "permission",
-    description: "Switch the permission preset (sandbox mode + approval policy)",
-    input: { hint: "<read-only|workspace-write|danger-full-access>" },
-  },
-  {
-    name: "feedback",
-    description: "Record feedback about this session",
-    input: { hint: "<text>" },
-  },
-];
+export const DSH_BUILTIN_SLASH_COMMANDS: ReadonlyArray<ServerProviderSlashCommand> = [];
 
 export interface DshSkillsFs {
   readonly isDirectory: (dirPath: string) => boolean;

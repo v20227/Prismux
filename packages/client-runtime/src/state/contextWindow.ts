@@ -146,7 +146,25 @@ export function deriveLatestContextWindowSnapshot(
     providerUsage !== null && providerUsageUpdatedAt !== undefined
       ? DateTime.toEpochMillis(providerUsageUpdatedAt)
       : Number.NaN;
+  const compactedAt =
+    latestCompletedCompaction !== undefined
+      ? DateTime.formatIso(
+          latestCompletedCompaction.completedAt ?? latestCompletedCompaction.updatedAt,
+        )
+      : null;
+  const compactedAtMs = compactedAt !== null ? Date.parse(compactedAt) : Number.NaN;
+  // A status-only provider_thread.updated after compaction bumps providerThread.updatedAt while
+  // carrying the unchanged pre-compaction contextUsage snapshot; do not let it beat compaction.
+  const providerUsageIsPreCompactionStale =
+    latestCompletedCompaction !== undefined &&
+    providerUsage !== null &&
+    (liveUsage == null || (Number.isFinite(compactedAtMs) && compactedAtMs > liveUpdatedAtMs)) &&
+    ((liveUsage != null && providerUsage.usedTokens === liveUsage.usedTokens) ||
+      (latestCompletedCompaction.beforeTokenCount != null &&
+        providerUsage.usedTokens === latestCompletedCompaction.beforeTokenCount &&
+        latestCompletedCompaction.afterTokenCount !== providerUsage.usedTokens));
   const preferProviderUsage =
+    !providerUsageIsPreCompactionStale &&
     providerUsage !== null &&
     providerUsageUpdatedAt !== undefined &&
     (liveUsage == null ||
@@ -155,10 +173,7 @@ export function deriveLatestContextWindowSnapshot(
   const usageUpdatedAt = preferProviderUsage
     ? DateTime.formatIso(providerUsageUpdatedAt!)
     : (liveUsage?.updatedAt ?? null);
-  if (latestCompletedCompaction !== undefined) {
-    const compactedAt = DateTime.formatIso(
-      latestCompletedCompaction.completedAt ?? latestCompletedCompaction.updatedAt,
-    );
+  if (latestCompletedCompaction !== undefined && compactedAt !== null) {
     // Usage reported before the compaction describes the context it just discarded; usage at
     // the same instant is the provider's own post-compaction report.
     if (usageUpdatedAt === null || Date.parse(compactedAt) > Date.parse(usageUpdatedAt)) {

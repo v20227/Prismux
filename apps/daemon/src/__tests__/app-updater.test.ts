@@ -22,7 +22,9 @@ import {
   MAX_RELEASE_NOTES_CHARS,
   UpdateIntegrityError,
   applyGhProxyPrefix,
+  classifyPackageAssetKind,
   extractGiteeReleaseBodyFromHtml,
+  extractInstallerVersionFromFilename,
   normalizeReleaseNotesBody,
   parseGiteeWebReleasesHtml,
   resolve7zaBinary,
@@ -200,6 +202,8 @@ test("compareSemver and channel filtering recognize 0.0.1-alpha.1 < 0.0.1-alpha.
   try {
     const dataDir = makeTempDir("prismux-updater-semver-");
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.0.1-alpha.1",
       dataDir,
       initialPolicy: { routePreference: "global", includePrerelease: true },
@@ -358,9 +362,12 @@ test("AppUpdater route switching: domestic (Gitee->GitHub fallback), global (Git
   try {
     const dataDir = makeTempDir("prismux-updater-routes-");
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.0.1-alpha.1",
       dataDir,
       portableMode: true,
+      initialPolicy: { includePrerelease: true },
       githubApiBase: githubBase,
       giteeApiBase: giteeBase,
       retryDelaysMs: [10, 20],
@@ -488,10 +495,12 @@ test("AppUpdater security gates: rejects missing .sha256 and deletes .part on 1-
     const dataDir = makeTempDir("prismux-updater-sec-");
     const destDir = join(dataDir, "downloads");
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.0.1-alpha.1",
       dataDir,
       downloadsDir: destDir,
-      initialPolicy: { routePreference: "global" },
+      initialPolicy: { routePreference: "global", includePrerelease: true },
       githubApiBase: mockRef.baseUrl,
       giteeApiBase: mockRef.baseUrl,
       retryDelaysMs: [5],
@@ -662,10 +671,13 @@ test("AppUpdater supports Range resume, 302 redirects (max 6 hops), and customGh
 
     const dataDir = makeTempDir("prismux-updater-resume-");
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.0.1-alpha.1",
       dataDir,
       initialPolicy: {
         routePreference: "global",
+        includePrerelease: true,
         customGhProxyPrefix: `${proxyRef.baseUrl}/`,
       },
       githubApiBase: originRef.baseUrl,
@@ -722,7 +734,7 @@ test(`PrismuxDaemon integrates AppUpdater with ${DEFAULT_APP_VERSION} default an
     const statusJson = (await statusRes.json()) as UpdaterStatusSnapshot;
     assert.equal(statusJson.currentVersion, DEFAULT_APP_VERSION);
     assert.equal(statusJson.policy.routePreference, "auto");
-    assert.equal(statusJson.policy.includePrerelease, true);
+    assert.equal(statusJson.policy.includePrerelease, false);
     assert.equal(statusJson.policy.customGhProxyPrefix, "");
     assert.equal(statusJson.policy.autoCheckEnabled, false);
     assert.equal(statusJson.autoCheckEnabled, false);
@@ -863,9 +875,11 @@ test("AppUpdater downloadUpdate switches to fallback source when primary asset C
   try {
     const dataDir = makeTempDir("prismux-updater-dl-fallback-");
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.0.1-alpha.1",
       dataDir,
-      initialPolicy: { routePreference: "domestic" },
+      initialPolicy: { routePreference: "domestic", includePrerelease: true },
       giteeApiBase: giteeRef.baseUrl,
       githubApiBase: githubRef.baseUrl,
       maxRetries: 1,
@@ -1038,6 +1052,8 @@ test(
     try {
       const dataDir = makeTempDir("prismux-updater-head-3part-");
       const updater = new AppUpdater({
+        platform: "win32",
+        arch: "x64",
         currentVersion: "0.1.2-preview.4",
         dataDir,
         sevenZipPath: sevenZip,
@@ -1219,6 +1235,8 @@ test(
     try {
       const dataDir = makeTempDir("prismux-updater-head405-3part-");
       const updater = new AppUpdater({
+        platform: "win32",
+        arch: "x64",
         currentVersion: "0.1.2-preview.4",
         dataDir,
         sevenZipPath: sevenZip,
@@ -1329,6 +1347,8 @@ test("AppUpdater throttles high-frequency chunk SSE broadcasts while preserving 
   try {
     const dataDir = makeTempDir("prismux-updater-throttle-");
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.1.2-preview.4",
       dataDir,
       initialPolicy: { routePreference: "global", includePrerelease: true },
@@ -1647,6 +1667,8 @@ test("AppUpdater preserves full v0.1.3-preview.1 releaseNotes across GitHub API,
 
   try {
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.1.2-preview.4",
       dataDir: makeTempDir("prismux-updater-notes-"),
       githubApiBase: `${mockRef.baseUrl}/gh-api`,
@@ -1799,6 +1821,8 @@ test("AppUpdater falls back to alternate source during check and download when p
 
   try {
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.2.4-rc.4",
       dataDir: makeTempDir("prismux-updater-asset-fallback-"),
       githubApiBase: `${mockRef.baseUrl}/gh-api`,
@@ -1893,6 +1917,8 @@ test("AppUpdater downloadUpdate singleflight deduplicates concurrent downloads a
 
   try {
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.2.8",
       dataDir: makeTempDir("prismux-updater-singleflight-"),
       githubApiBase: `${mockRef.baseUrl}/gh-api`,
@@ -2024,6 +2050,8 @@ test("AppUpdater segmented Range download recovers transiently failed chunk whil
 
   try {
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.2.8",
       dataDir: makeTempDir("prismux-updater-chunk-recover-"),
       githubApiBase: `${mockRef.baseUrl}/gh-api`,
@@ -2061,4 +2089,95 @@ test("AppUpdater segmented Range download recovers transiently failed chunk whil
   } finally {
     await closeMockServer(mockRef.server);
   }
+});
+
+test("AppUpdater v2 policy migration defaults legacy prerelease configs to stable while preserving explicit opt-in, and classifies macOS/Linux assets", () => {
+  const dataDir = makeTempDir("prismux-updater-v2-migrate-");
+  // Simulate legacy pre-1.0 persisted policy without policySchemaVersion
+  writeFileSync(
+    join(dataDir, "updater-policy.json"),
+    JSON.stringify({
+      routePreference: "domestic",
+      includePrerelease: true,
+      customGhProxyPrefix: "",
+      pluginRegistryOverride: "auto",
+      timeoutMs: 15000,
+    }),
+    "utf8",
+  );
+
+  const migrated = new AppUpdater({ dataDir, currentVersion: "0.6.1-rc.1" });
+  assert.equal(migrated.getPolicy().includePrerelease, false);
+  assert.equal(migrated.getPolicy().routePreference, "domestic");
+  assert.equal(migrated.getPolicy().policySchemaVersion, 2);
+
+  // Explicit post-v2 opt-in into 先行版 (prerelease) must persist across restarts
+  migrated.setPolicy({ includePrerelease: true });
+  const reloaded = new AppUpdater({ dataDir, currentVersion: "0.6.1-rc.1" });
+  assert.equal(reloaded.getPolicy().includePrerelease, true);
+  assert.equal(reloaded.getPolicy().policySchemaVersion, 2);
+
+  // Cross-platform asset classification
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-mac-arm64.dmg", "1.0.0", "darwin", "arm64"),
+    "mac-dmg",
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-mac-x64.dmg", "1.0.0", "darwin", "arm64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-Setup-1.0.0-win-x64.exe", "1.0.0", "darwin", "arm64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-linux-x64.AppImage", "1.0.0", "linux", "x64"),
+    "linux-appimage",
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-linux-x64.deb", "1.0.0", "linux", "x64"),
+    "linux-deb",
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-linux-arm64.AppImage", "1.0.0", "linux", "x64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("prismux-plugin-qq-1.0.0.wb-plugin", "1.0.0", "linux", "x64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-win-x64.exe", "1.0.0", "darwin", "arm64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-win-x64.exe", "1.0.0", "linux", "x64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-win-x64.exe", "1.0.0", "win32", "x64"),
+    "setup-exe",
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.1-beta.1-win-x64.exe", "1.0.1-beta.1", "win32", "x64"),
+    "setup-exe",
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-win-arm64.exe", "1.0.0", "win32", "x64"),
+    null,
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-1.0.0-win-arm64.exe", "1.0.0", "win32", "arm64"),
+    "setup-exe",
+  );
+  assert.equal(
+    classifyPackageAssetKind("Prismux-Setup-1.0.0-win-x64.exe", "1.0.0", "win32", "x64"),
+    "setup-exe",
+  );
+  assert.equal(classifyPackageAssetKind("unrelated-helper.exe", "1.0.0", "win32", "x64"), null);
+  assert.equal(extractInstallerVersionFromFilename("Prismux-1.0.0-win-x64.exe"), "1.0.0");
+  assert.equal(
+    extractInstallerVersionFromFilename("Prismux-1.0.1-beta.1-win-x64.exe.7z.001"),
+    "1.0.1-beta.1",
+  );
 });

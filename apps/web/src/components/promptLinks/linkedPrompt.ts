@@ -17,7 +17,6 @@ export function warnAboutHiddenCharacters(prompt: LinkedPrompt): void {
         { count: prompt.hiddenCharacters },
       ),
     ),
-    timeout: 0,
   });
 }
 
@@ -44,7 +43,7 @@ export function placeLinkedPrompt(
     type: "info",
     title: m(msg("Linked prompt ready")),
     description: m(msg("This thread already has a draft. Replace it with the linked prompt?")),
-    timeout: 0,
+    timeout: 6_000,
     actionProps: {
       children: m(msg("Replace draft")),
       onClick: () => {

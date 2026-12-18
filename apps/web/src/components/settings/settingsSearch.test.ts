@@ -170,16 +170,17 @@ describe("searchSettings", () => {
       "work-steps-display",
       "work-steps-collapse-timing",
       "collapsed-assistant-reply-mode",
-      "effort-display",
       "reasoning-translation",
       "math-rendering",
       "thread-details-items",
-      "composer-context",
       "proactive-panels",
-      "working-shelf",
     ]) {
       expect(byId.get(id)?.to, id).toBe("/settings/chat");
     }
+    // Dead/superseded legacy switches removed from settings & search index
+    expect(byId.has("composer-context")).toBe(false);
+    expect(byId.has("effort-display")).toBe(false);
+    expect(byId.has("working-shelf")).toBe(false);
     // Moved from /settings/chat -> /settings/providers (Agent configurator Tab 2: Defaults & policies)
     for (const id of [
       "default-model",
@@ -644,11 +645,9 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/memory-sync", "sync")).toBe("/settings/sync");
     expect(movedSettingsPath("/settings/memory-sync", "prismux-e2ee-sync")).toBe("/settings/sync");
     expect(movedSettingsPath("/settings/appearance", "work-steps-display")).toBe("/settings/chat");
-    expect(movedSettingsPath("/settings/appearance", "composer-context")).toBe("/settings/chat");
     expect(movedSettingsPath("/settings/source-control", "proactive-panels")).toBe(
       "/settings/chat",
     );
-    expect(movedSettingsPath("/settings/general", "working-shelf")).toBe("/settings/chat");
     expect(movedSettingsPath("/settings/general", "reopen-onboarding")).toBe("/settings/about");
     expect(movedSettingsPath("/settings/chat", "add-project-starts-in")).toBe("/settings/projects");
     expect(movedSettingsPath("/settings/chat", "ghq-clone-layout")).toBe("/settings/projects");

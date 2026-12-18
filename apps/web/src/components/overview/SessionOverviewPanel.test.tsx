@@ -880,4 +880,78 @@ describe("SessionOverviewPanel SSR & Component Markup", () => {
     expect(areDaemonPtySessionsEqual(base, [{ ...base[0]!, pid: 9999 }])).toBe(false);
     expect(areDaemonPtySessionsEqual(base, [])).toBe(false);
   });
+
+  it("preserves +1w review diff stats via gitStatusFallback when overview query is empty and respects branchChanges", () => {
+    const html = renderToStaticMarkup(
+      <SessionOverviewPanel
+        {...makeBaseProps({
+          gitCwd: null,
+          worktreePath: null,
+          gitStatusFallback: {
+            isRepo: true,
+            hasPrimaryRemote: true,
+            isDefaultRef: false,
+            refName: "feat/big-refactor",
+            hasWorkingTreeChanges: true,
+            workingTree: {
+              files: [{ path: "src/new-edit.ts", insertions: 4, deletions: 1 }],
+              insertions: 4,
+              deletions: 1,
+            },
+            branchChanges: {
+              baseRef: "main",
+              insertions: 10_420,
+              deletions: 310,
+            },
+            hasUpstream: true,
+            aheadCount: 3,
+            behindCount: 0,
+            aheadOfDefaultCount: 3,
+            pr: null,
+          } as never,
+        })}
+      />,
+    );
+    expect(html).toContain('data-overview-action="review"');
+    expect(html).toContain("+10420");
+    expect(html).toContain("-310");
+  });
+
+  it("purifies draft / no-session overview: never leaks another session's git diff, modified files, or global PTYs", () => {
+    const html = renderToStaticMarkup(
+      <SessionOverviewPanel
+        {...makeBaseProps({
+          isServerThread: false,
+          worktreePath: null,
+          gitCwd: "/work/main-repo",
+          gitStatusFallback: {
+            isRepo: true,
+            hasPrimaryRemote: true,
+            isDefaultRef: true,
+            refName: "master",
+            hasWorkingTreeChanges: true,
+            workingTree: {
+              files: [{ path: "安排牛娘娘", insertions: 12_867, deletions: 0 }],
+              insertions: 12_867,
+              deletions: 0,
+            },
+            branchChanges: {
+              baseRef: "master",
+              insertions: 12_867,
+              deletions: 0,
+            },
+            hasUpstream: true,
+            aheadCount: 0,
+            behindCount: 0,
+            aheadOfDefaultCount: 0,
+            pr: null,
+          } as never,
+        })}
+      />,
+    );
+    expect(html).toContain('data-overview-empty="1"');
+    expect(html).toContain('data-overview-empty-state="1"');
+    expect(html).not.toContain("+12867");
+    expect(html).not.toContain("安排牛娘娘");
+  });
 });

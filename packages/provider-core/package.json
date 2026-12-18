@@ -35,6 +35,10 @@
       "types": "./src/server/contextInjectionTracker.ts",
       "import": "./src/server/contextInjectionTracker.ts"
     },
+    "./server/diskSkills": {
+      "types": "./src/server/diskSkills.ts",
+      "import": "./src/server/diskSkills.ts"
+    },
     "./server/driver": {
       "types": "./src/server/driver.ts",
       "import": "./src/server/driver.ts"
@@ -138,6 +142,10 @@
     "./server/randomUuid": {
       "types": "./src/server/randomUuid.ts",
       "import": "./src/server/randomUuid.ts"
+    },
+    "./server/proposedPlanExtraction": {
+      "types": "./src/server/proposedPlanExtraction.ts",
+      "import": "./src/server/proposedPlanExtraction.ts"
     },
     "./server/runtimeInstructions": {
       "types": "./src/server/runtimeInstructions.ts",

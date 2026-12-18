@@ -3491,10 +3491,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
-    artifactName:
-      platform === "win"
-        ? "Prismux-Setup-${version}-win-${arch}.${ext}"
-        : "Prismux-${version}-${arch}.${ext}",
+    artifactName: `Prismux-\${version}-${platform}-\${arch}.\${ext}`,
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -3633,6 +3630,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           StartupWMClass: "io.prismux.desktop",
         },
       },
+      extraFiles: [
+        {
+          from: path.join(repoRoot, "apps/desktop/resources/linux/io.prismux.desktop.metainfo.xml"),
+          to: "usr/share/metainfo/io.prismux.desktop.metainfo.xml",
+        },
+      ],
     };
     // electron-updater replaces an installed AppImage in place only when its name has no x.y.z version.
     if (buildConfig.publish) {

@@ -2,6 +2,10 @@ import {
   assessExtremeHighRiskOperation,
   type ChiefExtremeRiskCategory,
 } from "./chiefExtremeRiskGuard.ts";
+import {
+  classifyToolOperationCapability,
+  parseStructuredToolApprovalPayload,
+} from "./permissionPolicy.ts";
 
 export type ApprovalGuideLevel = "info" | "caution" | "danger";
 
@@ -318,7 +322,65 @@ export function explainApprovalOperation(input: ExplainApprovalInput): ApprovalO
     };
   }
 
-  // 3. Kind-specific concrete Chinese breakdown
+  // 3. Structured MCP / tool invocation payloads take priority over generic `"command"` fallback
+  //    so ACP/MCP calls like `{ "tool": "prismux_thread_read", "arguments": ... }` are never
+  //    mislabeled as raw terminal shell commands.
+  const structuredTool = parseStructuredToolApprovalPayload(detail);
+  const matchedMcpToken = /\b(mcp[_:-][A-Za-z0-9_:-]+)/i.exec(detail)?.[1];
+  const classifiedOperation = classifyToolOperationCapability({
+    kind,
+    title: toolLabel || undefined,
+    toolName: structuredTool?.toolName ?? (toolLabel || matchedMcpToken || undefined),
+    detail,
+  });
+  const isMcpToolRequest =
+    kind === "mcp-elicitation" ||
+    kind === "mcp" ||
+    structuredTool !== null ||
+    matchedMcpToken !== undefined;
+
+  if (isMcpToolRequest) {
+    const resolvedToolName = structuredTool?.toolName ?? (toolLabel || matchedMcpToken || "");
+    const isReadOnlyTool =
+      classifiedOperation.capability === "read_observe" ||
+      /mcp_prismux_prismux_(?:project|thread_list|thread_read|memory_search|capabilities)\b/i.test(
+        detail,
+      );
+    facts[0] = {
+      label: "审批类型",
+      value: isReadOnlyTool ? "只读工具查询" : "MCP 工具 / 应用调用",
+    };
+    if (resolvedToolName && resolvedToolName !== toolLabel) {
+      facts.push({ label: "调用工具", value: resolvedToolName });
+    }
+    if (structuredTool?.action) {
+      facts.push({ label: "操作动作", value: structuredTool.action });
+    }
+    if (reason) facts.push({ label: "模型说明理由", value: reason });
+    facts.push({
+      label: "生效范围",
+      value: isReadOnlyTool ? "只读查询（不修改文件或外部数据）" : "仅本次工具调用",
+    });
+    return {
+      level: isReadOnlyTool ? "info" : "caution",
+      levelLabelZh: isReadOnlyTool ? "低风险 · 只读查询" : "MCP 工具调用",
+      scope: "mcp",
+      titleZh: isReadOnlyTool
+        ? `只读工具查询审批${resolvedToolName ? ` · ${resolvedToolName}` : ""}`
+        : `工具调用审批${resolvedToolName ? ` · ${resolvedToolName}` : ""}`,
+      whatZh: isReadOnlyTool
+        ? `调用只读工具${resolvedToolName ? `（${resolvedToolName}）` : ""}查询工作区、会话或上下文状态。`
+        : `调用扩展 / MCP 工具${resolvedToolName ? `（${resolvedToolName}）` : ""}执行请求动作。`,
+      impactZh: isReadOnlyTool
+        ? "纯只读状态读取，不会修改代码、文件或外部服务数据。"
+        : "将把参数交给对应工具服务执行，可能读写本地状态或触发外部服务副作用；请核对下方工具名与参数。",
+      adviceZh: DEFAULT_ADVICE_ZH,
+      facts,
+      isExtremeHighRisk: false,
+    };
+  }
+
+  // 4. Kind-specific concrete Chinese breakdown
   if (kind === "command") {
     const cmdInfo = classifyCommandSemantics(detail);
     facts.push({ label: "动作分类", value: cmdInfo.categoryLabel });
@@ -366,30 +428,6 @@ export function explainApprovalOperation(input: ExplainApprovalInput): ApprovalO
       whatZh: "代理请求读取指定文件或目录内容（可能位于当前工作区之外）。",
       impactZh:
         "不会修改或删除任何文件，但文件内容将进入当前会话上下文；请确认目标文件不含未授权泄露的私钥或密码。",
-      adviceZh: DEFAULT_ADVICE_ZH,
-      facts,
-      isExtremeHighRisk: false,
-    };
-  }
-
-  if (kind === "mcp-elicitation" || kind === "mcp" || /\bmcp[_:-]/i.test(detail)) {
-    const isPrismuxReadonly =
-      /mcp_prismux_prismux_(?:project|thread_list|thread_read|memory_search|capabilities)/i.test(
-        detail,
-      );
-    if (reason) facts.push({ label: "模型说明理由", value: reason });
-    facts.push({ label: "生效范围", value: "仅本次工具调用" });
-    return {
-      level: isPrismuxReadonly ? "info" : "caution",
-      levelLabelZh: isPrismuxReadonly ? "低风险 · 内置查询" : "MCP 工具调用",
-      scope: "mcp",
-      titleZh: isPrismuxReadonly ? "Prismux 内置只读查询审批" : "MCP 外部工具调用审批",
-      whatZh: isPrismuxReadonly
-        ? "调用 Prismux 内置工作台只读工具查询项目、会话或记忆状态。"
-        : `调用外部或扩展 MCP 工具${toolLabel ? `（${toolLabel}）` : ""}执行请求动作。`,
-      impactZh: isPrismuxReadonly
-        ? "仅读取工作台内部状态，不会修改代码或外部数据。"
-        : "将把参数交给对应 MCP 服务执行，可能读写本地状态或触发外部服务副作用；请核对下方工具名与参数。",
       adviceZh: DEFAULT_ADVICE_ZH,
       facts,
       isExtremeHighRisk: false,

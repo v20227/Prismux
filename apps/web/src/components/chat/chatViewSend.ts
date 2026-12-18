@@ -115,7 +115,6 @@ export async function startFanoutThread(input: {
         description: error instanceof Error ? error.message : m(msg("Failed to send message.")),
         ...(retainedThreadId
           ? {
-              timeout: 0,
               data: {
                 secondaryActionProps: {
                   children: m(msg("Allow retry")),

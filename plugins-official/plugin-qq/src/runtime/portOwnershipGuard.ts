@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as net from "node:net";
 import { basename } from "node:path";
 import { promisify } from "node:util";
+import { execLinuxBashScript } from "./linuxHostExec.js";
 import type { QqPortReassignmentInfo } from "./types.js";
 import { execWslBashScript } from "./wslExec.js";
 
@@ -24,13 +25,15 @@ export interface LinuxProcessRecord {
   readonly args: string;
 }
 
+export type PortOwnershipScope = "windows" | "wsl" | "linux";
+
 export interface PortOwnerProcessInfo {
   readonly port: number;
   readonly pid: number;
   readonly processName: string;
   readonly commandLine: string;
   readonly executablePath?: string;
-  readonly scope: "windows" | "wsl";
+  readonly scope: PortOwnershipScope;
 }
 
 export interface PortOwnershipInspection {
@@ -45,7 +48,7 @@ export interface PortPreflightRequestItem {
   readonly name: string;
   readonly port: number;
   readonly configurable: boolean;
-  readonly scope: "windows" | "wsl";
+  readonly scope: PortOwnershipScope;
   readonly maxScanOffset?: number;
 }
 
@@ -80,13 +83,13 @@ export interface PortPreflightOptions {
   readonly managedDataRoots?: readonly string[];
   readonly gracefulWaitTimeoutMs?: number;
   readonly pollIntervalMs?: number;
-  readonly gracefulStopSameKind?: (scope: "windows" | "wsl") => Promise<void>;
+  readonly gracefulStopSameKind?: (scope: PortOwnershipScope) => Promise<void>;
   readonly inspectPort?: (
     port: number,
-    scope: "windows" | "wsl",
+    scope: PortOwnershipScope,
   ) => Promise<PortOwnershipInspection>;
-  readonly isPortAvailable?: (port: number, scope: "windows" | "wsl") => Promise<boolean>;
-  readonly forceKillSameKindPid?: (pid: number, scope: "windows" | "wsl") => Promise<boolean>;
+  readonly isPortAvailable?: (port: number, scope: PortOwnershipScope) => Promise<boolean>;
+  readonly forceKillSameKindPid?: (pid: number, scope: PortOwnershipScope) => Promise<boolean>;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly log?: (level: "info" | "warn" | "error", message: string) => void;
 }
@@ -401,6 +404,8 @@ export function classifyPortOwnerProcess(
     exeNormalized.includes("plugin-data/qq/runtime") ||
     cmdNormalized.includes(".prismux-qq-wsl/neronet") ||
     exeNormalized.includes(".prismux-qq-wsl/neronet") ||
+    cmdNormalized.includes(".prismux-qq-linux/neronet") ||
+    exeNormalized.includes(".prismux-qq-linux/neronet") ||
     cmdNormalized.includes("start-neronet.ps1");
 
   if (isRuntimeHost && (matchesNeroNetSignature || matchesManagedRoot)) {
@@ -641,6 +646,139 @@ export async function forceKillVerifiedWindowsSameKindPid(
   }
 }
 
+async function queryNativeLinuxPortSnapshot(): Promise<{
+  readonly ssMap: Map<number, Array<{ readonly pid: number; readonly processName: string }>>;
+  readonly psMap: Map<number, LinuxProcessRecord>;
+}> {
+  if (process.platform !== "linux") {
+    return { ssMap: new Map(), psMap: new Map() };
+  }
+  try {
+    const { stdout } = await execLinuxBashScript({
+      transport: { kind: "native", login: false },
+      script: buildWslPortSnapshotScript(),
+      timeoutMs: 8_000,
+    });
+    const parts = stdout.split("===PMX_PS===");
+    const ssMap = parseLinuxSsListeningOutput(parts[0] ?? "");
+    const psMap = parseLinuxPsOutput(parts[1] ?? "");
+    return { ssMap, psMap };
+  } catch {
+    return { ssMap: new Map(), psMap: new Map() };
+  }
+}
+
+export async function inspectNativeLinuxPortOwnership(
+  port: number,
+  options?: {
+    readonly managedDataRoots?: readonly string[];
+    readonly snapshotCache?: {
+      readonly ssMap: Map<number, Array<{ readonly pid: number; readonly processName: string }>>;
+      readonly psMap: Map<number, LinuxProcessRecord>;
+    };
+  },
+): Promise<PortOwnershipInspection> {
+  const snap = options?.snapshotCache ?? (await queryNativeLinuxPortSnapshot());
+  const listeners = snap.ssMap.get(port) ?? [];
+  if (listeners.length === 0) {
+    const bindable = await canBindLocalTcpPort(port);
+    if (bindable) {
+      return {
+        port,
+        occupied: false,
+        classification: "free",
+        owner: null,
+        reason: "Linux 端口空闲",
+      };
+    }
+    return {
+      port,
+      occupied: true,
+      classification: "foreign",
+      owner: {
+        port,
+        pid: -1,
+        processName: "unknown",
+        commandLine: "",
+        scope: "linux",
+      },
+      reason: "端口无法绑定但 ss 未返回监听 PID，按异类进程保护处理",
+    };
+  }
+  const primary = listeners[0]!;
+  const psRec = primary.pid > 0 ? snap.psMap.get(primary.pid) : undefined;
+  const parentMap = new Map<number, number>();
+  for (const [pid, rec] of snap.psMap.entries()) {
+    parentMap.set(pid, rec.parentPid);
+  }
+  const ancestorPids = collectAncestorPids(process.pid, parentMap);
+  const owner: PortOwnerProcessInfo = {
+    port,
+    pid: primary.pid,
+    processName: psRec?.comm || primary.processName || "unknown",
+    commandLine: psRec?.args || primary.processName || "",
+    scope: "linux",
+  };
+  const classified = classifyPortOwnerProcess(owner, {
+    currentPid: process.pid,
+    currentPpid: process.ppid,
+    ancestorPids,
+    managedDataRoots: options?.managedDataRoots,
+  });
+  return {
+    port,
+    occupied: true,
+    classification: classified.classification,
+    owner,
+    reason: classified.reason,
+  };
+}
+
+export async function forceKillVerifiedNativeLinuxSameKindPid(
+  pid: number,
+  options?: { readonly managedDataRoots?: readonly string[] },
+): Promise<boolean> {
+  if (process.platform !== "linux" || !Number.isInteger(pid) || pid <= 4 || pid === process.pid) {
+    return false;
+  }
+  const snap = await queryNativeLinuxPortSnapshot();
+  const rec = snap.psMap.get(pid);
+  if (!rec) return true;
+  const parentMap = new Map<number, number>();
+  for (const [p, r] of snap.psMap.entries()) {
+    parentMap.set(p, r.parentPid);
+  }
+  const ancestorPids = collectAncestorPids(process.pid, parentMap);
+  const verdict = classifyPortOwnerProcess(
+    {
+      port: 0,
+      pid,
+      processName: rec.comm,
+      commandLine: rec.args,
+      scope: "linux",
+    },
+    {
+      currentPid: process.pid,
+      currentPpid: process.ppid,
+      ancestorPids,
+      managedDataRoots: options?.managedDataRoots,
+    },
+  );
+  if (verdict.classification !== "same_kind") {
+    return false;
+  }
+  try {
+    await execLinuxBashScript({
+      transport: { kind: "native", login: false },
+      script: `kill -TERM ${pid} 2>/dev/null || true; sleep 0.6; if kill -0 ${pid} 2>/dev/null; then kill -KILL ${pid} 2>/dev/null || true; fi`,
+      timeoutMs: 6_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function forceKillVerifiedWslSameKindPid(
   distro: string,
   pid: number,
@@ -718,11 +856,19 @@ export async function preflightPorts(
         readonly psMap: Map<number, LinuxProcessRecord>;
       }
     | undefined;
+  let linuxSnapCache:
+    | {
+        readonly ssMap: Map<number, Array<{ readonly pid: number; readonly processName: string }>>;
+        readonly psMap: Map<number, LinuxProcessRecord>;
+      }
+    | undefined;
 
-  const invalidateCache = (scope: "windows" | "wsl") => {
+  const invalidateCache = (scope: PortOwnershipScope) => {
     if (scope === "windows") {
       winNetstatCache = undefined;
       winProcTableCache = undefined;
+    } else if (scope === "linux") {
+      linuxSnapCache = undefined;
     } else {
       wslSnapCache = undefined;
     }
@@ -730,10 +876,19 @@ export async function preflightPorts(
 
   const inspectPort = async (
     port: number,
-    scope: "windows" | "wsl",
+    scope: PortOwnershipScope,
   ): Promise<PortOwnershipInspection> => {
     if (options.inspectPort) {
       return options.inspectPort(port, scope);
+    }
+    if (scope === "linux") {
+      if (!linuxSnapCache) {
+        linuxSnapCache = await queryNativeLinuxPortSnapshot();
+      }
+      return inspectNativeLinuxPortOwnership(port, {
+        managedDataRoots: options.managedDataRoots,
+        snapshotCache: linuxSnapCache,
+      });
     }
     if (scope === "wsl") {
       const distro = options.wslDistro?.trim() ?? "";
@@ -768,13 +923,22 @@ export async function preflightPorts(
     });
   };
 
-  const isPortAvailable = async (port: number, scope: "windows" | "wsl"): Promise<boolean> => {
+  const isPortAvailable = async (port: number, scope: PortOwnershipScope): Promise<boolean> => {
     if (options.isPortAvailable) {
       return options.isPortAvailable(port, scope);
     }
     if (options.inspectPort) {
       const res = await options.inspectPort(port, scope);
       return !res.occupied;
+    }
+    if (scope === "linux") {
+      if (!linuxSnapCache) {
+        linuxSnapCache = await queryNativeLinuxPortSnapshot();
+      }
+      if ((linuxSnapCache.ssMap.get(port)?.length ?? 0) > 0) {
+        return false;
+      }
+      return canBindLocalTcpPort(port);
     }
     if (scope === "wsl") {
       const distro = options.wslDistro?.trim() ?? "";
@@ -793,9 +957,14 @@ export async function preflightPorts(
     return canBindLocalTcpPort(port);
   };
 
-  const forceKillSameKind = async (pid: number, scope: "windows" | "wsl"): Promise<boolean> => {
+  const forceKillSameKind = async (pid: number, scope: PortOwnershipScope): Promise<boolean> => {
     if (options.forceKillSameKindPid) {
       return options.forceKillSameKindPid(pid, scope);
+    }
+    if (scope === "linux") {
+      return forceKillVerifiedNativeLinuxSameKindPid(pid, {
+        managedDataRoots: options.managedDataRoots,
+      });
     }
     if (scope === "wsl") {
       const distro = options.wslDistro?.trim() ?? "";
@@ -809,7 +978,7 @@ export async function preflightPorts(
   };
 
   const reserved = new Set<string>();
-  const gracefulStopRan = new Set<"windows" | "wsl">();
+  const gracefulStopRan = new Set<PortOwnershipScope>();
   const results: PortPreflightItemResult[] = [];
   const reassignments: QqPortReassignmentInfo[] = [];
   const blockingErrors: string[] = [];
@@ -937,7 +1106,9 @@ export async function preflightPorts(
     const blockMsg =
       item.scope === "windows"
         ? `NeroNet 固定状态端口 ${item.port} 已被外部进程 ${foreignProcess} 占用（为保障安全绝不终止异类进程）。请先关闭或迁移占用端口 ${item.port} 的程序，或切换至「WSL2 Linux 隔离运行」模式（WSL 独立命名空间完全免疫 Windows 5100 端口冲突）。`
-        : `WSL 内 NeroNet 固定状态端口 ${item.port} 已被外部进程 ${foreignProcess} 占用（为保障安全绝不终止异类进程）。请在 WSL 中释放端口 ${item.port} 后重试。`;
+        : item.scope === "linux"
+          ? `本机 NeroNet 固定状态端口 ${item.port} 已被外部进程 ${foreignProcess} 占用（为保障安全绝不终止异类进程）。请先释放端口 ${item.port} 后重试，或切换至「外部 OneBot v11」模式。`
+          : `WSL 内 NeroNet 固定状态端口 ${item.port} 已被外部进程 ${foreignProcess} 占用（为保障安全绝不终止异类进程）。请在 WSL 中释放端口 ${item.port} 后重试。`;
     options.log?.("error", blockMsg);
     blockingErrors.push(blockMsg);
     results.push({
@@ -966,6 +1137,7 @@ export const portOwnershipGuard = {
   classifyPortOwnerProcess,
   inspectWindowsPortOwnership,
   inspectWslPortOwnership,
+  inspectNativeLinuxPortOwnership,
   parseWindowsNetstatListeningPids,
   parseWindowsWin32ProcessJson,
   parseLinuxSsListeningOutput,

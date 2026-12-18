@@ -40,6 +40,9 @@ import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previe
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import type { useDeviceState } from "../../state/device";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { openInlineExtensionsInStore } from "@prismux/wallpaper";
+import { useOptionalPrismuxActions } from "../../prismux/PrismuxRuntimeProvider";
+import { subscribeOpenExtensionsSidebar } from "../../prismux/seasonal/seasonalSceneBridge";
 import { openDeviceSetupDialog } from "./ChatOverlayHosts";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -114,6 +117,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   } = input;
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  const prismuxActions = useOptionalPrismuxActions();
   const onToggleDiff = () => {
     if (!isServerThread) {
       return;
@@ -200,6 +204,13 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "wallpaper");
   };
   const addWallpaperSurfaceStable = useStableCallback(addWallpaperSurface);
+  const openExtensionsSidebar = () => {
+    if (prismuxActions?.wallpaperStore) {
+      openInlineExtensionsInStore(prismuxActions.wallpaperStore);
+    }
+    addWallpaperSurface();
+  };
+  const openExtensionsSidebarStable = useStableCallback(openExtensionsSidebar);
   const toggleWallpaperSurface = () => {
     if (inSplit) {
       useRightPanelStore.getState().toggleSplitGlobalWallpaper();
@@ -428,11 +439,20 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     "diff.toggle": () => onToggleDiff(),
   } satisfies ChatShortcutCommands;
 
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- subscribes to global Extensions sidebar open requests (e.g. roof Pet right-click fallback)
+  useEffect(() => {
+    if (embedded) return;
+    return subscribeOpenExtensionsSidebar(() => {
+      openExtensionsSidebarStable();
+    });
+  }, [embedded, openExtensionsSidebarStable]);
+
   return {
     shortcuts,
     activateRightPanelSurfaceStable,
     addDeviceSurfaceStable,
     addWallpaperSurfaceStable,
+    openExtensionsSidebarStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,
     addPullRequestSurfaceStable,

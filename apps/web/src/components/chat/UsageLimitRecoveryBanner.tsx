@@ -7,8 +7,6 @@ import {
   type RunId,
 } from "@prismux/core-contracts";
 import { type TimestampFormat } from "@prismux/core-contracts/settings";
-import { deadlineStore } from "@prismux/client-runtime/clock";
-import { limitRecoveryOwnsSnooze } from "@prismux/client-runtime/state/thread-execution";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -31,7 +29,6 @@ type RecoveryProps = {
   stoppedAt: string;
   settled: boolean;
   requestPending: boolean;
-  snoozedUntil: string | null;
   recovery: OrchestrationV2LimitRecovery | null;
   timestampFormat: TimestampFormat;
   resetPassed?: boolean;
@@ -48,7 +45,7 @@ function parseEpochMs(isoDate: string | null): number | null {
 function limitRecoveryScheduleState(
   props: Pick<
     RecoveryProps,
-    "runId" | "resetAt" | "stoppedAt" | "settled" | "requestPending" | "recovery" | "snoozedUntil"
+    "runId" | "resetAt" | "stoppedAt" | "settled" | "requestPending" | "recovery"
   >,
 ) {
   // The server refuses recovery changes while a request is pending.
@@ -62,14 +59,7 @@ function limitRecoveryScheduleState(
     props.recovery?.runId === props.runId &&
     props.recovery.resetAt === props.resetAt &&
     props.recovery.autoResume;
-  const displayAt =
-    resumes &&
-    props.resetAt &&
-    props.snoozedUntil &&
-    Date.parse(props.snoozedUntil) > Date.parse(props.resetAt)
-      ? props.snoozedUntil
-      : props.resetAt;
-  return { canSchedule, resumes, displayAt };
+  return { canSchedule, resumes, displayAt: props.resetAt };
 }
 
 export function useUsageLimitRecoveryBannerItem(
@@ -149,43 +139,26 @@ export function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({ runId, resetAt, recovery, onChange }: RecoveryProps) {
   const gt = useGT();
   const [pending, setPending] = useState(false);
 
   const scheduled =
     recovery?.runId === runId && recovery.resetAt === resetAt && recovery.autoResume;
-  // The server leaves snoozedUntil in place after the timer wakes the thread,
-  // so a snooze whose reset has passed is no longer active.
   const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
-  const snoozed =
-    limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil }) && !resetPassed;
-  async function toggle(action: "resume" | "snooze") {
+  async function toggleResume() {
     if (resetAt === null) return;
-    if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
-      toastManager.add({
-        type: "error",
-        title: m(msg("Could not snooze thread")),
-        description: m(msg("The reset time has passed. Retry the thread manually.")),
-      });
-      // The deadline timer can lag after a throttled tab or sleep; disable now.
-      deadlineStore(Date.parse(resetAt)).refresh();
-      return;
-    }
     setPending(true);
     try {
       await onChange({
         runId,
         resetAt,
-        ...(action === "resume" ? { autoResume: !scheduled } : { snooze: !snoozed }),
+        autoResume: !scheduled,
       });
     } catch (cause) {
       toastManager.add({
         type: "error",
-        title:
-          action === "resume"
-            ? m(msg("Could not change auto-resume"))
-            : m(msg("Could not snooze thread")),
+        title: m(msg("Could not change auto-resume")),
         description: thrownErrorMessage(cause, m) ?? m(msg("An error occurred.")),
       });
     }
@@ -194,7 +167,7 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
   // Inline errors would widen the actions column and crush the title.
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
-      <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
+      <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggleResume()}>
         {pending
           ? gt("Saving...")
           : scheduled
@@ -202,13 +175,6 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
             : resetPassed
               ? gt("Resume now")
               : gt("Resume at reset")}
-      </InlineButton>
-      <InlineButton
-        touchTarget="padded"
-        disabled={pending || (!snoozed && resetPassed)}
-        onClick={() => void toggle("snooze")}
-      >
-        {pending ? gt("Saving...") : snoozed ? gt("Wake now") : gt("Snooze until reset")}
       </InlineButton>
     </span>
   );

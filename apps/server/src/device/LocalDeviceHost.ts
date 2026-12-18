@@ -2,6 +2,7 @@ import { pruneLocalDeviceTools } from "./deviceToolMaintenance.ts";
 import { deviceToolInstallMessage } from "@prismux/core-contracts";
 // The hub runs at origin root; T3 strips its prefix and the Device panel derives stream URLs from it.
 import {
+  DeviceBootError,
   type DeviceHostSummary,
   type DevicePlatform,
   type DevicePlatformAvailability,
@@ -36,6 +37,20 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { writeFileStringAtomically } from "@prismux/core-shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import {
+  detectHostHttpProxy,
+  normalizeProxyForAndroidEmulator,
+  repairAvdConfigBeforeBoot,
+  resolveAndroidAvdHome,
+} from "./AndroidAvdManager.ts";
+import { normalizeDeviceLocale } from "./DeviceActions.ts";
+import {
+  type HiddenEmulatorSpawnHandle,
+  readPersistedAvdLocale,
+  readPersistedBootstrapSdkRoot,
+  spawnHiddenAndroidEmulator,
+  writePersistedBootstrapConfig,
+} from "./DeviceBootstrapService.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
@@ -165,15 +180,36 @@ const platformReason = Effect.fn("LocalDeviceHost.platformReason")(function* (
   }
   const sdk = yield* androidSdk;
   if (!sdk.root)
-    return "Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory. 未检测到 Android SDK，请安装 Android Studio（默认位于 %LOCALAPPDATA%\\Android\\Sdk）或配置 ANDROID_HOME / ANDROID_SDK_ROOT。";
+    return "Android SDK was not found. Use Prismux one-click setup in the Device panel or set ANDROID_HOME to your SDK directory. 未检测到 Android SDK，请在侧边栏手机模拟器面板点击「一键配置手机模拟器」，或设置 ANDROID_HOME / ANDROID_SDK_ROOT。";
   if (!sdk.adb)
-    return `Android SDK Platform-Tools are missing from ${sdk.root}. Install them in Android Studio's SDK Manager. 已检测到 SDK，但缺少 platform-tools（adb），请在 SDK Manager 中安装 Android SDK Platform-Tools。`;
-  if (!sdk.emulator)
-    return `Android Emulator is missing from ${sdk.root}. Install it in Android Studio's SDK Manager. 已检测到 SDK，但缺少 Android Emulator，请在 SDK Manager 中安装或连接 USB 真机调试。`;
-  if (!sdk.avdmanager) {
-    if (sdk.legacyAvdmanager)
-      return `The Android SDK command-line tools in ${sdk.root} appear to be an older, unsupported version. Install Android SDK Command-line Tools (latest) in Android Studio's SDK Manager under SDK Tools.`;
-    return `Android SDK Command-line Tools (latest) are missing from ${sdk.root}. Install them in Android Studio's SDK Manager. 请在 SDK Manager -> SDK Tools 中安装 Android SDK Command-line Tools (latest)。`;
+    return `Android SDK Platform-Tools are missing from ${sdk.root}. Run one-click setup in Prismux or install them in Android Studio's SDK Manager. 已检测到 SDK，但缺少 platform-tools（adb），请使用一键配置补齐。`;
+  if (!sdk.emulator || !sdk.avdmanager) {
+    // Allow adb-only environments when an Android USB physical device is already connected.
+    const runnerOpt = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    if (Option.isSome(runnerOpt) && sdk.adbPath) {
+      const environment = yield* HostProcess.Environment;
+      const path = yield* Path.Path;
+      const env = deviceHostEnvironment(environment, sdk.root, hostPlatform, path);
+      const adbResult = yield* runnerOpt.value
+        .run({
+          command: sdk.adbPath,
+          args: ["devices"],
+          env,
+          timeout: Duration.seconds(4),
+          timeoutBehavior: "timedOutResult",
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (adbResult && adbResult.code === 0 && parseAdbUsbDevices(adbResult.stdout).length > 0) {
+        return null;
+      }
+    }
+    if (!sdk.emulator) {
+      return `Android Emulator is missing from ${sdk.root}. Run one-click setup in the Device panel or connect a USB device. 已检测到 SDK，但缺少 Android Emulator，请点击「一键配置手机模拟器」自动补齐，或连接 USB 真机调试。`;
+    }
+    if (sdk.legacyAvdmanager) {
+      return `The Android SDK command-line tools in ${sdk.root} appear to be an older, unsupported version. Install Android SDK Command-line Tools (latest) in Android Studio's SDK Manager under SDK Tools, or run one-click setup in Prismux.`;
+    }
+    return `Android SDK Command-line Tools (latest) are missing from ${sdk.root}. Run one-click setup in Prismux or install Android SDK Command-line Tools (latest).`;
   }
   return null;
 });
@@ -183,11 +219,17 @@ const androidSdk = Effect.gen(function* () {
   const path = yield* Path.Path;
   const environment = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const persistedSdkRoot = Option.isSome(serverConfigOpt)
+    ? readPersistedBootstrapSdkRoot(serverConfigOpt.value.baseDir)
+    : null;
   const windows = platform === "win32";
   const home = environment.HOME ?? environment.USERPROFILE ?? "";
-  const explicit = [environment.ANDROID_HOME?.trim(), environment.ANDROID_SDK_ROOT?.trim()].filter(
-    (root): root is string => !!root,
-  );
+  const explicit = [
+    persistedSdkRoot,
+    environment.ANDROID_HOME?.trim(),
+    environment.ANDROID_SDK_ROOT?.trim(),
+  ].filter((root): root is string => !!root);
   const exists = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => false));
   const adbBinary = windows ? "adb.exe" : "adb";
   const emulatorBinary = windows ? "emulator.exe" : "emulator";
@@ -477,6 +519,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const startLock = yield* Semaphore.make(1);
   const runningRef = yield* Ref.make<RunningHost | null>(null);
   const restartDelayRef = yield* Ref.make(0);
+  const managedEmulators = new Map<string, HiddenEmulatorSpawnHandle>();
   const hostId = LOCAL_DEVICE_HOST_ID;
 
   const platformAvailability = Effect.fn("LocalDeviceHost.platformAvailability")(function* (
@@ -1087,6 +1130,212 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       Effect.catch((cause) => Effect.succeed({ stdout: "", stderr: String(cause), code: 127 })),
     );
 
+  const bootWindowsAndroidEmulator = Effect.fn("LocalDeviceHost.bootWindowsAndroidEmulator")(
+    function* (device: DeviceHost.HostDevice, context?: DeviceHost.DeviceOpenContext) {
+      const sdk = yield* currentSdk;
+      if (!sdk.emulatorPath) {
+        return yield* new DeviceBootError({
+          hostId,
+          deviceId: device.id,
+          reason: "launch_failed",
+          diagnostics: "Android emulator executable was not found in the configured SDK.",
+          cause: new Error("Missing emulator.exe"),
+        });
+      }
+      const env = yield* currentHubEnvironment;
+      const targetLocale = context?.preferredLocale
+        ? normalizeDeviceLocale(context.preferredLocale)
+        : null;
+      // 1. Reuse an already-running healthy emulator for this AVD, or clean up a stalled zombie.
+      const adbList = yield* run("adb", ["devices"], { timeoutMs: 5_000 });
+      const activeEmulators =
+        adbList.code === 0
+          ? adbList.stdout
+              .split(/\r?\n/u)
+              .map((line) => line.trim().split(/\s+/u))
+              .flatMap(([serial, state]) =>
+                serial && serial.startsWith("emulator-") && state ? [{ serial, state }] : [],
+              )
+          : [];
+      const usedPorts = new Set<number>();
+      for (const entry of activeEmulators) {
+        const match = /^emulator-(\d+)$/u.exec(entry.serial);
+        if (match) usedPorts.add(Number(match[1]));
+        if (entry.state === "device") {
+          const avdQuery = yield* run("adb", ["-s", entry.serial, "emu", "avd", "name"], {
+            timeoutMs: 3_000,
+          });
+          const runningName = avdQuery.stdout
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .find((line) => line.length > 0 && line !== "OK" && !line.startsWith("KO"));
+          if (runningName === device.name) {
+            const healthProbe = yield* run(
+              "adb",
+              ["-s", entry.serial, "shell", "getprop", "sys.boot_completed"],
+              { timeoutMs: 3_500 },
+            );
+            if (healthProbe.code === 0 && healthProbe.stdout.trim() === "1") {
+              return entry.serial;
+            }
+            // Stalled emulator transport: terminate it cleanly so a fresh instance can boot.
+            yield* run("adb", ["-s", entry.serial, "emu", "kill"], { timeoutMs: 3_000 }).pipe(
+              Effect.ignore,
+            );
+            const staleHandle = managedEmulators.get(entry.serial);
+            if (staleHandle) {
+              managedEmulators.delete(entry.serial);
+              yield* Effect.promise(() => staleHandle.terminate()).pipe(Effect.ignore);
+            }
+            yield* Effect.sleep(Duration.millis(800));
+            if (match) usedPorts.delete(Number(match[1]));
+          }
+        }
+      }
+      // 2. Pick the first free even console port in 5554..5682.
+      let port: number | null = null;
+      for (let candidate = 5554; candidate <= 5682; candidate += 2) {
+        if (!usedPorts.has(candidate)) {
+          port = candidate;
+          break;
+        }
+      }
+      if (port === null) {
+        return yield* new DeviceBootError({
+          hostId,
+          deviceId: device.id,
+          reason: "launch_failed",
+          diagnostics: "No available Android emulator console port in range 5554-5682.",
+          cause: new Error("Port range exhausted"),
+        });
+      }
+      const avdHome = resolveAndroidAvdHome(env, hostPlatform);
+      const avdDir = path.join(avdHome, `${device.name}.avd`);
+      const [rawHostProxy] = yield* Effect.promise(() =>
+        Promise.all([
+          detectHostHttpProxy(env, hostPlatform).catch(() => null),
+          repairAvdConfigBeforeBoot(avdDir, hostPlatform).catch(() => false),
+        ]),
+      );
+      const emulatorProxy = normalizeProxyForAndroidEmulator(rawHostProxy);
+      const persistedLocale = readPersistedAvdLocale(config.baseDir, device.name);
+      const needsBootLocaleChange =
+        targetLocale !== null &&
+        persistedLocale?.toLowerCase() !== targetLocale.bcp47.toLowerCase();
+      const handle = yield* Effect.tryPromise({
+        try: () =>
+          spawnHiddenAndroidEmulator({
+            emulatorPath: sdk.emulatorPath!,
+            avdName: device.name,
+            port,
+            env,
+            extraArgsRaw: env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS,
+            httpProxy: emulatorProxy,
+            changeLocale: needsBootLocaleChange ? targetLocale : null,
+            platform: hostPlatform,
+          }),
+        catch: (cause) =>
+          new DeviceBootError({
+            hostId,
+            deviceId: device.id,
+            reason: "launch_failed",
+            diagnostics: cause instanceof Error ? cause.message : String(cause),
+            cause,
+          }),
+      });
+      managedEmulators.set(handle.serial, handle);
+      // 3. Poll adb until `get-state === device` AND `sys.boot_completed === 1` (max 180s).
+      // When `-change-locale` is supplied, Android restarts the framework once after initial boot,
+      // so verify `service check activity` responds before handing off to stream/hub.
+      const deadline = (yield* Clock.currentTimeMillis) + 180_000;
+      while ((yield* Clock.currentTimeMillis) < deadline) {
+        const exitState = handle.getExitState();
+        if (exitState.exited) {
+          managedEmulators.delete(handle.serial);
+          return yield* new DeviceBootError({
+            hostId,
+            deviceId: device.id,
+            reason: "launch_failed",
+            diagnostics:
+              exitState.error ??
+              `Android emulator exited before completing boot (code ${exitState.code ?? "null"}).`,
+            cause: new Error("Emulator exited during boot"),
+          });
+        }
+        const stateRes = yield* run("adb", ["-s", handle.serial, "get-state"], {
+          timeoutMs: 4_000,
+        });
+        if (stateRes.code === 0 && stateRes.stdout.trim() === "device") {
+          const bootRes = yield* run(
+            "adb",
+            ["-s", handle.serial, "shell", "getprop", "sys.boot_completed"],
+            { timeoutMs: 4_000 },
+          );
+          if (bootRes.code === 0 && bootRes.stdout.trim() === "1") {
+            if (needsBootLocaleChange) {
+              const svcCheck = yield* run(
+                "adb",
+                ["-s", handle.serial, "shell", "service", "check", "activity"],
+                { timeoutMs: 4_000 },
+              );
+              if (svcCheck.code !== 0 || !/found/iu.test(svcCheck.stdout)) {
+                yield* Effect.sleep(Duration.seconds(1));
+                continue;
+              }
+            }
+            if (targetLocale && needsBootLocaleChange) {
+              yield* Effect.promise(() =>
+                writePersistedBootstrapConfig(config.baseDir, {
+                  avdLocales: { [device.name]: targetLocale.bcp47 },
+                }),
+              ).pipe(Effect.ignore);
+            }
+            if (emulatorProxy) {
+              yield* run(
+                "adb",
+                [
+                  "-s",
+                  handle.serial,
+                  "shell",
+                  "settings",
+                  "put",
+                  "global",
+                  "http_proxy",
+                  emulatorProxy,
+                ],
+                { timeoutMs: 4_000 },
+              ).pipe(Effect.ignore);
+            }
+            return handle.serial;
+          }
+        }
+        yield* Effect.sleep(Duration.seconds(1));
+      }
+      managedEmulators.delete(handle.serial);
+      yield* Effect.promise(() => handle.terminate()).pipe(Effect.ignore);
+      return yield* new DeviceBootError({
+        hostId,
+        deviceId: device.id,
+        reason: "timeout",
+        diagnostics: `Timed out waiting for Android emulator ${device.name} (${handle.serial}) to finish booting.`,
+        cause: new Error("Android boot timed out"),
+      });
+    },
+  );
+
+  const afterShutdownAndroidEmulator = Effect.fn("LocalDeviceHost.afterShutdownAndroidEmulator")(
+    function* (deviceId: string) {
+      const handle = managedEmulators.get(deviceId);
+      if (!handle) return;
+      managedEmulators.delete(deviceId);
+      // Give `adb emu kill` a short moment to flush AVD state before checking exit.
+      yield* Effect.sleep(Duration.millis(800));
+      if (!handle.getExitState().exited) {
+        yield* Effect.promise(() => handle.terminate()).pipe(Effect.ignore);
+      }
+    },
+  );
+
   const toReady = (running: RunningHost): DeviceHost.DeviceHostReady => ({
     hub: { origin: running.hub.origin } satisfies DeviceHost.DeviceHubEndpoint,
     devices: makeDeviceHubOperations({
@@ -1096,6 +1345,12 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       run,
       platformAvailable: (platform) =>
         platformAvailability(platform).pipe(Effect.map((availability) => availability.available)),
+      ...(hostPlatform === "win32"
+        ? {
+            bootAndroidEmulator: bootWindowsAndroidEmulator,
+            afterShutdownAndroidEmulator,
+          }
+        : {}),
     }),
     nodePath: running.hub.nodePath,
     run,
@@ -1121,6 +1376,21 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const stop: DeviceHost.DeviceHost["Service"]["stop"] = startLock.withPermits(1)(
     Effect.gen(function* () {
       const running = yield* Ref.getAndSet(runningRef, null);
+      const tracked = [...managedEmulators.values()];
+      managedEmulators.clear();
+      // Gracefully ask tracked Windows emulators to exit via adb before stopping the hub.
+      if (tracked.length > 0) {
+        yield* Effect.forEach(
+          tracked,
+          (handle) =>
+            run("adb", ["-s", handle.serial, "emu", "kill"], { timeoutMs: 4_000 }).pipe(
+              Effect.andThen(Effect.sleep(Duration.millis(500))),
+              Effect.andThen(Effect.promise(() => handle.terminate())),
+              Effect.ignore,
+            ),
+          { concurrency: 4, discard: true },
+        );
+      }
       // Hub cleanup waits for its exit unbounded; it must not strand the detached agent daemon.
       yield* Effect.all(
         [

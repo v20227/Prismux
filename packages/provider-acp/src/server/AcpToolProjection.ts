@@ -6,6 +6,7 @@ import {
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { classifyToolOperationCapability } from "@prismux/core-shared/permissionPolicy";
 import { mcpToolResultOutput } from "@prismux/core-shared/toolOutput";
 
 import { unknownRecord } from "./clientPolicy.ts";
@@ -358,7 +359,14 @@ export function trimCitationUrl(raw: string): string {
   }
 }
 
-export function providerRequestKind(kind: string | "unknown"): ProviderRequestKind {
+export function providerRequestKind(
+  kind: string | "unknown",
+  context?: {
+    readonly title?: string | null | undefined;
+    readonly rawInput?: unknown;
+    readonly detail?: string | undefined;
+  },
+): ProviderRequestKind {
   switch (kind) {
     case "execute":
       return "command";
@@ -370,8 +378,20 @@ export function providerRequestKind(kind: string | "unknown"): ProviderRequestKi
     case "delete":
     case "move":
       return "file-change";
-    default:
+    default: {
+      if (context) {
+        const classified = classifyToolOperationCapability({
+          kind,
+          title: context.title,
+          rawInput: context.rawInput,
+          detail: context.detail,
+        });
+        if (classified.isStructuredMcpTool) {
+          return classified.capability === "read_observe" ? "file-read" : "mcp-elicitation";
+        }
+      }
       return "command";
+    }
   }
 }
 

@@ -243,9 +243,121 @@ function keybindingRowId(command: KeybindingCommand, key: string, when: string):
   return `${command}\u0000${key}\u0000${when}`;
 }
 
+const MUTUALLY_EXCLUSIVE_WHEN_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["draftThreadRoute", "turnRunning"],
+  ["terminalFocus", "previewFocus"],
+  ["terminalFocus", "composerFocus"],
+  ["previewFocus", "composerFocus"],
+  ["terminalFocus", "usagePageOpen"],
+  ["composerFocus", "usagePageOpen"],
+  ["previewFocus", "usagePageOpen"],
+];
+
+function collectWhenIdentifiers(node: KeybindingWhenNode, out: Set<string>): void {
+  switch (node.type) {
+    case "identifier":
+      if (node.name !== "true" && node.name !== "false") {
+        out.add(node.name);
+      }
+      return;
+    case "not":
+      collectWhenIdentifiers(node.node, out);
+      return;
+    case "and":
+    case "or":
+      collectWhenIdentifiers(node.left, out);
+      collectWhenIdentifiers(node.right, out);
+      return;
+  }
+}
+
+function evaluateWhenAstForSat(
+  node: KeybindingWhenNode,
+  assignment: ReadonlyMap<string, boolean>,
+): boolean {
+  switch (node.type) {
+    case "identifier":
+      if (node.name === "true") return true;
+      if (node.name === "false") return false;
+      return assignment.get(node.name) === true;
+    case "not":
+      return !evaluateWhenAstForSat(node.node, assignment);
+    case "and":
+      return (
+        evaluateWhenAstForSat(node.left, assignment) &&
+        evaluateWhenAstForSat(node.right, assignment)
+      );
+    case "or":
+      return (
+        evaluateWhenAstForSat(node.left, assignment) ||
+        evaluateWhenAstForSat(node.right, assignment)
+      );
+  }
+}
+
+/**
+ * Exact boolean satisfiability check for whether two keybinding `when` expressions can
+ * both evaluate to `true` in the same runtime context (respecting mutually exclusive focus/route states).
+ */
+export function whenClausesOverlap(leftWhen: string, rightWhen: string): boolean {
+  const leftTrimmed = leftWhen.trim();
+  const rightTrimmed = rightWhen.trim();
+  if (leftTrimmed === "false" || rightTrimmed === "false") return false;
+
+  const leftAst =
+    leftTrimmed.length === 0 || leftTrimmed === "true"
+      ? null
+      : parseKeybindingWhenExpression(leftTrimmed);
+  const rightAst =
+    rightTrimmed.length === 0 || rightTrimmed === "true"
+      ? null
+      : parseKeybindingWhenExpression(rightTrimmed);
+
+  // If either expression failed to parse, fall back conservatively to overlap.
+  if (
+    (leftTrimmed.length > 0 && leftTrimmed !== "true" && !leftAst) ||
+    (rightTrimmed.length > 0 && rightTrimmed !== "true" && !rightAst)
+  ) {
+    return true;
+  }
+
+  const varsSet = new Set<string>();
+  if (leftAst) collectWhenIdentifiers(leftAst, varsSet);
+  if (rightAst) collectWhenIdentifiers(rightAst, varsSet);
+  const vars = [...varsSet];
+
+  // Guard exponential blow-up for hand-written pathological expressions (>12 unique vars).
+  if (vars.length > 12) {
+    return leftTrimmed.length === 0 || rightTrimmed.length === 0 || leftTrimmed === rightTrimmed;
+  }
+
+  const activeMutexes = MUTUALLY_EXCLUSIVE_WHEN_PAIRS.filter(
+    ([a, b]) => varsSet.has(a) && varsSet.has(b),
+  );
+  const assignment = new Map<string, boolean>();
+  const totalMasks = 1 << vars.length;
+  for (let mask = 0; mask < totalMasks; mask += 1) {
+    for (let i = 0; i < vars.length; i += 1) {
+      assignment.set(vars[i]!, ((mask >> i) & 1) === 1);
+    }
+    let mutexViolated = false;
+    for (const [a, b] of activeMutexes) {
+      if (assignment.get(a) && assignment.get(b)) {
+        mutexViolated = true;
+        break;
+      }
+    }
+    if (mutexViolated) continue;
+    const leftOk = leftAst ? evaluateWhenAstForSat(leftAst, assignment) : true;
+    if (!leftOk) continue;
+    const rightOk = rightAst ? evaluateWhenAstForSat(rightAst, assignment) : true;
+    if (rightOk) return true;
+  }
+  return false;
+}
+
 function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
-  if (leftWhen === "false" || rightWhen === "false") return false;
-  return leftWhen.length === 0 || rightWhen.length === 0 || leftWhen === rightWhen;
+  return whenClausesOverlap(leftWhen, rightWhen);
 }
 
 export function keybindingConflictLabels(
@@ -293,7 +405,7 @@ const KEYBINDING_GROUPS = [
   {
     id: "appearance",
     title: msg("Appearance"),
-    prefixes: ["theme", "appearance", "themeEditor"],
+    prefixes: ["theme", "appearance", "themeEditor", "seasonalPanel"],
   },
   { id: "scripts", title: msg("Project scripts"), prefixes: ["script"] },
 ] as const;
@@ -620,9 +732,6 @@ export function commandLabel(command: KeybindingCommand, resolve: MessageResolve
   const raw = String(command);
   if (raw.startsWith("thread.jump.")) {
     return resolve(msg("Thread: Jump: {n}", { n: raw.slice("thread.jump.".length) }));
-  }
-  if (raw.startsWith("modelPicker.jump.")) {
-    return resolve(msg("Model Picker: Jump: {n}", { n: raw.slice("modelPicker.jump.".length) }));
   }
   if (raw.startsWith("script.") && raw.endsWith(".run")) {
     return resolve(

@@ -22,7 +22,7 @@ export function SettingsGroup({
           : "space-y-1",
         variant === "grouped" &&
           divided &&
-          "*:not-first:border-t *:not-first:border-border/50 [&>[data-slot=settings-row]]:rounded-none",
+          "[&>:not(:first-child):not(:empty)]:border-t [&>:not(:first-child):not(:empty)]:border-border/50 [&>[data-slot=settings-row]]:rounded-none",
         className,
       )}
     />

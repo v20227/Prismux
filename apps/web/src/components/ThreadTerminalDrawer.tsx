@@ -346,6 +346,8 @@ export function shouldHandleTerminalExit(
   );
 }
 
+const launchedInitialCommandKeys = new Set<string>();
+
 interface TerminalViewportProps {
   advancedTypography: boolean;
   threadRef: ScopedThreadRef;
@@ -356,6 +358,7 @@ interface TerminalViewportProps {
   worktreePath?: string | null;
   runtimeEnv?: Record<string, string>;
   providerInstanceId?: ProviderInstanceId;
+  initialCommand?: string | undefined;
   onSessionExited: () => void;
   onAddTerminalContext?: (selection: TerminalContextSelection) => void;
   onAskBtwTerminalContext?:
@@ -395,6 +398,7 @@ function TerminalSessionViewport({
   worktreePath,
   runtimeEnv,
   providerInstanceId,
+  initialCommand,
   onSessionExited,
   onAddTerminalContext,
   onAskBtwTerminalContext,
@@ -409,6 +413,7 @@ function TerminalSessionViewport({
   const [detectedError, setDetectedError] = useState<DetectedTerminalError | null>(null);
   const dismissedErrorFingerprintRef = useRef<string | null>(null);
   const environmentId = threadRef.environmentId;
+  const initialCommandKey = `${environmentId}:${threadId}:${terminalId}:${cwd}:${initialCommand ?? ""}`;
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const hasTerminalWriteAccess = useEffectEvent(() =>
     readEnvironmentScope(environmentId, AuthTerminalOperateScope),
@@ -958,6 +963,21 @@ function TerminalSessionViewport({
             session,
             outputCursorRef.current,
           );
+          if (
+            initialCommand &&
+            initialCommand.trim().length > 0 &&
+            session.status === "running" &&
+            !launchedInitialCommandKeys.has(initialCommandKey) &&
+            canWriteInput()
+          ) {
+            launchedInitialCommandKeys.add(initialCommandKey);
+            const commandToRun = `${initialCommand.trim()}\r`;
+            window.setTimeout(() => {
+              if (!cancelled && canWriteInput()) {
+                void writeInputChunk(commandToRun);
+              }
+            }, 140);
+          }
 
           const outputChanged =
             session.output.generation !== previous.output.generation ||
@@ -1246,6 +1266,8 @@ interface ThreadTerminalDrawerProps {
     | ((selection: TerminalContextSelection, promptPrefix?: string) => void)
     | undefined;
   keybindings: ResolvedKeybindingsConfig;
+  providerInstanceId?: ProviderInstanceId | undefined;
+  initialCommand?: string | undefined;
   terminalLabelsById?: ReadonlyMap<string, string>;
   terminalLaunchLocationsById?: ReadonlyMap<string, TerminalLaunchLocation>;
 }
@@ -1309,6 +1331,8 @@ function TerminalSplitPanes({
   onAskBtwTerminalContext,
   visible,
   keybindings,
+  providerInstanceId,
+  initialCommand,
 }: {
   terminalIds: readonly string[];
   splitDirection: "horizontal" | "vertical";
@@ -1326,6 +1350,8 @@ function TerminalSplitPanes({
     | undefined;
   visible: boolean;
   keybindings: ResolvedKeybindingsConfig;
+  providerInstanceId?: ProviderInstanceId | undefined;
+  initialCommand?: string | undefined;
 }) {
   const gt = useGT();
   return (
@@ -1371,6 +1397,8 @@ function TerminalSplitPanes({
                 {...(terminalLaunchLocation.runtimeEnv
                   ? { runtimeEnv: terminalLaunchLocation.runtimeEnv }
                   : {})}
+                {...(providerInstanceId ? { providerInstanceId } : {})}
+                {...(initialCommand ? { initialCommand } : {})}
                 onSessionExited={() => onCloseTerminal(terminalId, threadRef)}
                 onAddTerminalContext={onAddTerminalContext}
                 onAskBtwTerminalContext={onAskBtwTerminalContext}
@@ -1471,8 +1499,42 @@ function TerminalSidebarGroup({
               onDragEnd={() => {
                 dispatchSplitDragEvent(false, null);
               }}
+              onMouseDown={(event) => {
+                if (canOperateTerminal && event.button === 1) {
+                  event.preventDefault();
+                  event.currentTarget.dataset.middlePressed = "1";
+                }
+              }}
+              onMouseLeave={(event) => {
+                delete event.currentTarget.dataset.middlePressed;
+              }}
+              onMouseUp={(event) => {
+                if (canOperateTerminal && event.button === 1) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (event.currentTarget.dataset.middlePressed === "1") {
+                    delete event.currentTarget.dataset.middlePressed;
+                    event.currentTarget.dataset.middleClosed = "1";
+                    onCloseTerminal(terminalId);
+                    const node = event.currentTarget;
+                    queueMicrotask(() => {
+                      delete node.dataset.middleClosed;
+                    });
+                  }
+                }
+              }}
+              onAuxClick={(event) => {
+                if (!canOperateTerminal || event.button !== 1) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.currentTarget.dataset.middleClosed === "1") {
+                  delete event.currentTarget.dataset.middleClosed;
+                  return;
+                }
+                onCloseTerminal(terminalId);
+              }}
               className={cn(
-                "group/tab flex h-6 w-full items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+                "group/tab flex h-6 w-full items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs [-webkit-app-region:no-drag]",
                 isActive
                   ? "bg-accent text-foreground"
                   : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -1531,6 +1593,8 @@ export default function ThreadTerminalDrawer({
   onAddTerminalContext,
   onAskBtwTerminalContext,
   keybindings,
+  providerInstanceId,
+  initialCommand,
   terminalLabelsById,
   terminalLaunchLocationsById,
 }: ThreadTerminalDrawerProps) {
@@ -1977,6 +2041,8 @@ export default function ThreadTerminalDrawer({
               onAskBtwTerminalContext={onAskBtwTerminalContext}
               visible={visible}
               keybindings={keybindings}
+              providerInstanceId={providerInstanceId}
+              initialCommand={initialCommand}
             />
           </div>
 

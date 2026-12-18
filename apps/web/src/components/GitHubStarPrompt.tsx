@@ -10,6 +10,7 @@ import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { toastManager } from "./ui/toast";
+import { TOAST_DEFAULT_TTL_MS } from "./ui/toastLifecycle";
 
 // Separate keys so a count written by another tab can never undo a dismissal.
 const SENT_KEY = "prismux:github-star-prompt:sent";
@@ -17,6 +18,7 @@ const DISMISSED_KEY = "prismux:github-star-prompt:dismissed";
 const REPOSITORY = "Fish-under-sea/Prismux";
 const PROMPTS_BEFORE_ASKING = 5;
 const IDLE_MS = 30_000;
+const STAR_TOAST_DOM_ID = "github-star-prompt";
 // User-driven actions (send, navigate, type, scroll) start with one of these; touch fires pointerdown.
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focus"] as const;
 
@@ -28,68 +30,126 @@ function dismiss() {
   } catch {}
 }
 
-// Every close path, including both buttons, runs `onClose`, which saves the dismissal.
+export function resolveStarConfettiOrigin(): { readonly x: number; readonly y: number } {
+  if (typeof document !== "undefined" && typeof window !== "undefined") {
+    const el =
+      typeof document.querySelector === "function"
+        ? document.querySelector<HTMLElement>(`[data-toast-id="${STAR_TOAST_DOM_ID}"]`)
+        : null;
+    if (el && window.innerWidth > 0 && window.innerHeight > 0) {
+      const rect = el.getBoundingClientRect();
+      return {
+        x: Math.min(0.95, Math.max(0.05, (rect.left + rect.width * 0.5) / window.innerWidth)),
+        y: Math.min(0.95, Math.max(0.05, (rect.top + rect.height * 0.35) / window.innerHeight)),
+      };
+    }
+  }
+  return { x: 0.86, y: 0.86 };
+}
+
+// Dual-wave confetti bursting up-left from the bottom-right star prompt card.
+// The library loads lazily only on click, and its canvas tears down automatically.
+function celebrateStar() {
+  void import("canvas-confetti")
+    .then(({ default: confetti }) => {
+      const origin = resolveStarConfettiOrigin();
+      void confetti({
+        particleCount: 110,
+        angle: 118,
+        spread: 78,
+        startVelocity: 46,
+        gravity: 1.15,
+        ticks: 160,
+        scalar: 1.0,
+        origin,
+        disableForReducedMotion: true,
+      });
+      if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+        window.setTimeout(() => {
+          void confetti({
+            particleCount: 65,
+            angle: 105,
+            spread: 110,
+            startVelocity: 34,
+            gravity: 1.05,
+            ticks: 140,
+            scalar: 0.85,
+            origin: {
+              x: Math.max(0.1, origin.x - 0.04),
+              y: Math.max(0.1, origin.y - 0.06),
+            },
+            disableForReducedMotion: true,
+          });
+        }, 180);
+      }
+    })
+    .catch(() => undefined);
+}
+
+// Every close path, including timeout & both buttons, runs `dismiss` so we never nag again.
 function showStarPrompt(environmentId: EnvironmentId) {
-  const close = () => toastManager.close(id);
+  const close = () => {
+    dismiss();
+    toastManager.close(id);
+  };
+  const celebrateAndThankInPlace = () => {
+    dismiss();
+    // Thank them in place: a closing and opening toast would slide under the confetti.
+    toastManager.update(id, {
+      type: "success",
+      title: m(msg("Thanks for the star!")),
+      description: m(msg("It really helps Prismux grow.")),
+      timeout: TOAST_DEFAULT_TTL_MS.success,
+      actionProps: undefined,
+      data: {
+        category: "success",
+        toastDomId: STAR_TOAST_DOM_ID,
+      },
+    });
+    celebrateStar();
+  };
   const openInBrowser = () => {
-    close();
+    celebrateAndThankInPlace();
     void readLocalApi()
       ?.shell.openExternal(`https://github.com/${REPOSITORY}`)
       .catch(() => undefined);
   };
   const starInPlace = async () => {
-    toastManager.update(id, { actionProps: { children: m(msg("Starring…")), disabled: true } });
+    toastManager.update(id, {
+      actionProps: { children: m(msg("Starring…")), disabled: true },
+      timeout: TOAST_DEFAULT_TTL_MS.star,
+    });
     if (await starRepository(environmentId)) {
-      // Thank them in place: a closing and opening toast would slide under the confetti.
-      dismiss();
-      toastManager.update(id, {
-        type: "success",
-        title: m(msg("Thanks for the star!")),
-        description: m(msg("It really helps Prismux grow.")),
-        timeout: 5_000,
-        actionProps: undefined,
-        data: {},
-      });
-      celebrate();
+      celebrateAndThankInPlace();
       return;
     }
     // Browsers block new tabs once the click's activation expires; desktop opens through its bridge.
-    if (window.desktopBridge || navigator.userActivation?.isActive !== false)
-      return openInBrowser();
+    if (window.desktopBridge || navigator.userActivation?.isActive !== false) {
+      openInBrowser();
+      return;
+    }
     toastManager.update(id, {
       actionProps: { children: m(msg("Open GitHub")), onClick: openInBrowser },
+      timeout: TOAST_DEFAULT_TTL_MS.star,
     });
   };
   const id = toastManager.add({
     title: m(msg("Enjoying Prismux?")),
     description: m(msg("Give us a star on GitHub to let us know!")),
-    timeout: 0,
+    timeout: TOAST_DEFAULT_TTL_MS.star,
     onClose: dismiss,
     actionProps: { children: m(msg("Star on GitHub")), onClick: () => void starInPlace() },
     data: {
+      category: "star",
+      toastDomId: STAR_TOAST_DOM_ID,
+      dedupeKey: STAR_TOAST_DOM_ID,
       actionLayout: "stacked-end",
       leadingIcon: <StarIcon aria-hidden className="size-4 text-warning-foreground" />,
       secondaryActionProps: { children: m(msg("Dismiss")), onClick: close },
       secondaryActionVariant: "ghost",
+      onClose: dismiss,
     },
   });
-}
-
-// One burst out of the toast. The library loads only here, and its canvas stops when done.
-function celebrate() {
-  void import("canvas-confetti")
-    .then(({ default: confetti }) =>
-      confetti({
-        particleCount: 160,
-        spread: 360,
-        startVelocity: 38,
-        gravity: 1.6,
-        ticks: 140,
-        origin: { x: 0.83, y: 0.15 },
-        disableForReducedMotion: true,
-      }),
-    )
-    .catch(() => undefined);
 }
 
 // Resolves after IDLE_MS without input while this window has focus.

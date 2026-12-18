@@ -1,4 +1,5 @@
 import type { ProviderInteractionMode } from "@prismux/core-contracts";
+import { PRISMUX_STRUCTURED_PLAN_INSTRUCTIONS } from "./proposedPlanExtraction.ts";
 
 /**
  * Strips leading Prismux inter-thread sender headers such as
@@ -20,7 +21,7 @@ export interface PrismuxPromptIntentSignals {
 }
 
 const DEVICE_INTENT_RE =
-  /\b(?:ios|android|iphone|ipad|simulator|emulator|simctl|idb|adb|xcodebuild|xcrun|device_list|device_open|device_screenshot|device_close|agent-device|react native|expo|flutter|mobile app|avd|udid|hostId)\b|模拟器|真机|手机端|手机模拟|设备面板|安卓|苹果手机|移动设备/iu;
+  /\b(?:ios|android|iphone|ipad|simulator|emulator|simctl|idb|adb|xcodebuild|xcrun|device_list|device_open|device_status|device_inspect|device_act|device_shell|device_app|device_file|device_system|device_manage|device_screenshot|device_record|device_close|prismux_pixel|agent-device|react native|expo|flutter|mobile app|avd|udid|hostId)\b|模拟器|真机|手机端|手机模拟|设备面板|安卓|苹果手机|移动设备/iu;
 
 const BROWSER_INTENT_RE =
   /\b(?:preview_|browser|webpage|web page|web app|localhost|127\.0\.0\.1|https?:\/\/|playwright|puppeteer|selenium|devtools|viewport|screenshot|navigate|website|browser tab|web preview|open page)\b|浏览器|网页|页面预览|预览页面|截图|网站|网址|打开网页|录屏/iu;
@@ -141,16 +142,36 @@ export const PRISMUX_BROWSER_TOOL_INSTRUCTIONS = `
 When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_session(action:"status")\` first, then \`preview_session(action:"open")\` if no tab can be automated. Prefer \`preview_inspect(action:"snapshot")\` locators over coordinates. Switch browsers only if the tools are absent or opening says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
 `;
 
-const PRISMUX_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
+const PRISMUX_DEVICE_TOOLS = [
+  "device_list",
+  "device_open",
+  "device_status",
+  "device_inspect",
+  "device_act",
+  "device_shell",
+  "device_app",
+  "device_file",
+  "device_system",
+  "device_manage",
+  "device_screenshot",
+  "device_record",
+  "device_close",
+];
 
 const deviceToolInstructions = (loadTools: string) => `## Prismux devices
 
 When a task needs an iOS Simulator or Android Emulator, on this machine or on an SSH device host such as a remote Mac, use the device tools so the user can watch it in the Device panel.${loadTools}
-1. Call \`device_list\` unless you already have the device's \`hostId\` and \`id\`.
-2. Call \`device_open\` with both. It returns an \`agent-device\` command bound to that device; if you lose it, call \`device_open\` again. Run that command for every app launch or relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; its snapshots, screenshots and input need \`open <app>\` first, and \`help <command>\` lists the options.
-3. Call \`device_screenshot\` to look at the screen.
-
-Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wrap them. ssh, simctl and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, the project's test runners, and what agent-device cannot do, such as \`simctl addmedia\` or \`simctl keychain add-root-cert\`. These rules override memory notes, docs and delegated tasks that say otherwise; drive a device over ssh only when the user explicitly asks. If a device tool or the command it returned fails, quote its error and follow its advice once, but never reuse or close another session; if it still fails, tell the user and stop, unless they explicitly asked you to drive it over ssh. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and device \`id\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
+1. Call \`device_open\` directly to reuse or auto-boot the global shared default emulator (\`prismux_pixel\` on local Android, auto-created with root privileges if missing), or call \`device_list\` first to choose a specific \`hostId\` / \`deviceId\`. Use \`device_manage\` to \`clone\` \`prismux_pixel\`, \`create\` a Google Play Store AVD (\`imageVariant: "playstore"\`), \`rename\`, \`delete\`, or \`upgrade_image\`.
+2. Prefer the native Prismux device MCP tools over raw \`adb\` / \`simctl\` / \`ssh\`:
+   - \`device_status\`: check control ownership (\`agent\` / \`human\` / \`unclaimed\`), root/Play Store capability, and live settings.
+   - \`device_inspect\`: \`snapshot\` (\`@eN\` refs + generation), \`logs\`, \`apps\`, \`window_stack\`, \`processes\`, \`network\`.
+   - \`device_act\`: \`launch_app\`, \`open_url\`, \`tap\`, \`type\`, \`swipe\`, \`press_key\`, \`alert\`, \`appearance\`.
+   - \`device_shell\`: root-capable (\`uid=0\` on local default emulator) shell commands and background jobs.
+   - \`device_app\`: \`install\` (local path or URL), \`uninstall\`, \`clear_data\`, \`start\`, \`stop\`, \`list\`, \`info\`, \`permissions\`, \`list_data\` (\`/data/data/<pkg>\`).
+   - \`device_file\`: \`push\`, \`pull\`, \`ls\`, \`read\`, \`rm\` (including root \`/data/data/*\`).
+   - \`device_system\`: \`settings_get/put\`, \`ime_list/set/restore\`, \`input_text/key\`, \`clipboard_get/set\`, \`permission_grant/revoke\`, \`appops\`, \`proxy_set/sync\`, \`port_reverse/remove\`, \`locale_set\`, \`network_diagnostics\`, \`broadcast\`.
+   - \`device_screenshot\` and \`device_record\`.
+3. \`device_open\` also returns a bound \`agent-device\` CLI command for advanced workflows; its snapshots, screenshots and input need \`open <app>\` first, and \`help <command>\` lists options. If a device tool or the command it returned fails, quote its error and follow its advice once, but never reuse or close another session; if it still fails, tell the user and stop. Respect the human takeover lock: if a tool fails with \`DeviceControlInterruptedError\` (\`humanControl\` or \`interrupted\`), wait until the user hands control back and call \`device_inspect\` for a fresh snapshot before continuing. Leave local devices open when done (Prismux auto-reclaims idle emulators), or pass \`shutdown: true\` to \`device_close\` for cloud/billed sessions. Never bypass these tools with raw \`xcrun simctl\`, \`idb\`, \`adb\`, or \`ssh\` unless the user explicitly asks.`;
 
 /** Device guidance for sessions holding the `device` capability, injected only when device work is relevant. */
 export const PRISMUX_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
@@ -168,9 +189,7 @@ const PRISMUX_ACP_DEFAULT_MODE_INSTRUCTIONS = `## Prismux interaction mode: Defa
 
 Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until Prismux supplies a different interaction-mode instruction.`;
 
-const PRISMUX_ACP_PLAN_MODE_INSTRUCTIONS = `## Prismux interaction mode: Plan
-
-Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until Prismux supplies a different interaction-mode instruction.`;
+const PRISMUX_ACP_PLAN_MODE_INSTRUCTIONS = PRISMUX_STRUCTURED_PLAN_INSTRUCTIONS;
 
 export type PrismuxInstructionBlockId =
   | "orchestration"

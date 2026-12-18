@@ -71,8 +71,8 @@ export function useSideChat(input: {
     options?: SideChatOpenOptions,
   ) => {
     const { runtimeMode: parentRuntimeMode, modelSelection } = input.readSettings();
-    // 1:1 AGY Native BTW: side questions are ALWAYS strictly read-only (`approval-required`),
-    // never inheriting writable `full-access` from the main thread.
+    // Inherit the parent thread's permission mode via unified child permission policy
+    // (capped at parent ceiling, never escalating above main thread).
     const btwRuntimeMode = resolveBtwRuntimeMode(parentRuntimeMode);
     const initialTitle = extractSideAskTitleFromPrompt(
       message?.titleSeed || message?.text || options?.initialPrompt || "",
@@ -123,7 +123,9 @@ export function useSideChat(input: {
     // Send before showing the tab: closing a tab whose side chat has no run deletes it.
     if (message) {
       const { titleSeed, context, ...content } = message;
-      const guardedContext = attachBtwReadOnlyGuardrailContext(context);
+      const guardedContext = attachBtwReadOnlyGuardrailContext(context, {
+        runtimeMode: btwRuntimeMode,
+      });
       const turn = await startThreadTurn({
         environmentId: threadRef.environmentId,
         input: {

@@ -1,6 +1,6 @@
 {
   "name": "@prismux/cordis-kernel",
-  "version": "0.6.0-rc.3",
+  "version": "1.0.4",
   "private": true,
   "description": "Reversible Cordis-inspired dual-realm plugin kernel and scriptless streaming installer for Prismux.",
   "type": "module",

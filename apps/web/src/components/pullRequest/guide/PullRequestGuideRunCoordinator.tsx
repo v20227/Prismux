@@ -7,6 +7,7 @@ import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { getClientSettings } from "~/hooks/useSettings";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
 import {
+  attachDesktopNotificationAutoClose,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
@@ -31,6 +32,23 @@ export function startGuideRunNotifications(
   router: AnyRouter,
 ): () => void {
   const running = new Map<string, () => void>();
+  const activeDesktopCleanups = new Set<() => void>();
+  const trackDesktopNotification = (notification: Notification) => {
+    let cleanup = () => {};
+    const release = () => {
+      activeDesktopCleanups.delete(dispose);
+    };
+    const dispose = () => {
+      cleanup();
+      notification.close();
+    };
+    cleanup = attachDesktopNotificationAutoClose(notification, { onFinish: release });
+    activeDesktopCleanups.add(dispose);
+    return () => {
+      cleanup();
+      release();
+    };
+  };
   const sync = (watches: Readonly<Record<string, GuideRunWatch>>) => {
     for (const [key, stop] of running) {
       if (watches[key] !== undefined) continue;
@@ -39,7 +57,7 @@ export function startGuideRunNotifications(
     }
     for (const [key, watch] of Object.entries(watches)) {
       if (running.has(key)) continue;
-      const stop = watchGuideRun(registry, router, key, watch);
+      const stop = watchGuideRun(registry, router, key, watch, trackDesktopNotification);
       // The first read can settle the run before it is recorded as running.
       if (useGuideRunStore.getState().watches[key] === watch) running.set(key, stop);
       else stop();
@@ -53,6 +71,8 @@ export function startGuideRunNotifications(
     unsubscribe();
     for (const stop of running.values()) stop();
     running.clear();
+    for (const dispose of [...activeDesktopCleanups]) dispose();
+    activeDesktopCleanups.clear();
   };
 }
 
@@ -61,6 +81,7 @@ function watchGuideRun(
   router: AnyRouter,
   runKey: string,
   watch: GuideRunWatch,
+  trackDesktopNotification: (notification: Notification) => () => void,
 ): () => void {
   const atom = pullRequestEnvironment.reviewGuide({
     environmentId: watch.environmentId,
@@ -147,8 +168,15 @@ function watchGuideRun(
     )
       return;
     try {
-      const notification = new Notification(title, { body, tag: `guide:${runKey}`, silent: true });
+      const notification = new Notification(title, {
+        body,
+        tag: `guide:${runKey}`,
+        silent: true,
+        requireInteraction: false,
+      });
+      const cancelAutoClose = trackDesktopNotification(notification);
       notification.addEventListener("click", () => {
+        cancelAutoClose();
         notification.close();
         window.focus();
         open();

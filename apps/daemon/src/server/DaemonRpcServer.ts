@@ -3638,6 +3638,95 @@ export class DaemonRpcServer {
       return true;
     }
 
+    if (method === "GET" && pathname === "/v1/system/storage/auto-cleanup") {
+      const trustedCallerScope = this.authenticateHttpRequest(req, res);
+      if (trustedCallerScope === null) return true;
+      if (trustedCallerScope !== "owner_chief") {
+        throw new BusinessRouteError(
+          403,
+          "FORBIDDEN_SCOPE",
+          `Scope "${trustedCallerScope}" is not permitted to access storage auto-cleanup settings.`,
+        );
+      }
+      if (!this.storageQuotaService) {
+        throw new BusinessRouteError(
+          503,
+          "STORAGE_QUOTA_UNAVAILABLE",
+          "StorageQuotaService is not configured.",
+        );
+      }
+      writeJsonResponse(res, 200, {
+        ok: true,
+        config: this.storageQuotaService.getAutoCleanupConfig(),
+      });
+      return true;
+    }
+
+    if (method === "PUT" && pathname === "/v1/system/storage/auto-cleanup") {
+      const trustedCallerScope = this.authenticateHttpRequest(req, res);
+      if (trustedCallerScope === null) return true;
+      if (trustedCallerScope !== "owner_chief") {
+        throw new BusinessRouteError(
+          403,
+          "FORBIDDEN_SCOPE",
+          `Scope "${trustedCallerScope}" is not permitted to update storage auto-cleanup settings.`,
+        );
+      }
+      if (!this.storageQuotaService) {
+        throw new BusinessRouteError(
+          503,
+          "STORAGE_QUOTA_UNAVAILABLE",
+          "StorageQuotaService is not configured.",
+        );
+      }
+      const rawBody = await readJsonBody(req);
+      if (!isRecord(rawBody)) {
+        throw new BusinessRouteError(400, "INVALID_PARAMS", "Request body must be a JSON object.");
+      }
+      const patch = {
+        ...(typeof rawBody["stateDbWalMaintenance"] === "boolean"
+          ? { stateDbWalMaintenance: rawBody["stateDbWalMaintenance"] }
+          : {}),
+        ...(typeof rawBody["orphanAttachmentRetentionDays"] === "number"
+          ? { orphanAttachmentRetentionDays: rawBody["orphanAttachmentRetentionDays"] }
+          : {}),
+        ...(typeof rawBody["archivedArtifactRetentionDays"] === "number"
+          ? { archivedArtifactRetentionDays: rawBody["archivedArtifactRetentionDays"] }
+          : {}),
+        ...(typeof rawBody["sessionMediaRetentionDays"] === "number"
+          ? { sessionMediaRetentionDays: rawBody["sessionMediaRetentionDays"] }
+          : {}),
+        ...(typeof rawBody["autoCleanDisposableOverQuota"] === "boolean"
+          ? { autoCleanDisposableOverQuota: rawBody["autoCleanDisposableOverQuota"] }
+          : {}),
+      };
+      const config = this.storageQuotaService.updateAutoCleanupConfig(patch);
+      writeJsonResponse(res, 200, { ok: true, config });
+      return true;
+    }
+
+    if (method === "POST" && pathname === "/v1/system/storage/auto-cleanup/run") {
+      const trustedCallerScope = this.authenticateHttpRequest(req, res);
+      if (trustedCallerScope === null) return true;
+      if (trustedCallerScope !== "owner_chief") {
+        throw new BusinessRouteError(
+          403,
+          "FORBIDDEN_SCOPE",
+          `Scope "${trustedCallerScope}" is not permitted to run storage auto-cleanup.`,
+        );
+      }
+      if (!this.storageQuotaService) {
+        throw new BusinessRouteError(
+          503,
+          "STORAGE_QUOTA_UNAVAILABLE",
+          "StorageQuotaService is not configured.",
+        );
+      }
+      const result = await this.storageQuotaService.runAutoCleanupNow();
+      writeJsonResponse(res, 200, result);
+      return true;
+    }
+
     if (method === "POST" && pathname === "/v1/resources/host-metrics") {
       const trustedCallerScope = this.authenticateHttpRequest(req, res);
       if (trustedCallerScope === null) return true;

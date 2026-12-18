@@ -6,6 +6,7 @@ import type { createPhoneInteraction } from "@prismux/client-runtime/device/phon
 import { createCanvasFrameSink } from "@prismux/client-runtime/device/frame";
 import type { DeviceScreenSize, DeviceStreamClient } from "@prismux/client-runtime/device/stream";
 import { createDuoPinch } from "@prismux/client-runtime/device/duo-control";
+import { cn } from "~/lib/utils";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const loadDuoViewer = () => import("@prismux/client-runtime/device/duo-viewer");
@@ -19,6 +20,7 @@ export function DeviceDuoViewport(props: {
   readonly client: DeviceStreamClient;
   readonly screen: DeviceScreenSize | null;
   readonly hingePreview: number | null;
+  readonly locked?: boolean | undefined;
   readonly onControlRejectedListener: (listener: (() => void) | null) => void;
   readonly onUnavailable: () => void;
 }) {
@@ -31,6 +33,7 @@ export function DeviceDuoViewport(props: {
   const screenRef = useRef(props.screen);
   const modelRef = useRef(props.model);
   const previewRef = useRef(props.hingePreview);
+  const lockedRef = useRef(props.locked === true);
   const {
     source,
     client,
@@ -40,6 +43,15 @@ export function DeviceDuoViewport(props: {
     onUnavailable,
     onFrameListener,
   } = props;
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- cancels active Duo touch/orbit and resets pose when agent locks device control
+  useEffect(() => {
+    lockedRef.current = props.locked === true;
+    if (props.locked) {
+      interactionRef.current?.end();
+      viewerRef.current?.resetPose();
+    }
+  }, [props.locked]);
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- stores screen and model in refs, ends any active interaction, and pushes the screen into the 3D Duo viewer
   useEffect(() => {
@@ -81,7 +93,10 @@ export function DeviceDuoViewport(props: {
           });
           return { ...viewer, sources };
         }),
-      touch: (phase, point) => client.sendRawTouch(phase, point.x, point.y),
+      touch: (phase, point) => {
+        if (lockedRef.current) return;
+        client.sendRawTouch(phase, point.x, point.y);
+      },
       viewerRef,
       interactionRef,
       onInputCancel,
@@ -159,15 +174,18 @@ export function DeviceDuoViewport(props: {
           aria-label={gt(
             "Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge.",
           )}
-          className="size-full touch-none"
+          className={cn("size-full touch-none", props.locked && "pointer-events-none")}
           onPointerDown={(event) => {
-            if (event.button !== 0) return;
+            if (props.locked || event.button !== 0) return;
             if (!interactionRef.current?.begin(event.pointerId, point(event), event.altKey)) return;
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
             (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
           }}
-          onPointerMove={(event) => interactionRef.current?.move(event.pointerId, point(event))}
+          onPointerMove={(event) => {
+            if (props.locked) return;
+            interactionRef.current?.move(event.pointerId, point(event));
+          }}
           onPointerUp={(event) => {
             interactionRef.current?.move(event.pointerId, point(event));
             interactionRef.current?.end(event.pointerId);

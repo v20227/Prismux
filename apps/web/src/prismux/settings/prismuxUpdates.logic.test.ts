@@ -27,14 +27,16 @@ describe("prismuxUpdates.logic", () => {
     expect(resolveRuntimeVersion(null, undefined)).toBe("");
   });
 
-  it("converges channels strictly to stable and prerelease with zero nightly option", () => {
+  it("converges channels strictly to stable and prerelease with stable default and beta alias", () => {
     expect(ALLOWED_UPDATE_CHANNELS).toEqual(["stable", "prerelease"]);
     expect(ALLOWED_UPDATE_CHANNELS).not.toContain("nightly");
     expect(normalizeUpdateChannel("stable")).toBe("stable");
     expect(normalizeUpdateChannel("prerelease")).toBe("prerelease");
+    expect(normalizeUpdateChannel("beta")).toBe("prerelease");
     expect(normalizeUpdateChannel("nightly")).toBe("prerelease");
     expect(normalizeUpdateChannel(undefined, false)).toBe("stable");
     expect(normalizeUpdateChannel(undefined, true)).toBe("prerelease");
+    expect(normalizeUpdateChannel(undefined, undefined)).toBe("stable");
   });
 
   it("tracks Gitee 3-part split-7z download, extraction, SHA-256 verification, and ready state via SSE", () => {
@@ -156,10 +158,12 @@ describe("prismuxUpdates.logic", () => {
     expect(source.toLowerCase()).not.toContain('"nightly"');
     expect(source).not.toContain("公测版");
     expect(source).not.toContain("内测版");
-    expect(source).toContain("Preview（Alpha / Beta / RC）");
-    expect(source).toContain("Preview / RC");
+    expect(source).not.toContain("Preview（Alpha / Beta / RC）");
+    expect(source).not.toContain("Preview / RC");
+    expect(source).toContain('stable: "正式版"');
+    expect(source).toContain('prerelease: "先行版"');
     expect(source).toContain(
-      "选择接收正式稳定版，或包含 Alpha / Beta / RC 抢先特性的 Preview 通道。",
+      "默认接收经完整验证的正式版；如需提前测试发版前的新特性，可切换至先行版。",
     );
     expect(source).toContain("prismux-auto-check-updates-switch");
     expect(source).toContain("自动检查更新");

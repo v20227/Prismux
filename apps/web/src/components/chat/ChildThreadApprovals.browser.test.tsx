@@ -30,6 +30,7 @@ function setup() {
     {
       thread,
       title: "Compile task",
+      sourceKind: "subagent",
       approval: {
         requestId: RuntimeRequestId.make("approval"),
         requestKind: "command",
@@ -42,9 +43,11 @@ function setup() {
   return thread;
 }
 
-it("shows a failed decision and clears the error when the user retries", async () => {
+it("renders unified structured approval card with subagent source badge, shows failed decision, and clears error on retry", async () => {
   const thread = setup();
   await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  expect(document.querySelector('[data-approval-guide-card="true"]')).not.toBeNull();
+  expect(document.querySelector('[data-approval-source-kind="subagent"]')).not.toBeNull();
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();

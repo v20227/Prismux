@@ -33,14 +33,17 @@ import {
 import ChatMarkdown from "../ChatMarkdown";
 import {
   CalendarClockIcon,
+  CheckCircle2Icon,
   ChevronDownIcon,
   DownloadIcon,
   EyeIcon,
+  FileTextIcon,
   type LucideIcon,
   MessagesSquareIcon,
   Redo2Icon,
   PencilIcon,
 } from "lucide-react";
+import { isPlanExecutionPromptText } from "../../proposedPlan";
 import { Button, InlineButton } from "../ui/button";
 import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
@@ -89,6 +92,10 @@ import {
   TimelineRowTimestamp,
 } from "./TimelineRowParts";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
+import {
+  ComposerSlashCommandChip,
+  collectLeadingSlashCommandTokens,
+} from "./ComposerSlashCommandChip";
 import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
@@ -283,8 +290,59 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
   );
 }
 
+function PlanProceededMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const runId = row.projectedItem?.item.runId ?? null;
+  const matchedRun = runId
+    ? (ctx.runs.find((run) => run.id === runId) as
+        | {
+            readonly sourcePlanRef?: { readonly planId?: import("@prismux/core-contracts").PlanId };
+          }
+        | undefined)
+    : undefined;
+  const planId = matchedRun?.sourcePlanRef?.planId;
+  const rawBody = row.message.text.replace(/^PLEASE IMPLEMENT THIS PLAN:\s*/i, "").trim();
+
+  return (
+    <div data-plan-proceeded-row="" className="min-w-0 px-1 py-1">
+      <div className="pmx-artifact-proceed-bar flex w-full items-center gap-2 rounded-full px-4 py-2.5 text-[13px] text-foreground">
+        <CheckCircle2Icon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-secondary-label"
+          strokeWidth={1.75}
+        />
+        <span className="shrink-0 font-medium text-foreground/90">{gt("Proceeded with")}</span>
+        <button
+          type="button"
+          data-plan-proceeded-open-link=""
+          onClick={() =>
+            ctx.onOpenProposedPlanInSidebar?.({
+              ...(planId !== undefined ? { id: planId } : {}),
+              planMarkdown: rawBody,
+            })
+          }
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 truncate font-medium text-(--pmx-accent-text,var(--primary)) transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.85} />
+          <span className="truncate">{gt("Implementation Plan")}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const runId = row.projectedItem?.item.runId ?? null;
+  const matchedRun = runId
+    ? (ctx.runs.find((run) => run.id === runId) as
+        | { readonly sourcePlanRef?: { readonly planId?: string } }
+        | undefined)
+    : undefined;
+  const isPlanProceededMessage =
+    Boolean(matchedRun?.sourcePlanRef?.planId) || isPlanExecutionPromptText(row.message.text);
+
   return ctx.workflowOpening?.messageId === row.message.id ? (
     <WorkflowOpeningBlock
       opening={ctx.workflowOpening}
@@ -293,6 +351,8 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
         ctx.onOpenThread(ThreadId.make(threadId), undefined, intent)
       }
     />
+  ) : isPlanProceededMessage ? (
+    <PlanProceededMessageRow row={row} />
   ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
     <AutomationMessageRow row={row} />
   ) : (
@@ -1284,6 +1344,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
 });
 
 const USER_MESSAGE_MARKDOWN: MarkdownExtensions = { userMessage: true, leadingWhitespace: true };
+const BLOCK_MARKDOWN_LINE_START_RE = /^(?:[ \t]{0,3}(?:#{1,6}\s|>|```|~~~|[-*+]\s|\d+\.\s|\|))/;
 
 const UserMessageBody = memo(function UserMessageBody(props: {
   text: string;
@@ -1295,18 +1356,108 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   if (props.text.length === 0) {
     return null;
   }
+  const leadingSlashTokens = collectLeadingSlashCommandTokens(props.text, {
+    allowEndOfText: true,
+  });
+  if (leadingSlashTokens.length === 0) {
+    return (
+      <ChatMarkdown
+        text={props.text}
+        cwd={props.markdownCwd}
+        threadRef={ctx.threadRef ?? undefined}
+        skills={props.skills}
+        className="text-inherit text-sm leading-snug user-message-markdown"
+        lineBreaks
+        parseRawHtml={false}
+        extensions={USER_MESSAGE_MARKDOWN}
+        renderContextReference={props.renderContextReference}
+        headingLevelOffset={MESSAGE_HEADING_LEVEL}
+      />
+    );
+  }
+
+  const lastToken = leadingSlashTokens[leadingSlashTokens.length - 1]!;
+  let remainderStart = lastToken.end;
+  const startsWithNewline =
+    props.text[remainderStart] === "\n" || props.text[remainderStart] === "\r";
+  if (props.text[remainderStart] === " " || props.text[remainderStart] === "\t") {
+    remainderStart += 1;
+  } else if (props.text[remainderStart] === "\r" && props.text[remainderStart + 1] === "\n") {
+    remainderStart += 2;
+  } else if (props.text[remainderStart] === "\n") {
+    remainderStart += 1;
+  }
+  const remainder = props.text.slice(remainderStart);
+  const inlineWithFirstParagraph =
+    remainder.length > 0 && !startsWithNewline && !BLOCK_MARKDOWN_LINE_START_RE.test(remainder);
+
+  const chipElements = leadingSlashTokens.map((token, index) => (
+    <span
+      key={`${token.start}:${token.command}`}
+      data-user-message-slash-chip={token.command}
+      data-markdown-copy={
+        index < leadingSlashTokens.length - 1 || remainder.length > 0
+          ? `${token.source} `
+          : token.source
+      }
+      className={cn(
+        "inline-block align-baseline",
+        inlineWithFirstParagraph || index < leadingSlashTokens.length - 1 ? "mr-1.5" : undefined,
+      )}
+    >
+      <ComposerSlashCommandChip command={token.command} interactive={false} variant="bubble" />
+    </span>
+  ));
+
+  if (remainder.length === 0) {
+    return (
+      <div
+        data-user-message-slash-chips="standalone"
+        className="flex flex-wrap items-center gap-1.5 text-inherit text-sm leading-snug"
+      >
+        {chipElements}
+      </div>
+    );
+  }
+
+  if (inlineWithFirstParagraph) {
+    return (
+      <div
+        data-user-message-slash-chips="inline"
+        className="text-inherit text-sm leading-snug [&_.user-message-markdown]:inline [&_.user-message-markdown>p:first-child]:inline"
+      >
+        {chipElements}
+        <ChatMarkdown
+          text={remainder}
+          cwd={props.markdownCwd}
+          threadRef={ctx.threadRef ?? undefined}
+          skills={props.skills}
+          className="text-inherit text-sm leading-snug user-message-markdown"
+          lineBreaks
+          parseRawHtml={false}
+          extensions={USER_MESSAGE_MARKDOWN}
+          renderContextReference={props.renderContextReference}
+          headingLevelOffset={MESSAGE_HEADING_LEVEL}
+        />
+      </div>
+    );
+  }
+
   return (
-    <ChatMarkdown
-      text={props.text}
-      cwd={props.markdownCwd}
-      threadRef={ctx.threadRef ?? undefined}
-      skills={props.skills}
-      className="text-inherit text-sm leading-snug user-message-markdown"
-      lineBreaks
-      parseRawHtml={false}
-      extensions={USER_MESSAGE_MARKDOWN}
-      renderContextReference={props.renderContextReference}
-      headingLevelOffset={MESSAGE_HEADING_LEVEL}
-    />
+    <div data-user-message-slash-chips="stacked" className="space-y-1">
+      <div className="flex flex-wrap items-center gap-1.5">{chipElements}</div>
+      <ChatMarkdown
+        text={remainder}
+        cwd={props.markdownCwd}
+        threadRef={ctx.threadRef ?? undefined}
+        skills={props.skills}
+        className="text-inherit text-sm leading-snug user-message-markdown"
+        lineBreaks
+        parseRawHtml={false}
+        extensions={USER_MESSAGE_MARKDOWN}
+        renderContextReference={props.renderContextReference}
+        headingLevelOffset={MESSAGE_HEADING_LEVEL}
+      />
+    </div>
   );
 });

@@ -1,6 +1,6 @@
 {
   "name": "prismux-monorepo",
-  "version": "0.6.0-rc.3",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -25,6 +25,7 @@
     "brand:rename": "node scripts/rename-brand.ts",
     "plugin:pack": "node scripts/pack-plugin.ts",
     "release:build": "node scripts/release-all.ts",
+    "release:notes": "node scripts/render-release-notes.ts",
     "desktop:build": "node scripts/build-prismux-desktop.ts",
     "desktop:installer": "node scripts/build-prismux-desktop.ts --installer",
     "dist:desktop:artifact": "node scripts/build-desktop-artifact.ts",

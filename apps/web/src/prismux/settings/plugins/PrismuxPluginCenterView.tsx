@@ -50,6 +50,7 @@ import {
   evaluatePluginTrustAudit,
   filterPluginCenterItems,
   formatBytes,
+  formatPluginPlatformBadge,
   isAuditRequiredError,
   mergePluginCenterItems,
   parseCatalogPluginsPayload,
@@ -999,6 +1000,16 @@ export function PrismuxPluginCenterView({
             {plugin.declarativeUi ? (
               <Badge variant="outline" size="sm">
                 声明式 UI
+              </Badge>
+            ) : null}
+            {formatPluginPlatformBadge(plugin.platformSupport) ? (
+              <Badge
+                variant="outline"
+                size="sm"
+                data-plugin-platform-badge={plugin.id}
+                className="text-muted-foreground"
+              >
+                {formatPluginPlatformBadge(plugin.platformSupport)}
               </Badge>
             ) : null}
           </div>

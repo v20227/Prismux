@@ -1875,6 +1875,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
+  const openFallbackWebLink = useOpenLink(ctx.threadRef ?? undefined);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
       ? workEntry.projectedItem.item
@@ -2106,7 +2107,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? payload.results.length
         : null;
 
-  const openFallbackWebLink = useOpenLink(ctx.threadRef ?? undefined);
   const rawPreviewText = isReasoning
     ? reasoningSummaryLine
       ? `${reasoningTitleLabel} · ${reasoningSummaryLine}`

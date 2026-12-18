@@ -1,5 +1,6 @@
 import {
   type PreviewCloseInput,
+  type PreviewControlOwner,
   type PreviewEvent,
   type PreviewError,
   PreviewInvalidUrlError,
@@ -9,6 +10,8 @@ import {
   type PreviewReportStatusInput,
   type PreviewResizeInput,
   type PreviewAdjustInput,
+  type PreviewTabId,
+  type ThreadId,
   FILL_PREVIEW_VIEWPORT,
   PreviewSessionLookupError,
   type PreviewSessionSnapshot,
@@ -59,6 +62,13 @@ export class PreviewManager extends Context.Service<
     readonly adjust: (
       input: PreviewAdjustInput,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
+    readonly setControl: (input: {
+      readonly threadId: ThreadId;
+      readonly tabId?: PreviewTabId | undefined;
+      readonly owner: PreviewControlOwner;
+      readonly agentName?: string | undefined;
+      readonly action?: string | undefined;
+    }) => Effect.Effect<void>;
     readonly close: (input: PreviewCloseInput) => Effect.Effect<void, PreviewError>;
     /** Runs before closed events publish, while clients still own their page surfaces. */
     readonly registerBeforeClose: (
@@ -373,10 +383,26 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         input.tabId,
         Effect.fn("PreviewManager.adjustSession")(function* (session) {
           const updatedAt = yield* currentIsoTimestamp;
+          const nextControlOwner = input.controlOwner ?? session.snapshot.controlOwner;
+          const {
+            controlAction: _prevAction,
+            controlAgentName: _prevAgentName,
+            controlOwner: _prevOwner,
+            ...baseSnapshot
+          } = session.snapshot;
           const snapshot: PreviewSessionSnapshot = {
-            ...session.snapshot,
+            ...baseSnapshot,
             ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
             ...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
+            ...(nextControlOwner !== undefined && nextControlOwner !== "unclaimed"
+              ? { controlOwner: nextControlOwner }
+              : {}),
+            ...(nextControlOwner === "agent" && session.snapshot.controlAgentName !== undefined
+              ? { controlAgentName: session.snapshot.controlAgentName }
+              : {}),
+            ...(nextControlOwner === "agent" && session.snapshot.controlAction !== undefined
+              ? { controlAction: session.snapshot.controlAction }
+              : {}),
             updatedAt,
           };
           const request =
@@ -404,6 +430,73 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       );
     },
   );
+
+  const setControl: PreviewManager["Service"]["setControl"] = Effect.fn(
+    "PreviewManager.setControl",
+  )(function* (input) {
+    const updatedAt = yield* currentIsoTimestamp;
+    yield* SynchronizedRef.modifyEffect(stateRef, (state) => {
+      const targets = input.tabId
+        ? [state.sessions.get(compositeKey(input.threadId, input.tabId))].filter(
+            (entry): entry is PreviewSessionState => entry !== undefined,
+          )
+        : sessionsForThread(state, input.threadId);
+      if (targets.length === 0) {
+        return Effect.succeed([undefined, state] as const);
+      }
+      const eventsToEmit: PreviewEvent[] = [];
+      const sessions = new Map(state.sessions);
+      let revision = state.revision;
+      for (const target of targets) {
+        const prevOwner = target.snapshot.controlOwner ?? "unclaimed";
+        const nextOwner = input.owner;
+        const nextAgentName =
+          nextOwner === "agent" ? (input.agentName ?? target.snapshot.controlAgentName) : undefined;
+        const nextAction =
+          nextOwner === "agent" ? (input.action ?? target.snapshot.controlAction) : undefined;
+        if (
+          prevOwner === nextOwner &&
+          target.snapshot.controlAgentName === nextAgentName &&
+          target.snapshot.controlAction === nextAction
+        ) {
+          continue;
+        }
+        const {
+          controlOwner: _oldOwner,
+          controlAgentName: _oldAgentName,
+          controlAction: _oldAction,
+          ...rest
+        } = target.snapshot;
+        const snapshot: PreviewSessionSnapshot = {
+          ...rest,
+          ...(nextOwner !== "unclaimed" ? { controlOwner: nextOwner } : {}),
+          ...(nextAgentName !== undefined ? { controlAgentName: nextAgentName } : {}),
+          ...(nextAction !== undefined ? { controlAction: nextAction } : {}),
+          updatedAt,
+        };
+        sessions.set(compositeKey(target.threadId, target.tabId), { ...target, snapshot });
+        revision += 1;
+        eventsToEmit.push({
+          type: "resized",
+          threadId: target.threadId,
+          tabId: target.tabId,
+          createdAt: updatedAt,
+          serverEpoch,
+          revision,
+          snapshot,
+        });
+      }
+      if (eventsToEmit.length === 0) {
+        return Effect.succeed([undefined, state] as const);
+      }
+      return Effect.as(
+        Effect.forEach(eventsToEmit, (event) => PubSub.publish(eventsPubSub, event), {
+          discard: true,
+        }),
+        [undefined, { sessions, revision }] as const,
+      );
+    });
+  });
 
   const close: PreviewManager["Service"]["close"] = Effect.fn("PreviewManager.close")(
     function* (input) {
@@ -502,6 +595,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     announce,
     resize,
     adjust,
+    setControl,
     close,
     registerBeforeClose,
     list,

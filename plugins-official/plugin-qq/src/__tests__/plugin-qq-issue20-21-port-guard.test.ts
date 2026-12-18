@@ -139,6 +139,9 @@ describe("@prismux/plugin-qq Issue #20 / Issue #21 / M2 port ownership & WSL ant
       });
 
       const controller = runtime.getController();
+      // Explicitly select win-local so the test stays deterministic on Linux/macOS CI
+      // where default activeMode is "external-onebot".
+      controller.updateSettings({ activeMode: "win-local" });
       const effectiveDataDir = controller.resolveEffectiveDataDir("win-local")!;
       mkdirSync(effectiveDataDir, { recursive: true });
       const bindingFile = join(effectiveDataDir, "account-binding.json");

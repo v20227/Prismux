@@ -90,12 +90,30 @@ export function resolveProviderSkillSourceKind(
   }
 }
 
+function isWindowsDrivePath(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value);
+}
+
+function normalizeWorkspaceCwdForMatch(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (isWindowsDrivePath(trimmed) || trimmed.includes("\\")) {
+    return trimmed.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+function isSameWorkspaceCwd(left: string, right: string): boolean {
+  return (
+    left === right || normalizeWorkspaceCwdForMatch(left) === normalizeWorkspaceCwdForMatch(right)
+  );
+}
+
 function resolveProviderWorkspaceSnapshot(
   provider: ServerProvider,
   cwd: string | null | undefined,
 ) {
   if (!cwd) return undefined;
-  return provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  return provider.workspaceSnapshots?.find((snapshot) => isSameWorkspaceCwd(snapshot.cwd, cwd));
 }
 
 export function hasCompleteProviderWorkspaceSnapshot(
@@ -123,14 +141,27 @@ export function resolveProviderSkillsForCwd(
   provider: ServerProvider,
   cwd: string | null | undefined,
 ): ServerProvider["skills"] {
-  return resolveProviderWorkspaceSnapshot(provider, cwd)?.skills ?? provider.skills;
+  const workspaceSkills = resolveProviderWorkspaceSnapshot(provider, cwd)?.skills;
+  if (!workspaceSkills || workspaceSkills.length === 0) {
+    return provider.skills;
+  }
+  return workspaceSkills;
 }
 
 export function resolveProviderSlashCommandsForCwd(
   provider: ServerProvider,
   cwd: string | null | undefined,
 ): ServerProvider["slashCommands"] {
-  return resolveProviderWorkspaceSnapshot(provider, cwd)?.slashCommands ?? provider.slashCommands;
+  const workspaceSnapshot = resolveProviderWorkspaceSnapshot(provider, cwd);
+  if (!workspaceSnapshot) return provider.slashCommands;
+  if (
+    workspaceSnapshot.slashCommands.length === 0 &&
+    provider.slashCommands.length > 0 &&
+    (workspaceSnapshot.slashCommandsPending === true || provider.driver === "antigravity")
+  ) {
+    return provider.slashCommands;
+  }
+  return workspaceSnapshot.slashCommands;
 }
 
 /** A project's own provider config can add models that only its workspace snapshot lists. */

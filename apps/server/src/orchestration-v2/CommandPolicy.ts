@@ -76,10 +76,9 @@ export function isNativeMaintenanceCommand(message: {
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?: import("@prismux/core-contracts").OrchestrationMessageContext | undefined;
 }): boolean {
-  return (
-    message.attachments.length === 0 &&
-    ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
-  );
+  if (message.attachments.length !== 0) return false;
+  const trimmed = message.text.trim().toLowerCase();
+  return trimmed === "/logout" || trimmed === "/compact" || trimmed.startsWith("/compact ");
 }
 
 /**

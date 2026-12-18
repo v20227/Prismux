@@ -295,15 +295,26 @@ function KeybindingConflictWarning({ labels }: { labels: ReadonlyArray<string> }
   if (labels.length === 0) return null;
   const description =
     labels.length === 1
-      ? gt("Conflicts with {command}.", { command: labels[0] })
+      ? gt("Conflicts with {command}. Rebind or clear the conflicting shortcut first.", {
+          command: labels[0],
+        })
       : labels.length > 3
-        ? gt("Conflicts with {commands}, and more.", { commands: labels.slice(0, 3).join(", ") })
-        : gt("Conflicts with {commands}.", { commands: labels.slice(0, 3).join(", ") });
+        ? gt("Conflicts with {commands}, and more. Duplicate shortcuts cannot be saved.", {
+            commands: labels.slice(0, 3).join(", "),
+          })
+        : gt("Conflicts with {commands}. Duplicate shortcuts cannot be saved.", {
+            commands: labels.slice(0, 3).join(", "),
+          });
 
   return (
-    <WarningTooltipIcon label={description}>
-      {description} <T>The most recent matching binding wins when both conditions can apply.</T>
-    </WarningTooltipIcon>
+    <span
+      role="alert"
+      data-keybinding-conflict-notice="true"
+      className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-destructive/35 bg-destructive/10 px-2 py-1 text-2xs font-medium text-destructive"
+    >
+      <TriangleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{description}</span>
+    </span>
   );
 }
 
@@ -790,6 +801,7 @@ function useKeybindingRowEditor({
     });
 
   const save = () => {
+    if (conflictLabels.length > 0) return;
     onSave({
       command: row.command,
       key: keyDraft,
@@ -875,6 +887,7 @@ function KeybindingKeyControl({
     isRecording,
     isDirty,
     isWhenDraftValid,
+    conflictLabels,
     setDraft,
     setKeyDraft,
     save,
@@ -883,6 +896,7 @@ function KeybindingKeyControl({
   } = editor;
   const gt = useGT();
   const m = useMessages();
+  const hasConflict = conflictLabels.length > 0;
   const showPill =
     !isRecording && keyDraft === row.key && (row.key.length > 0 || row.isUnassigned) && !isDirty;
 
@@ -891,7 +905,7 @@ function KeybindingKeyControl({
       {isDirty ? (
         <Button
           size="sm"
-          disabled={isSaving || keyDraft.trim().length === 0 || !isWhenDraftValid}
+          disabled={isSaving || keyDraft.trim().length === 0 || !isWhenDraftValid || hasConflict}
           onClick={save}
         >
           {isSaving ? gt("Saving") : gt("Save", { $context: "verb" })}
@@ -926,6 +940,7 @@ function KeybindingKeyControl({
         <Input
           data-keybinding-capture=""
           autoFocus={isRecording}
+          aria-invalid={hasConflict || undefined}
           aria-label={gt("Keybinding for {command}", { command: commandLabel(row.command, m) })}
           value={isRecording ? "" : keyDraft}
           placeholder={isRecording ? gt("Press shortcut") : gt("Unassigned")}
@@ -1126,15 +1141,17 @@ function KeybindingSettingsRow(props: KeybindingRowProps) {
       className="group/row rounded-none"
       title={<KeybindingRowTitle row={row} />}
       description={
-        row.isUnassigned && !editor.isDirty ? (
-          <T>No keyboard shortcut assigned. Click Unassigned to set one.</T>
-        ) : (
-          <KeybindingRowWhen row={row} editor={editor} variables={variables} />
-        )
+        <div className="flex flex-col gap-1">
+          {row.isUnassigned && !editor.isDirty ? (
+            <T>No keyboard shortcut assigned. Click Unassigned to set one.</T>
+          ) : (
+            <KeybindingRowWhen row={row} editor={editor} variables={variables} />
+          )}
+          <KeybindingConflictWarning labels={editor.conflictLabels} />
+        </div>
       }
       control={
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <KeybindingConflictWarning labels={editor.conflictLabels} />
           <KeybindingHoverRowMenu
             row={row}
             isSaving={isSaving}
@@ -1182,10 +1199,14 @@ function useNewKeybindingDraft({
     m,
   );
   const commandLabelText = commandDraft ? commandLabel(commandDraft, m) : null;
-  const canSave = Boolean(commandDraft) && keyDraft.trim().length > 0 && isWhenDraftValid;
+  const canSave =
+    Boolean(commandDraft) &&
+    keyDraft.trim().length > 0 &&
+    isWhenDraftValid &&
+    conflictLabels.length === 0;
 
   const save = () => {
-    if (!commandDraft) return;
+    if (!canSave || !commandDraft) return;
     onSave({
       command: commandDraft,
       key: keyDraft,
@@ -1327,6 +1348,7 @@ function NewKeybindingKeyInput({
     <Input
       data-keybinding-capture=""
       autoFocus={autoFocus}
+      aria-invalid={draft.conflictLabels.length > 0 || undefined}
       aria-label={
         draft.commandLabelText === null
           ? gt("Keybinding for new keybinding")
@@ -1410,12 +1432,15 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
       className="bg-muted/15"
       title={gt("New keybinding")}
       description={
-        <span className="flex h-6 items-center gap-1.5">
-          <span className="text-xs leading-none text-muted-foreground/70">
-            {gt("When", { $context: "heading for keybinding conditions" })}
+        <div className="flex flex-col gap-1">
+          <span className="flex h-6 items-center gap-1.5">
+            <span className="text-xs leading-none text-muted-foreground/70">
+              {gt("When", { $context: "heading for keybinding conditions" })}
+            </span>
+            <NewKeybindingWhen draft={draft} variables={variables} />
           </span>
-          <NewKeybindingWhen draft={draft} variables={variables} />
-        </span>
+          <KeybindingConflictWarning labels={draft.conflictLabels} />
+        </div>
       }
       control={
         <div className="flex flex-wrap items-center gap-2">
@@ -1425,7 +1450,6 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
             allRows={allRows}
             className="w-56"
           />
-          <KeybindingConflictWarning labels={draft.conflictLabels} />
           <NewKeybindingKeyInput draft={draft} className="w-44" />
           <Button size="sm" disabled={isSaving || !draft.canSave} onClick={draft.save}>
             {isSaving ? gt("Saving") : gt("Save", { $context: "verb" })}
@@ -1582,6 +1606,37 @@ export function KeybindingsSettingsPanel() {
       )
     )
       return;
+    const trimmedWhen = input.when?.trim() ?? "";
+    if (trimmedWhen !== "false") {
+      const replaceRowId = input.replace
+        ? `${input.replace.command}\u0000${input.replace.key}\u0000${input.replace.when ?? ""}`
+        : "new";
+      const conflicts = keybindingConflictLabels(
+        allRows,
+        {
+          rowId: replaceRowId,
+          key: input.key.trim(),
+          when: trimmedWhen,
+        },
+        navigator.platform,
+        resolveMessage,
+      );
+      if (conflicts.length > 0) {
+        toastManager.add({
+          title: gt("Keybinding conflict"),
+          description:
+            conflicts.length === 1
+              ? gt("Conflicts with {command}. Rebind or clear the conflicting shortcut first.", {
+                  command: conflicts[0],
+                })
+              : gt("Conflicts with {commands}. Duplicate shortcuts cannot be saved.", {
+                  commands: conflicts.slice(0, 3).join(", "),
+                }),
+          type: "error",
+        });
+        return;
+      }
+    }
     setSavingCommand(input.command);
     const payload: ServerUpsertKeybindingInput = {
       command: input.command,

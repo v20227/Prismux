@@ -13,6 +13,11 @@ export type DeviceHostId = typeof DeviceHostId.Type;
 
 export const LOCAL_DEVICE_HOST_ID = "local" as DeviceHostId;
 export const LOCAL_DEVICE_HOST_LABEL = "This machine";
+/** Global default shared Android AVD name managed as the single source of truth on local hosts. */
+export const DEFAULT_ANDROID_AVD_NAME = "prismux_pixel";
+
+export const DeviceImageVariant = Schema.Literals(["root", "playstore"]);
+export type DeviceImageVariant = typeof DeviceImageVariant.Type;
 
 const ConfiguredDeviceHostId = DeviceHostId.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
@@ -180,6 +185,13 @@ export const DeviceSummary = Schema.Struct({
   version: Schema.String,
   booted: Schema.Boolean,
   physical: Schema.Boolean,
+  isDefault: Schema.optional(Schema.Boolean),
+  avdName: Schema.optional(Schema.String),
+  imageTag: Schema.optional(Schema.String),
+  apiLevel: Schema.optional(Schema.Int),
+  supportsRoot: Schema.optional(Schema.Boolean),
+  hasPlayStore: Schema.optional(Schema.Boolean),
+  leaseCount: Schema.optional(Schema.Int),
 });
 export type DeviceSummary = typeof DeviceSummary.Type;
 
@@ -241,14 +253,162 @@ export const DeviceHostStatus = Schema.Literals([
 ]);
 export type DeviceHostStatus = typeof DeviceHostStatus.Type;
 
+export const DeviceRevealRequest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  force: Schema.optional(Schema.Boolean),
+});
+export type DeviceRevealRequest = typeof DeviceRevealRequest.Type;
+
 export const DeviceSession = Schema.Struct({
   threadId: ThreadId,
   hostId: DeviceHostId,
   deviceId: DeviceId,
   platform: DevicePlatform,
   openedAt: Schema.String,
+  revealRequest: Schema.optional(DeviceRevealRequest),
 });
 export type DeviceSession = typeof DeviceSession.Type;
+
+export const DeviceSessionControlMode = Schema.Literals(["ai", "user"]);
+export type DeviceSessionControlMode = typeof DeviceSessionControlMode.Type;
+
+/** Aligned with PreviewAutomationTabOwner ("agent" | "human" | "unclaimed") for shared device control. */
+export const DeviceControlOwner = Schema.Literals(["agent", "human", "unclaimed"]);
+export type DeviceControlOwner = typeof DeviceControlOwner.Type;
+
+export const DeviceControlReason = Schema.Literals([
+  "humanControl",
+  "agentMismatch",
+  "interrupted",
+  "closed",
+]);
+export type DeviceControlReason = typeof DeviceControlReason.Type;
+
+export const DeviceSessionTouchIndicator = Schema.Struct({
+  x: Schema.Number,
+  y: Schema.Number,
+  at: Schema.String,
+});
+export type DeviceSessionTouchIndicator = typeof DeviceSessionTouchIndicator.Type;
+
+export const DeviceControlState = Schema.Struct({
+  hostId: DeviceHostId,
+  deviceId: DeviceId,
+  owner: DeviceControlOwner,
+  controllerThreadId: Schema.optional(ThreadId),
+  controllerAgentName: Schema.optional(Schema.String),
+  generation: Schema.Int,
+  lastAction: Schema.optional(Schema.String),
+  lastTouch: Schema.optional(DeviceSessionTouchIndicator),
+  updatedAt: Schema.String,
+});
+export type DeviceControlState = typeof DeviceControlState.Type;
+
+export const DeviceSessionActivity = Schema.Struct({
+  threadId: ThreadId,
+  hostId: DeviceHostId,
+  deviceId: DeviceId,
+  controlMode: DeviceSessionControlMode,
+  aiActive: Schema.Boolean,
+  owner: Schema.optional(DeviceControlOwner),
+  generation: Schema.optional(Schema.Int),
+  controllerAgentName: Schema.optional(Schema.String),
+  lastAction: Schema.optional(Schema.String),
+  lastTouch: Schema.optional(DeviceSessionTouchIndicator),
+  updatedAt: Schema.String,
+});
+export type DeviceSessionActivity = typeof DeviceSessionActivity.Type;
+
+export const DeviceBootstrapStepStatus = Schema.Literals([
+  "pending",
+  "running",
+  "done",
+  "skipped",
+  "failed",
+]);
+export type DeviceBootstrapStepStatus = typeof DeviceBootstrapStepStatus.Type;
+
+export const DeviceBootstrapStep = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  status: DeviceBootstrapStepStatus,
+  detail: Schema.optional(Schema.String),
+  /** Optional 0-100 intra-step progress percentage for long downloads or package installs. */
+  progressPercent: Schema.optional(Schema.Number),
+});
+export type DeviceBootstrapStep = typeof DeviceBootstrapStep.Type;
+
+export const DeviceBootstrapState = Schema.Struct({
+  running: Schema.Boolean,
+  /** True while performing an incremental environment inspection / re-verification pass. */
+  inspecting: Schema.optional(Schema.Boolean),
+  platform: Schema.Literals(["ios", "android", "auto"]),
+  sdkRoot: Schema.NullOr(Schema.String),
+  defaultSdkRoot: Schema.NullOr(Schema.String),
+  /** Active/default Android system image variant currently configured on this host. */
+  activeImageVariant: Schema.optional(DeviceImageVariant),
+  /** Android system image variants completely installed (source.properties + system.img present). */
+  installedVariants: Schema.optional(Schema.Array(DeviceImageVariant)),
+  progressPercent: Schema.Number,
+  currentStep: Schema.NullOr(Schema.String),
+  summary: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  steps: Schema.Array(DeviceBootstrapStep),
+  updatedAt: Schema.String,
+});
+export type DeviceBootstrapState = typeof DeviceBootstrapState.Type;
+
+export const DeviceBootstrapInput = Schema.Struct({
+  platform: Schema.optional(DevicePlatform),
+  sdkRoot: Schema.optional(TrimmedNonEmptyString),
+  avdName: Schema.optional(TrimmedNonEmptyString),
+  apiLevel: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 28, maximum: 36 }))),
+  imageVariant: Schema.optional(DeviceImageVariant),
+  enableAgentAccess: Schema.optional(Schema.Boolean),
+  autoCreateAvd: Schema.optional(Schema.Boolean),
+});
+export type DeviceBootstrapInput = typeof DeviceBootstrapInput.Type;
+
+export const DeviceBootstrapInspectInput = Schema.Struct({
+  sdkRoot: Schema.optional(TrimmedNonEmptyString),
+  imageVariant: Schema.optional(DeviceImageVariant),
+});
+export type DeviceBootstrapInspectInput = typeof DeviceBootstrapInspectInput.Type;
+
+export const DeviceSetControlInput = Schema.Struct({
+  threadId: ThreadId,
+  hostId: Schema.optional(DeviceHostId),
+  deviceId: DeviceId,
+  controlMode: DeviceSessionControlMode,
+});
+export type DeviceSetControlInput = typeof DeviceSetControlInput.Type;
+
+export const DeviceLogsInput = Schema.Struct({
+  hostId: Schema.optional(DeviceHostId),
+  deviceId: DeviceId,
+  platform: DevicePlatform,
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+  filter: Schema.optional(TrimmedString),
+});
+export type DeviceLogsInput = typeof DeviceLogsInput.Type;
+
+export const DeviceLogEntry = Schema.Struct({
+  timestamp: Schema.String,
+  level: Schema.String,
+  tag: Schema.String,
+  message: Schema.String,
+});
+export type DeviceLogEntry = typeof DeviceLogEntry.Type;
+
+export const DeviceLogsResult = Schema.Struct({
+  hostId: DeviceHostId,
+  deviceId: DeviceId,
+  platform: DevicePlatform,
+  entries: Schema.Array(DeviceLogEntry),
+  raw: Schema.String,
+  readAt: Schema.String,
+});
+export type DeviceLogsResult = typeof DeviceLogsResult.Type;
 
 export const DeviceHostStatuses = Schema.Record(
   DeviceHostId,
@@ -268,6 +428,11 @@ const deviceServiceStateFields = {
   supportsEasHosts: Schema.optional(Schema.Boolean),
   /** Servers from before Simlock hosts ignore `simlockDeviceHosts`. */
   supportsSimlockHosts: Schema.optional(Schema.Boolean),
+  /** Servers that support one-click emulator/SDK bootstrap and live AI control telemetry. */
+  supportsBootstrap: Schema.optional(Schema.Boolean),
+  bootstrap: Schema.optional(DeviceBootstrapState),
+  sessionActivities: Schema.optional(Schema.Array(DeviceSessionActivity)),
+  controlStates: Schema.optional(Schema.Array(DeviceControlState)),
   hostStatus: DeviceHostStatus,
   hostStatusDetail: Schema.optional(Schema.String),
   hostStatuses: DeviceHostStatuses,
@@ -344,10 +509,15 @@ export type DeviceConfigureInput = typeof DeviceConfigureInput.Type;
 export const DeviceOpenInput = Schema.Struct({
   threadId: ThreadId,
   hostId: Schema.optional(DeviceHostId),
-  deviceId: DeviceId,
-  platform: DevicePlatform,
+  /** Omit to open or auto-create the global default shared emulator (`prismux_pixel`). */
+  deviceId: Schema.optional(DeviceId),
+  platform: Schema.optional(DevicePlatform),
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
+  /** Force the user's Device panel sidebar to reveal this device when opened by an agent. */
+  reveal: Schema.optional(Schema.Boolean),
+  /** Preferred BCP-47 UI locale (e.g. "zh-CN", "en-US") to sync into the emulator on boot/open. */
+  preferredLocale: Schema.optional(TrimmedNonEmptyString),
 });
 export type DeviceOpenInput = typeof DeviceOpenInput.Type;
 
@@ -391,6 +561,18 @@ export const DeviceOrientation = Schema.Literals([
 ]);
 export type DeviceOrientation = typeof DeviceOrientation.Type;
 
+export const DeviceNetworkDiagnostics = Schema.Struct({
+  activeNetwork: Schema.Literals(["wifi", "mobile", "ethernet", "none", "unknown"]),
+  wifiEnabled: Schema.optional(Schema.Boolean),
+  mobileDataEnabled: Schema.optional(Schema.Boolean),
+  airplaneMode: Schema.optional(Schema.Boolean),
+  httpProxy: Schema.optional(Schema.NullOr(Schema.String)),
+  hostProxyDetected: Schema.optional(Schema.NullOr(Schema.String)),
+  dnsServers: Schema.optional(Schema.Array(Schema.String)),
+  reversePorts: Schema.optional(Schema.Array(Schema.String)),
+});
+export type DeviceNetworkDiagnostics = typeof DeviceNetworkDiagnostics.Type;
+
 export const DeviceSettings = Schema.Struct({
   appearance: Schema.optional(DeviceAppearance),
   textSize: Schema.optional(DeviceTextSize),
@@ -401,7 +583,12 @@ export const DeviceSettings = Schema.Struct({
   voiceOver: Schema.optional(Schema.Boolean),
   liquidGlass: Schema.optional(Schema.Literals(["clear", "tinted"])),
   colorFilter: Schema.optional(DeviceColorFilter),
+  orientation: Schema.optional(DeviceOrientation),
+  locale: Schema.optional(Schema.String),
+  activeIme: Schema.optional(Schema.String),
+  rootEnabled: Schema.optional(Schema.Boolean),
   networkEnabled: Schema.optional(Schema.Boolean),
+  networkDiagnostics: Schema.optional(DeviceNetworkDiagnostics),
   location: Schema.optional(
     Schema.NullOr(Schema.Struct({ latitude: Schema.Number, longitude: Schema.Number })),
   ),
@@ -511,6 +698,45 @@ export const DeviceActionInput = Schema.Union([
     appId: TrimmedNonEmptyString,
     payload: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
   }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("setLocale"),
+    locale: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("setProxy"),
+    proxy: Schema.NullOr(TrimmedString),
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("syncHostProxy"),
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("reversePort"),
+    devicePort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 })),
+    hostPort: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("removeReversePort"),
+    devicePort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 })),
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("inputText"),
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("restoreIme"),
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("setIme"),
+    imeId: TrimmedNonEmptyString,
+  }),
 ]);
 export type DeviceActionInput = typeof DeviceActionInput.Type;
 export type DeviceActionType = DeviceActionInput["type"];
@@ -604,7 +830,9 @@ export class DeviceOperationError extends Schema.TaggedError<DeviceOperationErro
       package_manager_missing:
         "Device support needs npm, which is not on the Prismux server's PATH. Install npm (it comes with Node.js from nodejs.org), restart Prismux, then retry.",
     }[this.reason];
-    return `Device ${this.operation} failed: ${explanation}`;
+    const detail =
+      typeof this.cause === "string" && this.cause.trim().length > 0 ? ` ${this.cause.trim()}` : "";
+    return `Device ${this.operation} failed: ${explanation}${detail}`;
   }
 }
 
@@ -623,6 +851,29 @@ export class DeviceActionUnavailableError extends Schema.TaggedError<DeviceActio
   }
 }
 
+export class DeviceControlInterruptedError extends Schema.TaggedError<DeviceControlInterruptedError>()(
+  "DeviceControlInterruptedError",
+  {
+    hostId: DeviceHostId,
+    deviceId: DeviceId,
+    reason: DeviceControlReason,
+    generation: Schema.optional(Schema.Int),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "humanControl":
+        return "A human controls this device. Wait until they return control to the agent.";
+      case "agentMismatch":
+        return "Another agent session controls this device. Wait until it finishes or use a dedicated device clone.";
+      case "closed":
+        return "This device session is closed. Call device_open first.";
+      case "interrupted":
+        return "Device control changed. Call device_inspect to take a fresh snapshot before trying again.";
+    }
+  }
+}
+
 export const DeviceError = Schema.Union([
   DeviceHostUnavailableError,
   DevicePlatformUnavailableError,
@@ -630,8 +881,57 @@ export const DeviceError = Schema.Union([
   DeviceBootError,
   DeviceOperationError,
   DeviceActionUnavailableError,
+  DeviceControlInterruptedError,
 ]);
 export type DeviceError = typeof DeviceError.Type;
+
+export const DeviceAvdInfo = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  isDefault: Schema.Boolean,
+  running: Schema.Boolean,
+  serial: Schema.optional(Schema.String),
+  apiLevel: Schema.optional(Schema.Int),
+  imageTag: Schema.optional(Schema.String),
+  abi: Schema.optional(Schema.String),
+  deviceProfile: Schema.optional(Schema.String),
+  supportsRoot: Schema.Boolean,
+  hasPlayStore: Schema.Boolean,
+  path: Schema.optional(Schema.String),
+});
+export type DeviceAvdInfo = typeof DeviceAvdInfo.Type;
+
+export const DeviceManageInput = Schema.Struct({
+  hostId: Schema.optional(DeviceHostId),
+  action: Schema.Literals([
+    "list_avds",
+    "create",
+    "clone",
+    "rename",
+    "delete",
+    "reboot",
+    "shutdown",
+    "upgrade_image",
+  ]),
+  name: Schema.optional(TrimmedNonEmptyString),
+  sourceName: Schema.optional(TrimmedNonEmptyString),
+  newName: Schema.optional(TrimmedNonEmptyString),
+  deviceId: Schema.optional(DeviceId),
+  platform: Schema.optional(DevicePlatform),
+  imageVariant: Schema.optional(DeviceImageVariant),
+  apiLevel: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 28, maximum: 36 }))),
+  confirmDefaultDelete: Schema.optional(Schema.Boolean),
+});
+export type DeviceManageInput = typeof DeviceManageInput.Type;
+
+export const DeviceManageResult = Schema.Struct({
+  action: DeviceManageInput.fields.action,
+  ok: Schema.Boolean,
+  summary: Schema.String,
+  avds: Schema.optional(Schema.Array(DeviceAvdInfo)),
+  targetName: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+});
+export type DeviceManageResult = typeof DeviceManageResult.Type;
 
 export const DeviceToolListResult = Schema.Struct({
   hostStatuses: DeviceHostStatuses,
@@ -654,6 +954,24 @@ export const DeviceToolOpenInput = Schema.Struct({
   ),
   hostId: Schema.optional(
     DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
+  ),
+  reveal: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Reveal the device immediately in the user's right sidebar panel. Defaults to true.",
+    }),
+  ),
+  autoCreateAvd: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "When local Android SDK is installed but has no AVD yet, create a default Pixel AVD automatically. Defaults to true.",
+    }),
+  ),
+  preferredVariant: Schema.optional(
+    DeviceImageVariant.annotate({
+      description:
+        "Preferred Android image edition when `deviceId` is omitted: `root` (`google_apis`, root shell & /data/data access) or `playstore` (`google_apis_playstore`, Play Store release testing, non-root).",
+    }),
   ),
 });
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
@@ -686,9 +1004,173 @@ export const DeviceToolScreenshotResult = Schema.Struct({
     data: Schema.String,
     width: Schema.Int,
     height: Schema.Int,
+    filePath: Schema.optional(Schema.String),
   }),
 });
 export type DeviceToolScreenshotResult = typeof DeviceToolScreenshotResult.Type;
+
+export const DeviceToolInspectInput = Schema.Struct({
+  deviceId: Schema.optional(
+    DeviceId.annotate({
+      description: "Open device id. Defaults to the last opened device in this thread.",
+    }),
+  ),
+  hostId: Schema.optional(DeviceHostId),
+  mode: Schema.optional(
+    Schema.Literals(["snapshot", "logs", "apps", "window_stack", "processes", "network"]).annotate({
+      description:
+        "`snapshot` returns interactive accessibility tree (@eN refs) + foreground app; `logs` returns Android logcat / iOS simulator logs; `apps` lists installed apps; `window_stack` returns Activity/Window stack; `processes` returns processes & memory; `network` returns network & proxy diagnostics. Defaults to `snapshot`.",
+    }),
+  ),
+  filter: Schema.optional(
+    TrimmedString.annotate({
+      description: "Optional substring filter for logs (package name, tag, or keyword).",
+    }),
+  ),
+  limit: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 })).annotate({
+      description: "Max log lines to return when mode=`logs`. Default 120.",
+    }),
+  ),
+  level: Schema.optional(
+    Schema.Literals(["V", "D", "I", "W", "E", "F"]).annotate({
+      description:
+        "Minimum Android logcat severity when mode=`logs` (`V` < `D` < `I` < `W` < `E` < `F`; e.g. `W` keeps warnings and errors only).",
+    }),
+  ),
+  hideSystemNoise: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Filter noisy Android system/GMS background tags when mode=`logs`. Defaults to true unless an explicit filter targets them.",
+    }),
+  ),
+  raw: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Include raw unparsed `logsRaw` alongside structured `logs` when mode=`logs`. Defaults to false to avoid duplicate output truncation.",
+    }),
+  ),
+  includeScreenshot: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Include a PNG screenshot alongside snapshot output. Default false.",
+    }),
+  ),
+});
+export type DeviceToolInspectInput = typeof DeviceToolInspectInput.Type;
+
+export const DeviceToolInspectResult = Schema.Struct({
+  device: DeviceSummary,
+  mode: Schema.Literals(["snapshot", "logs", "apps", "window_stack", "processes", "network"]),
+  foregroundApp: Schema.optional(Schema.NullOr(DeviceForegroundApp)),
+  snapshot: Schema.optional(Schema.String),
+  logs: Schema.optional(Schema.Array(DeviceLogEntry)),
+  logsRaw: Schema.optional(Schema.String),
+  apps: Schema.optional(Schema.Array(Schema.String)),
+  windowStack: Schema.optional(Schema.String),
+  processes: Schema.optional(Schema.String),
+  network: Schema.optional(DeviceNetworkDiagnostics),
+  generation: Schema.optional(Schema.Int),
+  screenshot: Schema.optional(
+    Schema.Struct({
+      mimeType: Schema.Literal("image/png"),
+      data: Schema.String,
+      width: Schema.Int,
+      height: Schema.Int,
+      filePath: Schema.optional(Schema.String),
+    }),
+  ),
+});
+export type DeviceToolInspectResult = typeof DeviceToolInspectResult.Type;
+
+export const DeviceToolActInput = Schema.Struct({
+  deviceId: Schema.optional(
+    DeviceId.annotate({
+      description: "Open device id. Defaults to the last opened device in this thread.",
+    }),
+  ),
+  hostId: Schema.optional(DeviceHostId),
+  action: Schema.Literals([
+    "launch_app",
+    "terminate_app",
+    "open_url",
+    "tap",
+    "type",
+    "swipe",
+    "press_key",
+    "alert",
+    "appearance",
+  ]).annotate({
+    description: "Structured UI/device action executed server-side without requiring a shell.",
+  }),
+  ref: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "Accessibility element ref from `device_inspect` (e.g. `@e3`) for `tap` / `type`.",
+    }),
+  ),
+  x: Schema.optional(
+    Schema.Number.annotate({ description: "Screen X coordinate (points/pixels)." }),
+  ),
+  y: Schema.optional(
+    Schema.Number.annotate({ description: "Screen Y coordinate (points/pixels)." }),
+  ),
+  endX: Schema.optional(Schema.Number.annotate({ description: "Swipe end X coordinate." })),
+  endY: Schema.optional(Schema.Number.annotate({ description: "Swipe end Y coordinate." })),
+  text: Schema.optional(Schema.String.annotate({ description: "Text to type for `type` action." })),
+  appId: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Bundle ID (iOS) or package name (Android) for `launch_app` / `terminate_app`.",
+    }),
+  ),
+  url: Schema.optional(
+    TrimmedNonEmptyString.annotate({ description: "Deep link or http(s) URL for `open_url`." }),
+  ),
+  key: Schema.optional(
+    Schema.Literals(["home", "back", "enter", "menu", "volume_up", "volume_down"]).annotate({
+      description: "Hardware/system key for `press_key`.",
+    }),
+  ),
+  alertAction: Schema.optional(
+    Schema.Literals(["accept", "dismiss"]).annotate({
+      description: "System alert button choice for `alert`.",
+    }),
+  ),
+  appearance: Schema.optional(DeviceAppearance),
+  settle: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Wait for UI animations to settle before returning. Defaults to false for fast, non-blocking interactions (avoids ~10s stalls on pages with continuous requestAnimationFrame/HUD animations); pass true when waiting for a navigation transition.",
+    }),
+  ),
+});
+export type DeviceToolActInput = typeof DeviceToolActInput.Type;
+
+export const DeviceToolActResult = Schema.Struct({
+  device: DeviceSummary,
+  action: Schema.String,
+  ok: Schema.Boolean,
+  summary: Schema.String,
+  settled: Schema.optional(Schema.Boolean),
+  output: Schema.optional(Schema.String),
+});
+export type DeviceToolActResult = typeof DeviceToolActResult.Type;
+
+export const DeviceToolRecordInput = Schema.Struct({
+  deviceId: Schema.optional(DeviceId),
+  hostId: Schema.optional(DeviceHostId),
+  action: Schema.Literals(["start", "stop"]),
+  outputPath: Schema.optional(TrimmedNonEmptyString),
+});
+export type DeviceToolRecordInput = typeof DeviceToolRecordInput.Type;
+
+export const DeviceToolRecordResult = Schema.Struct({
+  device: DeviceSummary,
+  action: Schema.Literals(["start", "stop"]),
+  recording: Schema.Boolean,
+  outputPath: Schema.optional(Schema.String),
+  summary: Schema.String,
+});
+export type DeviceToolRecordResult = typeof DeviceToolRecordResult.Type;
 
 export const DeviceToolCloseInput = Schema.Struct({
   deviceId: Schema.optional(
@@ -717,6 +1199,198 @@ export class DeviceToolUnavailableError extends Schema.TaggedError<DeviceToolUna
   }
 }
 
+export const DeviceToolStatusResult = Schema.Struct({
+  device: DeviceSummary,
+  control: Schema.Struct({
+    owner: DeviceControlOwner,
+    ownedByCaller: Schema.Boolean,
+    controllerThreadId: Schema.optional(ThreadId),
+    controllerAgentName: Schema.optional(Schema.String),
+    generation: Schema.Int,
+    lastAction: Schema.optional(Schema.String),
+    updatedAt: Schema.String,
+  }),
+  capabilities: Schema.Struct({
+    supportsRoot: Schema.Boolean,
+    hasPlayStore: Schema.Boolean,
+    privilegedControlAllowed: Schema.Boolean,
+    isLocalHost: Schema.Boolean,
+  }),
+  settings: Schema.optional(DeviceSettings),
+});
+export type DeviceToolStatusResult = typeof DeviceToolStatusResult.Type;
+
+export const DeviceToolShellInput = Schema.Struct({
+  deviceId: Schema.optional(DeviceId),
+  hostId: Schema.optional(DeviceHostId),
+  command: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Shell command to execute on the device (e.g. `id`, `dumpsys activity`).",
+    }),
+  ),
+  root: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Run as uid 0 (root) when supported on local emulator. Defaults to true on local root-capable emulators.",
+    }),
+  ),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 500, maximum: 120_000 })).annotate({
+      description: "Command timeout in milliseconds. Default 15000.",
+    }),
+  ),
+  maxOutputBytes: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1024, maximum: 262_144 })).annotate({
+      description: "Max stdout/stderr bytes returned. Default 65536.",
+    }),
+  ),
+  background: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Start a background streaming process and return its `jobId`.",
+    }),
+  ),
+  jobId: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Existing background job id to read logs from or stop.",
+    }),
+  ),
+  jobAction: Schema.optional(
+    Schema.Literals(["status", "logs", "stop"]).annotate({
+      description: "Operation on an existing `jobId`.",
+    }),
+  ),
+});
+export type DeviceToolShellInput = typeof DeviceToolShellInput.Type;
+
+export const DeviceToolShellResult = Schema.Struct({
+  device: DeviceSummary,
+  ok: Schema.Boolean,
+  exitCode: Schema.Int,
+  uid: Schema.optional(Schema.Int),
+  usedRoot: Schema.Boolean,
+  stdout: Schema.String,
+  stderr: Schema.String,
+  truncated: Schema.Boolean,
+  timedOut: Schema.Boolean,
+  jobId: Schema.optional(Schema.String),
+  running: Schema.optional(Schema.Boolean),
+});
+export type DeviceToolShellResult = typeof DeviceToolShellResult.Type;
+
+export const DeviceToolAppInput = Schema.Struct({
+  deviceId: Schema.optional(DeviceId),
+  hostId: Schema.optional(DeviceHostId),
+  action: Schema.Literals([
+    "install",
+    "uninstall",
+    "clear_data",
+    "start",
+    "stop",
+    "list",
+    "info",
+    "permissions",
+    "list_data",
+  ]),
+  apkPathOrUrl: Schema.optional(TrimmedNonEmptyString),
+  reinstall: Schema.optional(Schema.Boolean),
+  grantPermissions: Schema.optional(Schema.Boolean),
+  appId: Schema.optional(TrimmedNonEmptyString),
+  activity: Schema.optional(TrimmedNonEmptyString),
+  subpath: Schema.optional(TrimmedString),
+  thirdPartyOnly: Schema.optional(Schema.Boolean),
+});
+export type DeviceToolAppInput = typeof DeviceToolAppInput.Type;
+
+export const DeviceToolAppResult = Schema.Struct({
+  device: DeviceSummary,
+  action: DeviceToolAppInput.fields.action,
+  ok: Schema.Boolean,
+  summary: Schema.String,
+  packages: Schema.optional(Schema.Array(Schema.String)),
+  permissions: Schema.optional(Schema.Array(Schema.String)),
+  entries: Schema.optional(Schema.Array(Schema.String)),
+  output: Schema.optional(Schema.String),
+});
+export type DeviceToolAppResult = typeof DeviceToolAppResult.Type;
+
+export const DeviceToolFileInput = Schema.Struct({
+  deviceId: Schema.optional(DeviceId),
+  hostId: Schema.optional(DeviceHostId),
+  action: Schema.Literals(["push", "pull", "ls", "read", "rm"]),
+  localPath: Schema.optional(TrimmedNonEmptyString),
+  devicePath: TrimmedNonEmptyString,
+  root: Schema.optional(Schema.Boolean),
+  maxBytes: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 262_144 }))),
+});
+export type DeviceToolFileInput = typeof DeviceToolFileInput.Type;
+
+export const DeviceToolFileResult = Schema.Struct({
+  device: DeviceSummary,
+  action: DeviceToolFileInput.fields.action,
+  ok: Schema.Boolean,
+  summary: Schema.String,
+  localPath: Schema.optional(Schema.String),
+  entries: Schema.optional(Schema.Array(Schema.String)),
+  content: Schema.optional(Schema.String),
+  truncated: Schema.optional(Schema.Boolean),
+});
+export type DeviceToolFileResult = typeof DeviceToolFileResult.Type;
+
+export const DeviceToolSystemInput = Schema.Struct({
+  deviceId: Schema.optional(DeviceId),
+  hostId: Schema.optional(DeviceHostId),
+  action: Schema.Literals([
+    "settings_get",
+    "settings_put",
+    "ime_list",
+    "ime_set",
+    "ime_restore",
+    "input_text",
+    "input_key",
+    "clipboard_get",
+    "clipboard_set",
+    "permission_grant",
+    "permission_revoke",
+    "appops",
+    "proxy_set",
+    "proxy_sync",
+    "port_reverse",
+    "port_reverse_remove",
+    "locale_set",
+    "network_diagnostics",
+    "broadcast",
+  ]),
+  namespace: Schema.optional(Schema.Literals(["system", "secure", "global"])),
+  key: Schema.optional(TrimmedNonEmptyString),
+  value: Schema.optional(Schema.String),
+  imeId: Schema.optional(TrimmedNonEmptyString),
+  text: Schema.optional(Schema.String),
+  keycode: Schema.optional(TrimmedNonEmptyString),
+  appId: Schema.optional(TrimmedNonEmptyString),
+  permission: Schema.optional(TrimmedNonEmptyString),
+  appopsOp: Schema.optional(TrimmedNonEmptyString),
+  appopsMode: Schema.optional(Schema.Literals(["allow", "deny", "ignore", "default"])),
+  proxy: Schema.optional(Schema.NullOr(TrimmedString)),
+  devicePort: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+  hostPort: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+  locale: Schema.optional(TrimmedNonEmptyString),
+  broadcastAction: Schema.optional(TrimmedNonEmptyString),
+  broadcastExtras: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+export type DeviceToolSystemInput = typeof DeviceToolSystemInput.Type;
+
+export const DeviceToolSystemResult = Schema.Struct({
+  device: DeviceSummary,
+  action: DeviceToolSystemInput.fields.action,
+  ok: Schema.Boolean,
+  summary: Schema.String,
+  value: Schema.optional(Schema.NullOr(Schema.String)),
+  items: Schema.optional(Schema.Array(Schema.String)),
+  network: Schema.optional(DeviceNetworkDiagnostics),
+  output: Schema.optional(Schema.String),
+});
+export type DeviceToolSystemResult = typeof DeviceToolSystemResult.Type;
+
 export const DeviceToolError = Schema.Union([
   DeviceToolUnavailableError,
   DeviceHostUnavailableError,
@@ -725,6 +1399,7 @@ export const DeviceToolError = Schema.Union([
   DeviceBootError,
   DeviceOperationError,
   DeviceActionUnavailableError,
+  DeviceControlInterruptedError,
 ]);
 export type DeviceToolError = typeof DeviceToolError.Type;
 

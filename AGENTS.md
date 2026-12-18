@@ -41,7 +41,7 @@
    - **AGY 三档边界**：
      - **免签直通**：本人官方 `agy` + Google 第一方 Gemini（主秘书、跨代理/蜂群、本人唯一 5–13 位纯数字 QQ 白名单私聊、精确个人发件人邮箱严禁 `*@domain`、四层熔断夜间工场、间隔 ≥ 15 分钟本机定时任务）。
      - **Switch A 默认锁定（403）**：AGY 内置第三方模型（如 Claude）与辅助纯文本 JSON 生成，须在 `/settings/providers#subscription-risk-waiver` 签免责并开启 Switch A。
-     - **永久硬锁（`AGY_MULTI_USER_FORBIDDEN`）**：QQ 群聊与外部 Webhook 永久禁调个人 AGY，须路由至非 AGY 的 `qqGroupFallbackProvider` / 本地引擎。
+     - **单人白名单与多人硬锁（`AGY_MULTI_USER_FORBIDDEN` / `OWNER_ONLY_SUBSCRIPTION_LOCKED`）**：QQ 群聊在「指定回复人员白名单仅主人」单人模式下个人订阅号（含 AGY 第一方 Gemini / Pi / OpenCode / Gemini / Codex / Claude）免签直连，未签/受限时前后端硬锁禁止切换全群或添加他人 QQ；多人 QQ 群聊与外部 Webhook 永久禁调个人 AGY，须路由至非 AGY 的 `qqGroupFallbackProvider` / 本地引擎。
    - **统一鉴权探针与 Switch B**：`PrismuxProviderProbeService` 无侵入分类 `api_or_custom` / `local` / `subscription_oauth` / `unknown`（零读凭据正文，严禁将 CCS / Magpie / 自定义端点 / API Key / Cloud IAM / `unknown` 误判为 OAuth）；外部个人订阅 OAuth 跨代理/蜂群默认 403（须开 Switch B），`api_or_custom` 与 `local` 100% 免签直通。
    - **免责弹窗红线**：双层磨砂模糊 + 5 秒强制倒计时 + 单行完整原文确认输入；严禁一键复制按钮或「可复制/粘贴」文案，仅保留自然选中（`select-text`）。
 5. **官方独立插件严禁预装**
@@ -74,18 +74,29 @@
 
 ## 五、标准发版与四端交付门禁
 
-1. **版本递进与命名**：
-   - 未指定版本时按改动量级抉择：新功能/大改修订号 `+0.0.1` 且 RC 归 `1`；修补/微调仅 RC `+1`；严禁未经要求 `+0.1` 跳级。
-   - **满 9 进 1**（`0.2.9-rc.x` → `0.3.0-rc.1`，禁 `0.2.10`）；`0.9.9` 进位 `1.0.0` 前须用户确认。
-   - **大小写**：Release 标题/UI/文档用大写 `RC`（`Prismux v0.5.2-RC.2`，GitHub `--latest` + `isPrerelease: false`，Gitee `prerelease: false`）；SemVer/Tag/`package.json`/npm 用小写 `rc`（npm 带 `--tag rc`）。
-   - 执行 `node scripts/update-release-package-versions.ts <version>`，更新 `README.md` / `README.en.md` 并跑 `node scripts/render-readme.mjs` 肉眼核验版本卡。
+1. **版本递进、双更新通道与命名口径**：
+   - **双更新通道**：软件内更新统一精简为 **「正式版」**（默认，不接收预发布）与 **「先行版」**（发布前测试用，**仅使用 `beta`**，全量跑通验收后再打包无后缀正式版；`v1.0.0` 正式版上线后正式废除 `rc` / `alpha` / `preview` 后缀，历史旧标签仅作更新器向后兼容识别）。
+   - **递进与满 9 进 1**：未指定版本时按改动量级抉择——正式版常规新功能/修复按修订号 `+0.0.1`（发版前测试先走 `x.y.z-beta.1..N`；测试期修补/微调仅 Beta `+1`）；严禁未经要求 `+0.1` 跳级；**满 9 进 1**（如 `1.0.9` → `1.1.0`，禁 `1.0.10`）；大版本跨级（`1.x` → `2.0.0`）须用户明确确认。
+   - **正式版 vs 先行版（Beta）标签与大小写**：
+     - **正式版**（无预发布后缀，如 `1.0.0` / `1.0.1`）：Tag `v1.0.0`、Release 标题 `Prismux v1.0.0`、GitHub `--latest` + `isPrerelease: false`、Gitee `prerelease: false`、npm 发布不带 prerelease tag（使用默认 `latest`）。
+     - **先行版（仅 Beta）**（发布前测试，如 `1.0.1-beta.1`）：SemVer / Tag / `package.json` / npm 用小写 `beta`（npm 带 `--tag beta`），Release 标题 / UI / 文档用 `Beta`（`Prismux v1.0.1-Beta.1`）；在 GitHub 须标 `--prerelease`（不覆写 `--latest`）、Gitee 标 `prerelease: true`，保证默认「正式版」通道用户只接收正式版、主动切换「先行版」才接收 Beta 测试版。
+   - 执行 `node scripts/update-release-package-versions.ts --scope workspace <version>`，更新 `README.md` / `README.en.md` 并跑 `node scripts/render-readme.mjs --version <version>` 肉眼核验版本卡。
 2. **打包前强制本地等价预检（与 `.github/workflows/pr-ci.yml` 100% 对齐，任一失败即阻断）**：
    - 清空代理后跑绿：`pnpm test:scripts`、`pnpm fmt:check`（改 `README*.md` / `official.json` 后必复跑）、`pr-ci.yml` 的 `build-and-typecheck`（含 `vp run build:desktop`、`pnpm typecheck:core` 与 `@prismux/{desktop,web}` 的 `effect-tsgo tsrs --noEmit`）与 `core-unit-tests` + 本次受影响包单测。
    - 核查 `docs/specs/*` diff 为 0、`core.hookspath` 为空、`~/.gitconfig` 未改；关键 UI 改动跑实机 Electron 44 截屏自审并确认零残留 `electron.exe`。
-3. **打包红线（`pnpm release:build`）**：Windows NSIS 保持 `perMachine: false`、默认 `$LOCALAPPDATA\Programs\Prismux`、双语快捷方式页、非 `.asar` `vec0.dll` 与随包 `7za.exe`、**零预装官方插件**；仅打包 `official.json` 中的活跃官方插件。
-4. **打标、双推与四端验收**：
+3. **打包红线（`pnpm release:build`）与三端统一命名**：
+   - 三端安装包统一严格对齐 `Prismux-<version>-<os>-<arch>.<ext>`（Windows：`Prismux-<ver>-win-x64.exe`；macOS：`Prismux-<ver>-mac-arm64.dmg` / `Prismux-<ver>-mac-x64.dmg`；Linux：`Prismux-<ver>-linux-x64.AppImage` / `Prismux-<ver>-linux-x64.deb`）。
+   - Windows NSIS 保持 `perMachine: false`、默认 `$LOCALAPPDATA\Programs\Prismux`、双语快捷方式页、非 `.asar` `vec0.dll` 与随包 `7za.exe`、**零预装官方插件**；仅打包 `official.json` 中的活跃官方插件。
+4. **发行说明固定模板（统一单一真相源，严禁手写跑偏）**：
+   - GitHub 与 Gitee 发行说明必须通过 `node scripts/render-release-notes.ts --dir <releaseDir> --highlights <highlights.md> [--summary <一句话定位>] [--sync-github]` 生成（底层复用 `scripts/publish-gitee-release.ts` 的 `buildReleaseNotesTemplate` 与 `plugins-official/catalog/official.json`），严格保持 4 段固定顺序：
+     1. **`## ✨ 更新亮点与变更摘要`（永远置顶首位）**：写清本次新增功能、体验优化与问题修复；**发布无后缀正式版（如 `v1.0.2`）时，必须完整汇总自上一正式版以来所有先行版（`beta.1..N`）及本轮收尾的新增功能、体验优化与问题修复，严禁仅罗列最后一个提交的增量改动**；
+     2. **`## 📦 下载指南：我应该怎么下、下哪个文件？`**：首选软件内一键更新引导 + 按系统/架构分列的 5 行三端下载矩阵（含 Windows NSIS / Gitee 80 MB 分卷、macOS arm64/x64 与 `xattr -cr` 放行、Linux AppImage/deb 安装命令、大小与 SHA-256）；
+     3. **`## 🧩 官方可选插件与平台适配矩阵（默认零预装）`**：列出 `official.json` 中全部活跃插件、定位、适配平台/运行面、直链 `.wb-plugin` 与 npm / npmmirror 命令；
+     4. **`## 🔐 完整性校验与分卷还原命令`**：PowerShell（单文件 / Gitee 逐卷校验与 `7z x` 还原）及 macOS / Linux 终端校验命令。
+   - 跨平台 CI（`.github/workflows/release-desktop.yml`）上传 macOS / Linux 资产并合并 `SHA256SUMS.txt` 后，追加 `--sync-github` 重渲一次并同步更新 GitHub（`gh release edit --notes-file`）与 Gitee（`publish-gitee-release.ts --notes`）说明，使三端真实字节数与 SHA-256 完整落盘。
+5. **打标、双推与四端验收**：
    - 打 Annotated Tag `v<version>`，双推 `main` 与 Tag 至 `origin`（GitHub）和 `gitee`，确认 GitHub `pr-ci.yml` 全绿。
-   - **GitHub Release**：大写 `RC`、`--latest`，上传安装包与活跃插件并核验 SHA-256（**严禁删历史 Release/附件**）。
-   - **Gitee Release**：`scripts/publish-gitee-release.ts` 上传 80 MB `.7z.001..N` 分卷与活跃插件，验匿名 `HEAD 200` 与 SHA-256，自动清理旧版附件（保留说明页）。
+   - **GitHub Release**：正式版标 `--latest`（先行版 Beta 标 `--prerelease` 不覆写 `--latest`），上传安装包与活跃插件并核验 SHA-256（**严禁删历史 Release/附件**）。
+   - **Gitee Release（每次发版必跑且脚本内置前置自动清理）**：执行 `node scripts/publish-gitee-release.ts --dir <releaseDir> --tag v<version> --notes <release-notes-gitee.md>` 上传 80 MB `.7z.001..N` 分卷与活跃插件并验匿名 `HEAD 200` 与 SHA-256；脚本在上传前会**自动按 900 MiB 安全预算清理旧版附件（保留全部历史 Release 说明页，且在 Beta 先行版发版时优先保护最新正式版附件）**，防止触发 Gitee 1 GB 附件配额上限；禁止跳过 Gitee 同步。
    - **GitHub Packages**：确认 `.github/workflows/publish-github-packages.yml` 成功，Packages 计数严格等于活跃插件数。
-   - **npm**：切 Node 22 LTS 发布活跃插件包（`--tag rc`），停用包保持 `npm deprecate`，用 `npm view` 验线上版本。
+   - **npm**：切 Node 22 LTS 发布活跃插件包（正式版用默认 `latest`，先行版 Beta 带 `--tag beta`），停用包保持 `npm deprecate`，用 `npm view` 验线上版本。

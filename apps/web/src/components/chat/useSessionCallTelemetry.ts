@@ -1417,6 +1417,8 @@ export function useSessionCallTelemetry(input: UseSessionCallTelemetryInput): vo
       detailSnapshot.latestSampledModelId ?? "",
       detailSnapshot.latestSampledModelDisplayName ?? "",
       detailSnapshot.compactionCount,
+      detailSnapshot.latestCompletedCompactionKey ?? "",
+      detailSnapshot.hasPostCompactionContextReset ? "1" : "0",
       detailSnapshot.contextBreakdown.source,
       detailSnapshot.contextBreakdown.usedTokens ?? "",
       detailSnapshot.contextBreakdown.maxTokens ?? "",
@@ -1445,6 +1447,7 @@ export function useSessionCallTelemetry(input: UseSessionCallTelemetryInput): vo
       derived.sessionTotalTokens,
       derived.latestCacheHitRate !== null ? derived.latestCacheHitRate.toFixed(4) : "",
       derived.contextPercent !== null ? derived.contextPercent.toFixed(2) : "",
+      detailSnapshot.hasPostCompactionContextReset ? "1" : "0",
     ].join("|");
 
     if (lastLivePatchFingerprintRef.current === liveFingerprint) {
@@ -1456,7 +1459,8 @@ export function useSessionCallTelemetry(input: UseSessionCallTelemetryInput): vo
       isWorking ||
       derived.sessionTotalTokens > 0 ||
       derived.contextPercent !== null ||
-      effectiveTps !== null
+      effectiveTps !== null ||
+      detailSnapshot.hasPostCompactionContextReset === true
     ) {
       updateSessionLiveTelemetry(threadId, {
         provider: resolvedProvider,

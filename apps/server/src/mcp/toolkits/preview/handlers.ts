@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import {
@@ -38,6 +40,8 @@ import {
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
+import { moveFileAcrossDevices } from "../../../workspaceArtifactsDirectory.ts";
+import { resolveThreadManagedArtifactLocation } from "../../threadArtifactLocation.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -181,13 +185,15 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
     attachmentsDir: config.attachmentsDir,
     relativePath: `${pendingId}.${extension}`,
   });
-  const finalPath = resolveAttachmentRelativePath({
-    attachmentsDir: config.attachmentsDir,
-    relativePath: `${finalId}.${extension}`,
-  });
-  if (!currentPath || !finalPath) {
+  if (!currentPath) {
     return yield* new PreviewAutomationRecordingTransferError({ threadId });
   }
+  const { location } = yield* resolveThreadManagedArtifactLocation(threadId);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const fileName = `browser-${threadSegment}-${uuid.slice(0, 8)}.${extension}`;
+  const finalPath = Option.isSome(pathOpt)
+    ? pathOpt.value.join(location.recordingsDir, fileName)
+    : `${location.recordingsDir}/${fileName}`;
   const fileSystem = yield* FileSystem.FileSystem;
   const validateFile = (filePath: string) =>
     fileSystem.stat(filePath).pipe(
@@ -202,15 +208,53 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
     );
   yield* Effect.gen(function* () {
     yield* validateFile(currentPath);
-    yield* fileSystem.rename(currentPath, finalPath);
+    yield* Effect.tryPromise({
+      try: () => moveFileAcrossDevices(currentPath, finalPath),
+      catch: (cause) => new PreviewAutomationRecordingTransferError({ threadId, cause }),
+    });
   }).pipe(
     Effect.catchIf(
-      (cause) =>
-        cause._tag !== "PreviewAutomationRecordingTransferError" &&
-        cause.reason._tag === "NotFound",
+      (cause) => {
+        const innerCause =
+          typeof cause === "object" && cause !== null && "cause" in cause
+            ? (cause as { cause?: unknown }).cause
+            : undefined;
+        const innerCode =
+          typeof innerCause === "object" && innerCause !== null && "code" in innerCause
+            ? (innerCause as { code?: unknown }).code
+            : undefined;
+        if (innerCode === "ENOENT") {
+          return true;
+        }
+        if (
+          typeof cause === "object" &&
+          cause !== null &&
+          "_tag" in cause &&
+          cause._tag === "PreviewAutomationRecordingTransferError"
+        ) {
+          return false;
+        }
+        const reasonTag =
+          typeof cause === "object" &&
+          cause !== null &&
+          "reason" in cause &&
+          typeof cause.reason === "object" &&
+          cause.reason !== null &&
+          "_tag" in cause.reason
+            ? cause.reason._tag
+            : undefined;
+        return reasonTag === "NotFound";
+      },
       () => validateFile(finalPath),
     ),
-    Effect.mapError((cause) => new PreviewAutomationRecordingTransferError({ threadId, cause })),
+    Effect.mapError((cause) =>
+      typeof cause === "object" &&
+      cause !== null &&
+      "_tag" in cause &&
+      cause._tag === "PreviewAutomationRecordingTransferError"
+        ? cause
+        : new PreviewAutomationRecordingTransferError({ threadId, cause }),
+    ),
   );
   const { uploadedAttachmentId: _uploadedAttachmentId, ...recording } = artifact;
   return { ...recording, id: finalId, path: finalPath };

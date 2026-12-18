@@ -3793,4 +3793,85 @@ describe("Session telemetry aggregation, strict active-thread isolation & 3 inde
         breakdown.summary.conversationTokens,
     ).toBe(453_352);
   });
+
+  it("clears stale live contextPercent and exposes latestCompletedCompactionKey immediately after compaction without afterTokenCount", () => {
+    const turn1 = makeProviderTurn({
+      id: "turn-pre-compact" as OrchestrationV2ProviderTurn["id"],
+      model: "gpt-5.4",
+      startedAt: "2026-11-23T12:00:00.000Z" as unknown as OrchestrationV2ProviderTurn["startedAt"],
+      completedAt:
+        "2026-11-23T12:00:10.000Z" as unknown as OrchestrationV2ProviderTurn["completedAt"],
+      turnTokenUsage: {
+        usageScope: "main_agent",
+        hasSubagents: false,
+        usageStatus: "complete",
+        inputTokens: 120_000,
+        cachedInputTokens: 60_000,
+        cacheCreationTokens: 0,
+        outputTokens: 1_200,
+        models: ["gpt-5.4"],
+      },
+    });
+    const projection: SessionProjectionLike = {
+      thread: { activeProviderThreadId: "pt-1" } as never,
+      runs: [makeRun("run-1", 1), makeRun("run-2", 2)],
+      providerTurns: [turn1],
+      turnItems: [
+        {
+          id: "compact-1",
+          runId: "run-2",
+          providerThreadId: "pt-1",
+          ordinal: 1,
+          type: "compaction",
+          status: "completed",
+          title: "Context compacted",
+          completedAt: "2026-11-23T12:01:00.000Z",
+          updatedAt: "2026-11-23T12:01:00.000Z",
+        } as unknown as OrchestrationV2TurnItem,
+      ],
+      messages: [],
+      subagents: [],
+      nodes: [],
+    };
+    const detail = deriveSessionTelemetryDetail({
+      threadId: "thread-post-compact",
+      serverProjection: projection,
+      activeContextWindow: null,
+      activeProvider: "codex",
+      now: Date.parse("2026-11-23T12:01:05.000Z"),
+    });
+    expect(detail.latestCompletedCompactionKey).toBe("thread-post-compact:compact-1");
+    expect(detail.hasPostCompactionContextReset).toBe(true);
+
+    const display = resolveComposerTelemetryDisplay(
+      {
+        threadId: "thread-post-compact",
+        provider: "codex",
+        model: "gpt-5.4",
+        active: false,
+        turnStartedAt: null,
+        firstTokenAt: null,
+        ttftMs: null,
+        tps: 60,
+        inputTokens: 120_000,
+        cachedInputTokens: 60_000,
+        cacheCreationTokens: 0,
+        outputTokens: 1_200,
+        totalTokens: 121_200,
+        sessionTotalTokens: 121_200,
+        cacheHitRate: 0.5,
+        contextPercent: 78,
+        updatedAt: Date.parse("2026-11-23T12:00:10.000Z"),
+      },
+      null,
+      {
+        threadId: "thread-post-compact",
+        detail,
+        callLogs: [],
+        mergedUsage: null,
+      },
+    );
+    expect(display.contextPercent).toBeNull();
+    expect(display.latestCompletedCompactionKey).toBe("thread-post-compact:compact-1");
+  });
 });

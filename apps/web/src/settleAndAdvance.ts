@@ -1,6 +1,31 @@
-import type { ScopedProjectRef, ScopedThreadRef, ThreadId } from "@prismux/core-contracts";
+import type {
+  ModelSelection,
+  ScopedProjectRef,
+  ScopedThreadRef,
+  ThreadId,
+} from "@prismux/core-contracts";
 
 import type { DraftId } from "./composerDraftStore";
+import { NO_PROVIDER_MODEL_SELECTION } from "./providerInstances";
+import { stripReasoningEffortFromSelection } from "./reasoningEffort";
+
+/**
+ * 归一化收尾/归档/删除后透传给临时新会话的模型选择：
+ * 保留刚收尾会话的智能体实例与模型，剥离思考强度选项，并过滤占位 `unconfigured`，
+ * 防止收尾 AGY 等会话时被全局 `stickyActiveProvider`（如 Pi）短暂或持久覆盖。
+ */
+export function resolvePostSettleModelSelection(
+  modelSelection: ModelSelection | null | undefined,
+): ModelSelection | null {
+  if (
+    !modelSelection ||
+    modelSelection.instanceId === NO_PROVIDER_MODEL_SELECTION.instanceId ||
+    modelSelection.model.trim().length === 0
+  ) {
+    return null;
+  }
+  return stripReasoningEffortFromSelection(modelSelection);
+}
 
 type SettleAndAdvance = (threadRef: ScopedThreadRef) => void;
 
@@ -66,6 +91,7 @@ export interface NavigateToEphemeralNewSessionDeps {
     options?: {
       readonly replace?: boolean;
       readonly ephemeral?: boolean;
+      readonly modelSelection?: ModelSelection;
     },
   ) => Promise<{ readonly draftId: DraftId; readonly threadId: ThreadId } | null>;
   readonly navigateToIndex: () => unknown;
@@ -79,13 +105,16 @@ export async function navigateToEphemeralNewSession(
   options?: {
     readonly replace?: boolean | undefined;
     readonly closedThreadRef?: ScopedThreadRef | null | undefined;
+    readonly modelSelection?: ModelSelection | null | undefined;
   },
 ): Promise<void> {
+  const preservedModelSelection = resolvePostSettleModelSelection(options?.modelSelection);
   if (target.kind === "ephemeral-new-session") {
     const opened = await deps
       .handleNewThread(target.projectRef, {
         replace: options?.replace ?? true,
         ephemeral: true,
+        ...(preservedModelSelection ? { modelSelection: preservedModelSelection } : {}),
       })
       .catch(() => null);
     if (opened !== null) {
@@ -105,6 +134,7 @@ export interface PlanPostSettleNavigationInput
   extends PlanPostSettleTargetInput, NavigateToEphemeralNewSessionDeps {
   readonly replace?: boolean | undefined;
   readonly closedThreadRef?: ScopedThreadRef | null | undefined;
+  readonly modelSelection?: ModelSelection | null | undefined;
 }
 
 /**
@@ -130,6 +160,7 @@ export function planPostSettleNavigation(
       {
         replace: input.replace ?? true,
         closedThreadRef: input.closedThreadRef ?? null,
+        modelSelection: input.modelSelection ?? null,
       },
     );
   };

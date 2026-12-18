@@ -5,6 +5,7 @@ import type {
   UnknownContextRecord,
 } from "@prismux/core-contracts";
 import { BTW_GUARDRAIL_CONTEXT_KIND } from "@prismux/core-shared/composerContextReferences";
+import { resolveChildPermissionMode } from "@prismux/core-shared/permissionPolicy";
 
 export const BTW_READONLY_RUNTIME_MODE: RuntimeMode = "approval-required";
 
@@ -18,6 +19,13 @@ export const BTW_READONLY_SYSTEM_INSTRUCTION = [
   "- You MAY read workspace files, search code, and run safe read-only inspection commands (such as `git status`, `git diff`, `git log`, or read-only search) when needed to verify facts.",
   "- You MUST NOT modify, create, or delete any workspace files, MUST NOT run write or destructive commands, and MUST NOT alter the main task's workspace state or redo the main thread's task.",
   "- Keep your answer concise, direct, and focused on the side question.",
+].join("\n");
+
+export const BTW_PARALLEL_SYSTEM_INSTRUCTION = [
+  "You are answering a Side Question (/btw) running in parallel beside the user's main conversation.",
+  "- Use the inherited main-conversation context and permissions to answer the user's side question accurately.",
+  "- Stay focused on the side question without derailing or rewriting the main thread's ongoing work unless the user explicitly asks you to act in this side chat.",
+  "- Keep your answer concise, direct, and self-contained.",
 ].join("\n");
 
 const LEGACY_PLACEHOLDER_SIDE_CHAT_TITLES = new Set([
@@ -36,11 +44,25 @@ export interface BtwSideThreadLike {
 }
 
 /**
- * Always returns `"approval-required"` for BTW side-question threads, regardless of
- * whether the parent main thread runs in `"full-access"`, `"auto"`, or `"auto-accept-edits"`.
+ * Resolves the effective permission mode for a BTW side-question thread using the unified child
+ * permission policy: inherits the parent thread's `runtimeMode` (clamped by parent ceiling and
+ * target provider support), never escalating above the parent and defaulting to
+ * `"approval-required"` only when the parent mode is unknown.
  */
-export function resolveBtwRuntimeMode(_parentRuntimeMode?: RuntimeMode): RuntimeMode {
-  return BTW_READONLY_RUNTIME_MODE;
+export function resolveBtwRuntimeMode(
+  parentRuntimeMode?: RuntimeMode,
+  options?: {
+    readonly requestedRuntimeMode?: RuntimeMode | "inherit" | undefined;
+    readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
+    readonly orgCeiling?: RuntimeMode | undefined;
+  },
+): RuntimeMode {
+  return resolveChildPermissionMode({
+    parentRuntimeMode,
+    requestedRuntimeMode: options?.requestedRuntimeMode,
+    supportedRuntimeModes: options?.supportedRuntimeModes,
+    orgCeiling: options?.orgCeiling,
+  });
 }
 
 /** Returns true when a thread shell/projection represents a native BTW side-question thread. */
@@ -102,28 +124,35 @@ export function normalizeBtwDisplayTitle(
  */
 export function buildBtwReadOnlyGuardrailRecord(options?: {
   readonly contextSummary?: string | null | undefined;
+  readonly runtimeMode?: RuntimeMode | undefined;
 }): UnknownContextRecord {
   const trimmedSummary = options?.contextSummary?.trim();
+  const isStrictReadOnly = (options?.runtimeMode ?? "approval-required") === "approval-required";
   return {
     version: 1,
     kind: BTW_GUARDRAIL_CONTEXT_KIND,
     contextId: BTW_READONLY_GUARDRAIL_CONTEXT_ID,
-    label: "BTW Read-Only Guardrail",
+    label: isStrictReadOnly ? "BTW Read-Only Guardrail" : "BTW Parallel Context Guardrail",
     payload: {
-      mode: "read-only",
-      instruction: BTW_READONLY_SYSTEM_INSTRUCTION,
+      mode: isStrictReadOnly ? "read-only" : "inherited",
+      instruction: isStrictReadOnly
+        ? BTW_READONLY_SYSTEM_INSTRUCTION
+        : BTW_PARALLEL_SYSTEM_INSTRUCTION,
       ...(trimmedSummary ? { contextSummary: trimmedSummary } : {}),
     },
   };
 }
 
 /**
- * Idempotently attaches the invisible BTW read-only guardrail record to an optional
+ * Idempotently attaches the invisible BTW context guardrail record to an optional
  * `OrchestrationMessageContext` without mutating caller arrays or duplicating context IDs.
  */
 export function attachBtwReadOnlyGuardrailContext(
   context: OrchestrationMessageContext | undefined,
-  options?: { readonly contextSummary?: string | null | undefined },
+  options?: {
+    readonly contextSummary?: string | null | undefined;
+    readonly runtimeMode?: RuntimeMode | undefined;
+  },
 ): OrchestrationMessageContext {
   const guardrail = buildBtwReadOnlyGuardrailRecord(options);
   const existingRecords = (context?.records ?? []).filter(

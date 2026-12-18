@@ -8,11 +8,19 @@ import {
   buildQqEnvironmentReport,
   detectWindowsQqExecutable,
   detectWindowsQqExecutableFromRegistry,
+  inspectLinuxNativeDependencies,
   inspectWslDistroDependencies,
   listRunningWindowsQqProcesses,
   listWslDistros,
   probeNeroNetStatusEndpoint,
 } from "./environment.js";
+import {
+  buildLinuxWorkdirGuardLines,
+  execLinuxBashScript,
+  resolveLinuxNativeWorkdirPath,
+  spawnLinuxBashScript,
+  type LinuxWorkdirName,
+} from "./linuxHostExec.js";
 import { QqLogRingBuffer } from "./logRingBuffer.js";
 import { NeroNetRuntimeManager } from "./neronetManager.js";
 import {
@@ -21,11 +29,17 @@ import {
   resolveNeroNetWebUiOverlayBundle,
 } from "./neronetPluginPack.js";
 import { portOwnershipGuard, type PortPreflightRequestItem } from "./portOwnershipGuard.js";
-import { downloadAndLaunchWindowsQqInstaller, provisionWslDependencies } from "./provisioner.js";
 import {
+  downloadAndLaunchWindowsQqInstaller,
+  provisionLinuxNativeDependencies,
+  provisionWslDependencies,
+} from "./provisioner.js";
+import {
+  captureLinuxNativeXvfbQr,
   captureWindowsQqWindowQr,
   captureWslXvfbQr,
   hideWindowsQqWindow,
+  interactLinuxNativeXvfbScreen,
   interactWslXvfbScreen,
   sanitizeWslDisplay,
 } from "./qrCapture.js";
@@ -99,9 +113,15 @@ export interface WslLaunchSpec {
   readonly httpPort: number;
 }
 
-export function buildWslStopNeroNetScript(): string {
+function isLinuxHeadlessMode(mode: QqRuntimeMode): boolean {
+  return mode === "wsl-linux" || mode === "linux-native";
+}
+
+export function buildWslStopNeroNetScript(
+  workdirName: LinuxWorkdirName = ".prismux-qq-wsl",
+): string {
   return [
-    ...buildWslWorkdirGuardLines(),
+    ...buildLinuxWorkdirGuardLines(workdirName),
     'if [ -x "${WORKDIR:?}/neronet/stop.sh" ]; then',
     '  cd "${WORKDIR:?}/neronet"',
     "  bash ./stop.sh",
@@ -116,7 +136,10 @@ export function buildWslLaunchSpec(options: {
   wsPort?: number;
   httpPort?: number;
   cachedWindowsTarballPath?: string | null;
+  workdirName?: LinuxWorkdirName;
 }): WslLaunchSpec {
+  const workdirName: LinuxWorkdirName = options.workdirName ?? ".prismux-qq-wsl";
+  const isNativeLinux = workdirName === ".prismux-qq-linux";
   const sanitized = sanitizeWslDisplay(options.display);
   const numMatch = /:(\d{1,3})$/.exec(sanitized);
   const displayNum = numMatch ? Number.parseInt(numMatch[1]!, 10) : 99;
@@ -128,10 +151,14 @@ export function buildWslLaunchSpec(options: {
   const wsPort = options.wsPort ?? 3021;
   const httpPort = options.httpPort ?? 3020;
 
+  const xvfbFailAdvice = isNativeLinux
+    ? "排查建议：请确认本机已安装 Xvfb（如 sudo apt install xvfb），且当前用户对 /tmp/.X11-unix 或 127.0.0.1 回环端口拥有权限。"
+    : "排查建议：若 WSLg 导致 /tmp/.X11-unix 只读且本地回环受限，可在 Windows %USERPROFILE%\\\\.wslconfig 中配置 [wsl2] guiApplications=false 并执行 wsl --shutdown，或检查 WSLg :0 显示服务及 Xvfb 安装状态。";
+
   const lines: string[] = [
-    ...buildWslWorkdirGuardLines(),
+    ...buildLinuxWorkdirGuardLines(workdirName),
     'mkdir -p "${WORKDIR:?}/neronet" "${WORKDIR:?}/data" "${WORKDIR:?}/logs" "${WORKDIR:?}/runtime"',
-    // 强制 Linux QQ 走 Xvfb X11 通道，避免被 WSLg Wayland 劫持登录窗口
+    // 强制 Linux QQ 走 Xvfb X11 通道，避免被桌面 Wayland / WSLg 劫持登录窗口
     "unset WAYLAND_DISPLAY",
     `export DISPLAY=${sanitized}`,
     "export XDG_SESSION_TYPE=x11",
@@ -169,7 +196,7 @@ export function buildWslLaunchSpec(options: {
     `elif pmx_probe_tcp_port ${tcpPort} && pgrep -f "Xvfb ${unixDisplay}" >/dev/null 2>&1; then`,
     `  PMX_EFFECTIVE_DISPLAY="${tcpDisplay}"`,
     "fi",
-    // 启动 Xvfb 前检测 /tmp/.X11-unix 是否存在且可写；WSLg 只读挂载或 Unix socket 启动失败时自动降级为 TCP 模式
+    // 启动 Xvfb 前检测 /tmp/.X11-unix 是否存在且可写；只读挂载或 Unix socket 启动失败时自动降级为 TCP 模式
     `if [ -z "$PMX_EFFECTIVE_DISPLAY" ] && [ "${preferTcpOnly ? "0" : "1"}" = "1" ]; then`,
     "  if [ -d /tmp/.X11-unix ] && [ -w /tmp/.X11-unix ]; then",
     `    rm -f "/tmp/.X${displayNum}-lock" "/tmp/.X11-unix/X${displayNum}" 2>/dev/null || true`,
@@ -189,7 +216,7 @@ export function buildWslLaunchSpec(options: {
     '      kill "$XVFB_PID" 2>/dev/null || true',
     "    fi",
     "  else",
-    `    echo "PRISMUX_XVFB_UNIX_READONLY: /tmp/.X11-unix 为只读挂载（WSLg 默认行为），自动切换 Xvfb TCP 模式 (${tcpDisplay})。" >&2`,
+    `    echo "PRISMUX_XVFB_UNIX_READONLY: /tmp/.X11-unix 为只读挂载，自动切换 Xvfb TCP 模式 (${tcpDisplay})。" >&2`,
     "  fi",
     "fi",
     'if [ -z "$PMX_EFFECTIVE_DISPLAY" ]; then',
@@ -212,7 +239,7 @@ export function buildWslLaunchSpec(options: {
     "fi",
     'if [ -z "$PMX_EFFECTIVE_DISPLAY" ]; then',
     "  XVFB_TAIL=$(tail -n 5 \"${WORKDIR:?}/logs/xvfb.log\" 2>/dev/null | tr '\\n' ' ' | cut -c1-240 || true)",
-    `  echo "XVFB_START_FAILED: Xvfb ${unixDisplay} 在 Unix Socket 与 TCP (127.0.0.1:${tcpPort}) 模式下均启动失败（\${XVFB_TAIL:-请检查 xvfb.log}）。排查建议：若 WSLg 导致 /tmp/.X11-unix 只读且本地回环受限，可在 Windows %USERPROFILE%\\\\.wslconfig 中配置 [wsl2] guiApplications=false 并执行 wsl --shutdown，或检查 WSLg :0 显示服务及 Xvfb 安装状态。" >&2`,
+    `  echo "XVFB_START_FAILED: Xvfb ${unixDisplay} 在 Unix Socket 与 TCP (127.0.0.1:${tcpPort}) 模式下均启动失败（\${XVFB_TAIL:-请检查 xvfb.log}）。${xvfbFailAdvice}" >&2`,
     "  exit 14",
     "fi",
     'export DISPLAY="$PMX_EFFECTIVE_DISPLAY"',
@@ -226,7 +253,7 @@ export function buildWslLaunchSpec(options: {
     '  cd "${WORKDIR:?}/neronet"',
     "  exec bash ./start.sh --wait 5",
     "else",
-    "  echo 'NERONET_WSL_NOT_INSTALLED' >&2",
+    `  echo '${isNativeLinux ? "NERONET_LINUX_NOT_INSTALLED" : "NERONET_WSL_NOT_INSTALLED"}' >&2`,
     "  exit 12",
     "fi",
   ];
@@ -239,6 +266,22 @@ export function buildWslLaunchSpec(options: {
     wsPort,
     httpPort,
   };
+}
+
+export function buildLinuxNativeLaunchSpec(options: {
+  display?: string;
+  statusPort?: number;
+  wsPort?: number;
+  httpPort?: number;
+}): WslLaunchSpec {
+  return buildWslLaunchSpec({
+    distro: "linux-native",
+    display: options.display,
+    statusPort: options.statusPort,
+    wsPort: options.wsPort,
+    httpPort: options.httpPort,
+    workdirName: ".prismux-qq-linux",
+  });
 }
 
 export function toWslMountPath(windowsPath: string): string | null {
@@ -285,6 +328,7 @@ export interface QqRuntimeControllerOptions {
   readonly winStatusProber?: (port: number) => Promise<NeroNetStatusProbe>;
   readonly portPreflightRunner?: typeof portOwnershipGuard.preflightPorts;
   readonly wslDependencyInspector?: (distro: string) => Promise<WslDependencyReport>;
+  readonly linuxNativeDependencyInspector?: () => Promise<WslDependencyReport>;
   readonly wslDistroLister?: () => Promise<{
     readonly available: boolean;
     readonly distros: readonly {
@@ -344,6 +388,7 @@ export class QqRuntimeController {
   private readonly winStatusProber: (port: number) => Promise<NeroNetStatusProbe>;
   private readonly portPreflightRunner: typeof portOwnershipGuard.preflightPorts;
   private readonly wslDependencyInspector: (distro: string) => Promise<WslDependencyReport>;
+  private readonly linuxNativeDependencyInspector: () => Promise<WslDependencyReport>;
   private readonly wslDistroLister: () => Promise<{
     readonly available: boolean;
     readonly distros: readonly {
@@ -434,6 +479,8 @@ export class QqRuntimeController {
     this.winStatusProber = options?.winStatusProber ?? probeNeroNetStatusEndpoint;
     this.portPreflightRunner = options?.portPreflightRunner ?? portOwnershipGuard.preflightPorts;
     this.wslDependencyInspector = options?.wslDependencyInspector ?? inspectWslDistroDependencies;
+    this.linuxNativeDependencyInspector =
+      options?.linuxNativeDependencyInspector ?? inspectLinuxNativeDependencies;
     this.wslDistroLister = options?.wslDistroLister ?? listWslDistros;
     this.autoStartRetryDelaysMs = options?.autoStartRetryDelaysMs ?? [8_000, 16_000];
     this.statusPollIntervalMs = Math.max(50, options?.statusPollIntervalMs ?? 3_000);
@@ -459,7 +506,7 @@ export class QqRuntimeController {
       updatedAt: Date.now(),
       expiresAt: null,
       targetPid: null,
-      hintAutoLogin: this.settings.activeMode === "wsl-linux",
+      hintAutoLogin: isLinuxHeadlessMode(this.settings.activeMode),
     };
   }
 
@@ -523,6 +570,9 @@ export class QqRuntimeController {
     if (mode === "wsl-linux") {
       return "~/.prismux-qq-wsl/neronet/data";
     }
+    if (mode === "linux-native") {
+      return join(resolveLinuxNativeWorkdirPath(".prismux-qq-linux"), "neronet", "data");
+    }
     return this.resolveWinDataDir(mode);
   }
 
@@ -543,12 +593,11 @@ export class QqRuntimeController {
       mode === "wsl-linux"
         ? (this.runningWslDistro ?? (this.settings.wslDistro.trim() || null))
         : null;
-    const effectiveDisplay =
-      mode === "wsl-linux"
-        ? (this.effectiveDisplay ??
-          this.cachedMetadata?.effectiveDisplay ??
-          sanitizeWslDisplay(this.settings.wslDisplay))
-        : null;
+    const effectiveDisplay = isLinuxHeadlessMode(mode)
+      ? (this.effectiveDisplay ??
+        this.cachedMetadata?.effectiveDisplay ??
+        sanitizeWslDisplay(this.settings.wslDisplay))
+      : null;
     return {
       activeMode: this.settings.activeMode,
       runningMode: this.runningMode,
@@ -566,7 +615,7 @@ export class QqRuntimeController {
     }
     return mode === "win-isolated"
       ? this.settings.winIsolatedWsPort
-      : mode === "wsl-linux"
+      : isLinuxHeadlessMode(mode)
         ? this.settings.wslWsPort
         : this.settings.winLocalWsPort;
   }
@@ -693,7 +742,7 @@ export class QqRuntimeController {
       updatedAt: Date.now(),
       expiresAt: null,
       targetPid: null,
-      hintAutoLogin: this.settings.activeMode === "wsl-linux",
+      hintAutoLogin: isLinuxHeadlessMode(this.settings.activeMode),
       screenBounds: null,
       interactive: false,
     };
@@ -1103,7 +1152,7 @@ export class QqRuntimeController {
       this.phase === "ready" ||
       this.phase === "waiting_login" ||
       this.neronetProbe?.reachable === true;
-    if (isActive && mode === "wsl-linux") {
+    if (isActive && isLinuxHeadlessMode(mode)) {
       await this.ensureWebUiConsoleProxy(mode);
     }
     const info = this.buildWebUiConsoleInfo();
@@ -1115,10 +1164,21 @@ export class QqRuntimeController {
   }
 
   async probeStatusForMode(mode: QqRuntimeMode): Promise<NeroNetStatusProbe> {
+    if (mode === "external-onebot") {
+      return {
+        reachable: true,
+        ready: true,
+        waitingForLogin: false,
+        state: "external",
+        reason: null,
+        selfId: this.botUin,
+        rawStatusCode: 200,
+      };
+    }
     const statusPort =
       mode === "win-isolated"
         ? this.settings.winIsolatedStatusPort
-        : mode === "wsl-linux"
+        : isLinuxHeadlessMode(mode)
           ? this.settings.wslStatusPort
           : this.settings.winLocalStatusPort;
 
@@ -1530,11 +1590,49 @@ export class QqRuntimeController {
     readonly reason: string;
     readonly detail: string;
   }> {
+    if (mode === "external-onebot") {
+      return {
+        ready: false,
+        reason: "external-onebot-direct",
+        detail: "外部 OneBot v11 接入模式无需拉起本机 NeroNet，直接通过 OneBot WebSocket 连接",
+      };
+    }
+    if (mode === "linux-native") {
+      if (process.platform !== "linux" && !this.startModeOverride) {
+        return {
+          ready: false,
+          reason: "unsupported-platform",
+          detail: `当前平台 ${process.platform} 不支持 Linux 原生托管模式`,
+        };
+      }
+      try {
+        const dep = await this.linuxNativeDependencyInspector();
+        if (!dep.hasNeroNet || !dep.hasLinuxQq || !dep.hasXvfb || !dep.hasNode24) {
+          const missing: string[] = [];
+          if (!dep.hasNode24) missing.push("Node 24");
+          if (!dep.hasXvfb) missing.push("Xvfb");
+          if (!dep.hasLinuxQq) missing.push("Linux QQ");
+          if (!dep.hasNeroNet) missing.push("NeroNet");
+          return {
+            ready: false,
+            reason: "linux-native-deps-missing",
+            detail: `本机 Linux 缺少依赖：${missing.join("、")}`,
+          };
+        }
+        return { ready: true, reason: "ok", detail: "ok" };
+      } catch (err) {
+        return {
+          ready: false,
+          reason: "linux-native-inspect-failed",
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
     if (process.platform !== "win32" && !this.startModeOverride) {
       return {
         ready: false,
         reason: "unsupported-platform",
-        detail: `当前平台 ${process.platform} 需手动接入外部 OneBot`,
+        detail: `当前平台 ${process.platform} 请使用「外部 OneBot v11 接入」或「Linux 原生托管」模式`,
       };
     }
 
@@ -1626,7 +1724,9 @@ export class QqRuntimeController {
     const nextMode: QqRuntimeMode =
       patch.activeMode === "win-local" ||
       patch.activeMode === "win-isolated" ||
-      patch.activeMode === "wsl-linux"
+      patch.activeMode === "wsl-linux" ||
+      patch.activeMode === "linux-native" ||
+      patch.activeMode === "external-onebot"
         ? patch.activeMode
         : this.settings.activeMode;
 
@@ -1639,7 +1739,7 @@ export class QqRuntimeController {
       this.qr = {
         ...this.qr,
         mode: nextMode,
-        hintAutoLogin: nextMode === "wsl-linux",
+        hintAutoLogin: isLinuxHeadlessMode(nextMode),
       };
     }
     if (patch.autoStartOnLaunch === false) {
@@ -1767,11 +1867,20 @@ export class QqRuntimeController {
       };
     }
 
-    const hintDistro = distroOverride?.trim() || this.settings.wslDistro.trim() || "WSL2";
+    const isNativeLinuxHint =
+      this.settings.activeMode === "linux-native" ||
+      (process.platform === "linux" &&
+        this.settings.activeMode !== "wsl-linux" &&
+        !distroOverride?.trim());
+    const hintDistro = isNativeLinuxHint
+      ? "Linux 本机"
+      : distroOverride?.trim() || this.settings.wslDistro.trim() || "WSL2";
     this.phase = "installing";
     this.lastError = null;
     this.lastProvisionManualHint = null;
-    this.statusMessage = `正在后台启动 WSL (${hintDistro}) 依赖检测与补齐…`;
+    this.statusMessage = isNativeLinuxHint
+      ? "正在后台启动本机 Linux 依赖检测与补齐…"
+      : `正在后台启动 WSL (${hintDistro}) 依赖检测与补齐…`;
     this.neronet.setExternalProgress({
       active: true,
       platform: "linux-x64-with-node",
@@ -1827,11 +1936,18 @@ export class QqRuntimeController {
     distroOverride: string | undefined,
     isCurrentRun: () => boolean,
   ) {
+    let isNativeLinuxProvision =
+      this.settings.activeMode === "linux-native" ||
+      (process.platform === "linux" &&
+        this.settings.activeMode !== "wsl-linux" &&
+        !distroOverride?.trim());
     if (isCurrentRun()) {
       this.phase = "installing";
       this.lastError = null;
       this.lastProvisionManualHint = null;
-      this.statusMessage = "正在检测 WSL2 发行版与缺失依赖…";
+      this.statusMessage = isNativeLinuxProvision
+        ? "正在检测本机 Linux 缺失依赖…"
+        : "正在检测 WSL2 发行版与缺失依赖…";
       this.neronet.setExternalProgress({
         active: true,
         platform: "linux-x64-with-node",
@@ -1846,6 +1962,70 @@ export class QqRuntimeController {
 
     try {
       const env = await this.detectEnvironment();
+      isNativeLinuxProvision =
+        this.settings.activeMode === "linux-native" ||
+        (env.platform === "linux" &&
+          this.settings.activeMode !== "wsl-linux" &&
+          !distroOverride?.trim());
+      if (isNativeLinuxProvision) {
+        const depReport = env.linuxNativeReport ?? (await this.linuxNativeDependencyInspector());
+        if (isCurrentRun()) {
+          this.phase = "installing";
+          this.statusMessage = "正在为本机 Linux 自动补齐 Linux QQ / Xvfb / NeroNet 依赖…";
+          this.lastError = null;
+          this.neronet.setExternalProgress({
+            active: true,
+            platform: depReport.hasNode24 ? "linux-x64" : "linux-x64-with-node",
+            phase: "downloading",
+            percent: 4,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: "正在准备本机 Linux 依赖部署…",
+            error: undefined,
+          });
+        }
+        const res = await provisionLinuxNativeDependencies({
+          runtimeDataDir: this.runtimeDataDir,
+          neronet: this.neronet,
+          logs: this.logs,
+          hasNode24: depReport.hasNode24,
+          hasXvfb: depReport.hasXvfb,
+          hasCaptureTool: depReport.hasCaptureTool,
+          hasLinuxQq: depReport.hasLinuxQq,
+          linuxQqMissingLibs: depReport.linuxQqMissingLibs,
+          hasNeroNet: depReport.hasNeroNet,
+          onProgress: (percent, message, phase) => {
+            if (!isCurrentRun()) return;
+            this.statusMessage = message;
+            this.neronet.setExternalProgress({
+              active: true,
+              phase: phase ?? "downloading",
+              percent,
+              message,
+            });
+          },
+        });
+        const freshEnvReport = await this.detectEnvironment();
+        if (res.ok && isCurrentRun()) {
+          await this.syncBundledPackBestEffort("linux-native");
+          await this.cleanupLegacyArtifactsBestEffort("linux-native");
+        }
+        if (isCurrentRun()) {
+          this.phase = res.ok ? "stopped" : "error";
+          this.lastError = res.ok ? null : res.message;
+          this.lastProvisionManualHint = res.manualHint ?? null;
+          this.statusMessage = res.message;
+          this.neronet.setExternalProgress({
+            active: false,
+            phase: res.ok ? "done" : "error",
+            percent: res.ok ? 100 : 0,
+            message: res.message,
+            ...(res.ok ? { error: undefined } : { error: res.message }),
+          });
+        }
+        return { ...res, envReport: freshEnvReport };
+      }
+
       const distro =
         distroOverride?.trim() ||
         this.settings.wslDistro.trim() ||
@@ -1923,8 +2103,10 @@ export class QqRuntimeController {
       return { ...res, envReport: freshEnvReport };
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
-      const cleanMsg = rawMsg.replace(/^(?:WSL 依赖部署失败[：:]\s*)+/u, "").trim() || "未知错误";
-      const displayMsg = `WSL 依赖部署失败：${cleanMsg}`;
+      const prefix = isNativeLinuxProvision ? "Linux 依赖部署失败：" : "WSL 依赖部署失败：";
+      const cleanMsg =
+        rawMsg.replace(/^(?:(?:WSL|Linux) 依赖部署失败[：:]\s*)+/u, "").trim() || "未知错误";
+      const displayMsg = `${prefix}${cleanMsg}`;
       if (isCurrentRun()) {
         this.phase = "error";
         this.lastError = displayMsg;
@@ -1948,26 +2130,52 @@ export class QqRuntimeController {
     if (mode !== this.settings.activeMode) {
       this.updateSettings({ activeMode: mode });
     }
+    if (mode === "external-onebot") {
+      await this.stopMode({ preserveExternalWslSupervisor: true });
+      this.runningMode = "external-onebot";
+      this.ownedOrAdoptedRuntime = false;
+      this.phase = "ready";
+      this.lastError = null;
+      this.accountMismatch = null;
+      this.statusMessage = "已切换至外部 OneBot v11 接入模式，请直接配置并连接外部 OneBot 服务。";
+      this.qr = {
+        phase: "idle",
+        mode: "external-onebot",
+        imageDataUrl: null,
+        message:
+          "外部 OneBot v11 模式无需内置扫码，请在外部 NapCatQQ / Lagrange.Core 客户端完成登录。",
+        updatedAt: Date.now(),
+        expiresAt: null,
+        targetPid: null,
+        hintAutoLogin: false,
+      };
+      return this.getSnapshot();
+    }
     if (!this.settings.licenseAccepted) {
       throw new Error(
         `启动前请先确认 ${NERONET_ATTRIBUTION.projectName} (${NERONET_ATTRIBUTION.licenseName}) 许可协议与风险提示。`,
       );
     }
 
-    // Idempotent WSL attach: if NeroNet is already running in WSL2 (e.g. survived a Prismux
+    // Idempotent Linux/WSL attach: if NeroNet is already running (e.g. survived a Prismux
     // restart or prior launch), adopt it seamlessly instead of invoking start.sh and hitting
     // "NeroNet 已经在运行... (code=1)". Explicit "重启" calls stopMode() before startMode().
-    if (mode === "wsl-linux" && this.settings.wslDistro.trim().length > 0) {
-      const existingProbe = await this.probeStatusForMode("wsl-linux");
+    if (
+      (mode === "wsl-linux" && this.settings.wslDistro.trim().length > 0) ||
+      (mode === "linux-native" && process.platform === "linux")
+    ) {
+      const existingProbe = await this.probeStatusForMode(mode);
       if (existingProbe.reachable) {
-        this.runningMode = "wsl-linux";
+        this.runningMode = mode;
         this.ownedOrAdoptedRuntime = true;
         this.consecutiveUnreachablePolls = 0;
-        this.runningWslDistro = this.settings.wslDistro.trim();
+        if (mode === "wsl-linux") {
+          this.runningWslDistro = this.settings.wslDistro.trim();
+        }
         this.neronetProbe = existingProbe;
         const mismatchSignal = detectAccountMismatchInStatusProbe(existingProbe);
         if (mismatchSignal) {
-          this.handleAccountMismatchDetected("wsl-linux", mismatchSignal);
+          this.handleAccountMismatchDetected(mode, mismatchSignal);
           return this.getSnapshot();
         }
         this.lastError = null;
@@ -1975,16 +2183,17 @@ export class QqRuntimeController {
         this.oneBotConnectedForRun = false;
         this.lastOneBotConnectAttemptAt = 0;
         this.phase = existingProbe.ready ? "ready" : "waiting_login";
+        const hostLabel = mode === "linux-native" ? "本机 Linux" : `WSL (${this.runningWslDistro})`;
         this.statusMessage = existingProbe.ready
-          ? "检测到 WSL 内 NeroNet 已就绪，正在同步控制台穿透与 OneBot 连接…"
-          : "检测到 WSL 内 NeroNet 正在等待扫码登录，已自动接管…";
+          ? `检测到 ${hostLabel} 内 NeroNet 已就绪，正在同步控制台与 OneBot 连接…`
+          : `检测到 ${hostLabel} 内 NeroNet 正在等待扫码登录，已自动接管…`;
         this.logs.push(
           "info",
-          "wsl-linux",
-          `检测到 WSL (${this.runningWslDistro}) 内 NeroNet 已在运行（state=${existingProbe.state}），已直接接管无需重复拉起。`,
+          mode,
+          `检测到 ${hostLabel} 内 NeroNet 已在运行（state=${existingProbe.state}），已直接接管无需重复拉起。`,
         );
-        await this.ensureWebUiConsoleProxy("wsl-linux");
-        this.startStatusPolling("wsl-linux");
+        await this.ensureWebUiConsoleProxy(mode);
+        this.startStatusPolling(mode);
         return this.getSnapshot();
       }
     }
@@ -2014,7 +2223,7 @@ export class QqRuntimeController {
       updatedAt: Date.now(),
       expiresAt: null,
       targetPid: null,
-      hintAutoLogin: mode === "wsl-linux",
+      hintAutoLogin: isLinuxHeadlessMode(mode),
     };
 
     try {
@@ -2022,6 +2231,8 @@ export class QqRuntimeController {
         await this.startWinLocalMode();
       } else if (mode === "win-isolated") {
         await this.startWinIsolatedMode();
+      } else if (mode === "linux-native") {
+        await this.startLinuxNativeMode();
       } else {
         await this.startWslLinuxMode();
       }
@@ -2076,8 +2287,8 @@ export class QqRuntimeController {
     // Only explicit (pre-dispose) stopMode() calls may probe and stop an external unowned WSL supervisor.
     // Disposing a controller that never launched/adopted a runtime must NEVER assassinate a live WSL instance.
     const allowStrayCheck = !this.disposed;
-    if (prevMode) {
-      if (!(skipWslStop && prevMode === "wsl-linux")) {
+    if (prevMode && prevMode !== "external-onebot") {
+      if (!(skipWslStop && isLinuxHeadlessMode(prevMode))) {
         await this.stopManagedNeroNetSupervisor(prevMode, prevIsolatedHome, prevWslDistro);
       }
     } else if (
@@ -2092,6 +2303,16 @@ export class QqRuntimeController {
       const strayProbe = await this.probeStatusForMode("wsl-linux");
       if (strayProbe.reachable) {
         await this.stopManagedNeroNetSupervisor("wsl-linux", null, this.settings.wslDistro.trim());
+      }
+    } else if (
+      !skipWslStop &&
+      allowStrayCheck &&
+      (process.platform === "linux" || Boolean(this.stopSupervisorOverride)) &&
+      this.settings.activeMode === "linux-native"
+    ) {
+      const strayProbe = await this.probeStatusForMode("linux-native");
+      if (strayProbe.reachable) {
+        await this.stopManagedNeroNetSupervisor("linux-native", null, null);
       }
     }
 
@@ -2122,7 +2343,7 @@ export class QqRuntimeController {
       updatedAt: Date.now(),
       expiresAt: null,
       targetPid: null,
-      hintAutoLogin: this.settings.activeMode === "wsl-linux",
+      hintAutoLogin: isLinuxHeadlessMode(this.settings.activeMode),
       screenBounds: null,
       interactive: false,
     };
@@ -2143,7 +2364,33 @@ export class QqRuntimeController {
         updatedAt: Date.now(),
         expiresAt: null,
         targetPid: this.isolatedQqChild?.pid ?? this.settings.winLocalBotPid,
-        hintAutoLogin: mode === "wsl-linux",
+        hintAutoLogin: isLinuxHeadlessMode(mode),
+      };
+      return { ...this.qr };
+    }
+
+    if (mode === "linux-native") {
+      const cap = await captureLinuxNativeXvfbQr(this.effectiveDisplay ?? this.settings.wslDisplay);
+      const keepPrevImage =
+        !cap.ok &&
+        Boolean(this.qr.imageDataUrl) &&
+        this.qr.mode === "linux-native" &&
+        /timed out|timeout|失败/i.test(cap.message);
+      this.qr = {
+        phase: cap.ok || keepPrevImage ? "qr_ready" : "unavailable",
+        mode,
+        imageDataUrl: cap.ok ? cap.imageDataUrl : keepPrevImage ? this.qr.imageDataUrl : null,
+        message: cap.message,
+        updatedAt: Date.now(),
+        expiresAt: cap.ok ? Date.now() + 90_000 : keepPrevImage ? this.qr.expiresAt : null,
+        targetPid: null,
+        hintAutoLogin: true,
+        screenBounds: cap.ok
+          ? (cap.screenBounds ?? null)
+          : keepPrevImage
+            ? (this.qr.screenBounds ?? null)
+            : null,
+        interactive: cap.ok || keepPrevImage,
       };
       return { ...this.qr };
     }
@@ -2245,22 +2492,33 @@ export class QqRuntimeController {
   }): Promise<QqQrSessionSnapshot> {
     this.assertActive();
     const mode = this.settings.activeMode;
-    if (mode !== "wsl-linux") {
-      throw new Error("当前仅 WSL2 Xvfb 虚拟屏支持直接点击交互。");
+    if (!isLinuxHeadlessMode(mode)) {
+      throw new Error("当前仅 WSL2 / Linux 原生 Xvfb 虚拟屏支持直接点击交互。");
     }
-    const distro = this.runningWslDistro ?? this.settings.wslDistro.trim();
-    if (!distro) {
-      throw new Error("未配置目标 WSL2 发行版，无法执行虚拟屏交互。");
+    let cap;
+    if (mode === "linux-native") {
+      cap = await interactLinuxNativeXvfbScreen({
+        display: this.effectiveDisplay ?? this.settings.wslDisplay,
+        action: input.action,
+        x: input.x,
+        y: input.y,
+        key: input.key,
+      });
+    } else {
+      const distro = this.runningWslDistro ?? this.settings.wslDistro.trim();
+      if (!distro) {
+        throw new Error("未配置目标 WSL2 发行版，无法执行虚拟屏交互。");
+      }
+      cap = await interactWslXvfbScreen({
+        distro,
+        display: this.effectiveDisplay ?? this.settings.wslDisplay,
+        action: input.action,
+        x: input.x,
+        y: input.y,
+        key: input.key,
+      });
     }
-    const cap = await interactWslXvfbScreen({
-      distro,
-      display: this.effectiveDisplay ?? this.settings.wslDisplay,
-      action: input.action,
-      x: input.x,
-      y: input.y,
-      key: input.key,
-    });
-    const keepPrevImage = !cap.ok && Boolean(this.qr.imageDataUrl) && this.qr.mode === "wsl-linux";
+    const keepPrevImage = !cap.ok && Boolean(this.qr.imageDataUrl) && this.qr.mode === mode;
     this.qr = {
       phase: cap.ok || keepPrevImage ? "qr_ready" : "unavailable",
       mode,
@@ -2404,39 +2662,72 @@ export class QqRuntimeController {
                 scope: "windows",
               },
             ]
-          : [
-              {
-                name: "statusPort",
-                port: NERONET_FIXED_STATUS_PORT,
-                configurable: false,
-                scope: "wsl",
-              },
-              {
-                name: "wsPort",
-                port: this.settings.wslWsPort,
-                configurable: true,
-                scope: "wsl",
-              },
-              {
-                name: "httpPort",
-                port: this.settings.wslHttpPort,
-                configurable: true,
-                scope: "wsl",
-              },
-              {
-                name: "webuiProxyPort",
-                port: NERONET_WEBUI_PROXY_PREFERRED_PORT,
-                configurable: true,
-                scope: "windows",
-              },
-            ];
+          : mode === "linux-native"
+            ? [
+                {
+                  name: "statusPort",
+                  port: NERONET_FIXED_STATUS_PORT,
+                  configurable: false,
+                  scope: "linux",
+                },
+                {
+                  name: "wsPort",
+                  port: this.settings.wslWsPort,
+                  configurable: true,
+                  scope: "linux",
+                },
+                {
+                  name: "httpPort",
+                  port: this.settings.wslHttpPort,
+                  configurable: true,
+                  scope: "linux",
+                },
+                {
+                  name: "webuiProxyPort",
+                  port: NERONET_WEBUI_PROXY_PREFERRED_PORT,
+                  configurable: true,
+                  scope: "linux",
+                },
+              ]
+            : [
+                {
+                  name: "statusPort",
+                  port: NERONET_FIXED_STATUS_PORT,
+                  configurable: false,
+                  scope: "wsl",
+                },
+                {
+                  name: "wsPort",
+                  port: this.settings.wslWsPort,
+                  configurable: true,
+                  scope: "wsl",
+                },
+                {
+                  name: "httpPort",
+                  port: this.settings.wslHttpPort,
+                  configurable: true,
+                  scope: "wsl",
+                },
+                {
+                  name: "webuiProxyPort",
+                  port: NERONET_WEBUI_PROXY_PREFERRED_PORT,
+                  configurable: true,
+                  scope: "windows",
+                },
+              ];
 
     const summary = await this.portPreflightRunner(requestItems, {
       wslDistro: mode === "wsl-linux" ? distro : null,
-      managedDataRoots: [this.runtimeDataDir, this.neronet.getRuntimeRoot()],
+      managedDataRoots: [
+        this.runtimeDataDir,
+        this.neronet.getRuntimeRoot(),
+        ...(mode === "linux-native" ? [resolveLinuxNativeWorkdirPath(".prismux-qq-linux")] : []),
+      ],
       gracefulStopSameKind: async (scope) => {
         if (scope === "wsl") {
           await this.stopManagedNeroNetSupervisor("wsl-linux", null, distro || null);
+        } else if (scope === "linux") {
+          await this.stopManagedNeroNetSupervisor("linux-native", null, null);
         } else {
           await this.stopManagedNeroNetSupervisor(
             mode === "win-isolated" ? "win-isolated" : "win-local",
@@ -2462,7 +2753,7 @@ export class QqRuntimeController {
       "wsPort",
       mode === "win-isolated"
         ? this.settings.winIsolatedWsPort
-        : mode === "wsl-linux"
+        : isLinuxHeadlessMode(mode)
           ? this.settings.wslWsPort
           : this.settings.winLocalWsPort,
     );
@@ -2672,6 +2963,34 @@ export class QqRuntimeController {
     this.statusMessage = `WSL (${spec.distro}) 实例启动中，等待 Xvfb 扫码登录…`;
   }
 
+  private async startLinuxNativeMode(): Promise<void> {
+    if (process.platform !== "linux") {
+      throw new Error("Linux 原生托管模式仅支持 Linux 宿主机。");
+    }
+    const ports = await this.runPreflightForMode("linux-native");
+    await this.syncBundledPackBestEffort("linux-native");
+    const spec = buildLinuxNativeLaunchSpec({
+      display: this.settings.wslDisplay,
+      statusPort: this.settings.wslStatusPort,
+      wsPort: ports.wsPort,
+      httpPort: ports.httpPort,
+    });
+    this.logs.push(
+      "info",
+      "linux-native",
+      `正在本机 Linux 中启动 Xvfb ${spec.display} 与 NeroNet Linux…`,
+    );
+    const child = spawnLinuxBashScript({
+      transport: { kind: "native" },
+      script: spec.script,
+    });
+    this.runningMode = "linux-native";
+    this.attachChildListeners(child, "linux-native");
+    this.managedChild = child;
+    this.phase = "waiting_login";
+    this.statusMessage = `Linux 原生托管实例启动中，等待 Xvfb (${spec.display}) 扫码登录…`;
+  }
+
   private attachChildListeners(child: ChildProcess, source: QqRuntimeMode): void {
     const recentErrors: string[] = [];
     let alreadyRunningNotice = false;
@@ -2773,6 +3092,23 @@ export class QqRuntimeController {
       await this.stopSupervisorOverride(mode, isolatedHomeDir, wslDistro);
       return;
     }
+    if (mode === "linux-native") {
+      if (process.platform !== "linux") return;
+      try {
+        await execLinuxBashScript({
+          transport: { kind: "native" },
+          script: buildWslStopNeroNetScript(".prismux-qq-linux"),
+          timeoutMs: 15_000,
+        });
+      } catch (err) {
+        this.logs.push(
+          "warn",
+          "controller",
+          `优雅停止 Linux NeroNet 后台进程时出现告警：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return;
+    }
     if (process.platform !== "win32") return;
     try {
       if (mode === "wsl-linux") {
@@ -2823,9 +3159,17 @@ export class QqRuntimeController {
         return tok.length > 0 ? tok : null;
       }
       const tokenPath =
-        mode === "win-isolated" && this.runningIsolatedHomeDir
-          ? join(this.runningIsolatedHomeDir, "config", "local-token")
-          : join(this.neronet.getPlatformDir("win-x64"), "data", "config", "local-token");
+        mode === "linux-native"
+          ? join(
+              resolveLinuxNativeWorkdirPath(".prismux-qq-linux"),
+              "neronet",
+              "data",
+              "config",
+              "local-token",
+            )
+          : mode === "win-isolated" && this.runningIsolatedHomeDir
+            ? join(this.runningIsolatedHomeDir, "config", "local-token")
+            : join(this.neronet.getPlatformDir("win-x64"), "data", "config", "local-token");
       if (!existsSync(tokenPath)) return null;
       const tok = readFileSync(tokenPath, "utf8").trim();
       return tok.length > 0 ? tok : null;
@@ -3030,7 +3374,7 @@ export class QqRuntimeController {
           updatedAt: Date.now(),
           expiresAt: null,
           targetPid: this.isolatedQqChild?.pid ?? this.settings.winLocalBotPid,
-          hintAutoLogin: mode === "wsl-linux",
+          hintAutoLogin: isLinuxHeadlessMode(mode),
         };
         if (
           mode === "win-isolated" &&
@@ -3066,7 +3410,7 @@ export class QqRuntimeController {
       // login画面 appears smoothly after startup without requiring manual refresh clicks.
       if (
         !probe.ready &&
-        (mode === "wsl-linux" || mode === "win-isolated") &&
+        (mode === "wsl-linux" || mode === "linux-native" || mode === "win-isolated") &&
         (this.phase === "waiting_login" || this.phase === "starting") &&
         !this.autoQrCaptureInFlight
       ) {
@@ -3115,14 +3459,20 @@ export class QqRuntimeController {
   }
 
   private loadPersistedSettings(): QqModeRuntimeSettings {
+    const platformDefaultMode: QqRuntimeMode =
+      process.platform === "win32" ? DEFAULT_QQ_MODE_SETTINGS.activeMode : "external-onebot";
+    const defaultSettings: QqModeRuntimeSettings = {
+      ...DEFAULT_QQ_MODE_SETTINGS,
+      activeMode: platformDefaultMode,
+    };
     try {
       if (!existsSync(this.settingsFilePath)) {
-        return { ...DEFAULT_QQ_MODE_SETTINGS };
+        return defaultSettings;
       }
       const parsed: unknown = JSON.parse(readFileSync(this.settingsFilePath, "utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         backupCorruptConfigFileSync(this.settingsFilePath);
-        return { ...DEFAULT_QQ_MODE_SETTINGS };
+        return defaultSettings;
       }
       const raw = parsed as Record<string, unknown>;
       const validPort = (v: unknown, fallback: number): number =>
@@ -3133,9 +3483,11 @@ export class QqRuntimeController {
         activeMode:
           raw["activeMode"] === "win-local" ||
           raw["activeMode"] === "win-isolated" ||
-          raw["activeMode"] === "wsl-linux"
+          raw["activeMode"] === "wsl-linux" ||
+          raw["activeMode"] === "linux-native" ||
+          raw["activeMode"] === "external-onebot"
             ? raw["activeMode"]
-            : DEFAULT_QQ_MODE_SETTINGS.activeMode,
+            : platformDefaultMode,
         winLocalBotPid: validNullablePid(
           raw["winLocalBotPid"],
           DEFAULT_QQ_MODE_SETTINGS.winLocalBotPid,

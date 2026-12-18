@@ -472,7 +472,12 @@ export function createNewThreadHandler(router: AnyRouter) {
         }
         const storedDraft = getComposerDraft(emptyStoredDraftThread.draftId);
         const storedDraftHasExplicitModelPick = hasExplicitComposerModelSelection(storedDraft);
-        if (!storedDraftHasExplicitModelPick) {
+        if (options?.modelSelection) {
+          setModelSelection(emptyStoredDraftThread.draftId, options.modelSelection, {
+            explicit: true,
+            replaceOptions: true,
+          });
+        } else if (!storedDraftHasExplicitModelPick) {
           applyStickyState(emptyStoredDraftThread.draftId, { stripReasoningEffort: true });
           const modelSelectionOverride = resolveModelSelectionOverride(
             emptyStoredDraftThread.draftId,

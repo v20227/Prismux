@@ -38,6 +38,29 @@ export function usePanelAnimationSettings(): {
   return { active: durationMs > 0 && !prefersReducedMotion && !suppressed, durationMs };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Shallow-equality guard for plain-object presence payloads (e.g. `{ activeSurface, surfaces }`)
+ * so an un-memoized caller never spins `usePanelPresence` into a render-phase update loop.
+ */
+export function isSamePanelPresenceValue<T>(left: T | null, right: T | null): boolean {
+  if (Object.is(left, right)) return true;
+  if (!isPlainRecord(left) || !isPlainRecord(right)) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+    if (!Object.is(left[key], right[key])) return false;
+  }
+  return true;
+}
+
 export function usePanelPresence<T>(
   open: boolean,
   value: T | null,
@@ -49,7 +72,10 @@ export function usePanelPresence<T>(
   const [retained, setRetained] = useState<{ scopeKey: string | null; value: T | null } | null>(
     open ? { scopeKey, value } : null,
   );
-  if (open && (retained?.scopeKey !== scopeKey || retained.value !== value)) {
+  if (
+    open &&
+    (retained?.scopeKey !== scopeKey || !isSamePanelPresenceValue(retained.value, value))
+  ) {
     setRetained({ scopeKey, value });
   }
 

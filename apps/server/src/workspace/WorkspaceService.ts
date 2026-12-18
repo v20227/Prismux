@@ -12,6 +12,8 @@ import {
   type WorkspaceUpdatePayload,
 } from "@prismux/core-contracts";
 import * as KeyedLock from "@prismux/core-shared/KeyedLock";
+import { WORKTREE_BRANCH_PREFIX } from "@prismux/core-shared/git";
+import { foldLatinDiacritics } from "@prismux/core-shared/path";
 import * as IdAllocator from "@prismux/provider-core/server/IdAllocator";
 import { randomUuidV4 } from "@prismux/provider-core/server/randomUuid";
 import * as Context from "effect/Context";
@@ -121,7 +123,17 @@ export class WorkspaceOperationError extends Schema.TaggedError<WorkspaceOperati
   },
 ) {
   override get message(): string {
-    return `Workspace operation '${this.operation}' failed${this.workspaceId === undefined ? "" : ` for ${this.workspaceId}`}.`;
+    const base = `Workspace operation '${this.operation}' failed${this.workspaceId === undefined ? "" : ` for ${this.workspaceId}`}.`;
+    const detail =
+      this.cause instanceof Error
+        ? this.cause.message.trim()
+        : typeof this.cause === "object" &&
+            this.cause !== null &&
+            "message" in this.cause &&
+            typeof (this.cause as { readonly message?: unknown }).message === "string"
+          ? (this.cause as { readonly message: string }).message.trim()
+          : "";
+    return detail.length > 0 && !detail.includes(base) ? `${base} ${detail}` : base;
   }
 }
 
@@ -151,15 +163,89 @@ function toWorkspace(row: WorkspaceStore.WorkspaceRow): Workspace {
   };
 }
 
-function sanitizeBranchSlug(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._/-]+/g, "-")
-    .replace(/\/+/g, "/")
+function sanitizeBranchSegment(raw: string, preserveCase = false): string {
+  const folded = foldLatinDiacritics(raw).trim();
+  const normalized = preserveCase ? folded : folded.toLowerCase();
+  const cleaned = normalized
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/\.{2,}/g, ".")
     .replace(/-+/g, "-")
-    .replace(/^[-/.]+|[-/.]+$/g, "");
-  return cleaned.length > 0 ? cleaned.slice(0, 60) : "";
+    .replace(/^[-._]+|[-._]+$/g, "");
+  if (cleaned.length === 0) return "";
+  // Git forbids any ref path component ending in `.lock`.
+  return cleaned.replace(/(?:\.lock)+$/gi, "").replace(/^[-._]+|[-._]+$/g, "");
+}
+
+function sanitizeBranchSlug(raw: string, preserveCase = false): string {
+  const segments = raw
+    .split("/")
+    .map((segment) => sanitizeBranchSegment(segment, preserveCase))
+    .filter((segment) => segment.length > 0);
+  if (segments.length === 0) return "";
+  const joined = segments.join("/");
+  if (joined.length <= 60) return joined;
+  return joined
+    .slice(0, 60)
+    .split("/")
+    .map((segment) => sanitizeBranchSegment(segment, preserveCase))
+    .filter((segment) => segment.length > 0)
+    .join("/");
+}
+
+function sanitizeBranchToken(raw: string): string {
+  // Workspace IDs carry prefixes such as `ws:<uuid>`; strip the prefix so `:` never enters a Git ref.
+  const withoutPrefix = raw.trim().replace(/^[a-z0-9_-]+:/i, "");
+  const cleaned = withoutPrefix
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 8);
+  if (cleaned.length > 0) return cleaned;
+  const fallback = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 8);
+  return fallback.length > 0 ? fallback : "worktree";
+}
+
+function resolveConflictFreeBranchName(
+  baseBranch: string,
+  existingBranches: ReadonlySet<string>,
+  fallbackToken: string,
+): string {
+  const existingLower = Array.from(existingBranches, (refName) => refName.toLowerCase());
+  const existingLowerSet = new Set(existingLower);
+  const parts = baseBranch.split("/").filter((part) => part.length > 0);
+  let resolved = "";
+
+  for (const [index, part] of parts.entries()) {
+    const isLast = index === parts.length - 1;
+    const base = resolved.length > 0 ? `${resolved}/${part}` : part;
+    const conflicts = (candidate: string): boolean => {
+      const lower = candidate.toLowerCase();
+      return (
+        existingLowerSet.has(lower) ||
+        (isLast && existingLower.some((refName) => refName.startsWith(`${lower}/`)))
+      );
+    };
+    let candidate = base;
+    if (conflicts(candidate)) {
+      let found = false;
+      for (let suffix = 2; suffix < 100; suffix += 1) {
+        const next = `${base}-${suffix}`;
+        if (!conflicts(next)) {
+          candidate = next;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        candidate = `${base}-${fallbackToken}`;
+      }
+    }
+    resolved = candidate;
+  }
+
+  return resolved;
 }
 
 function deriveWorktreeBranchName(
@@ -168,22 +254,17 @@ function deriveWorktreeBranchName(
   existingBranches: ReadonlySet<string>,
   fallbackToken: string,
 ): string {
-  const explicit = requestedBranch?.trim();
-  if (explicit && explicit.length > 0) {
-    if (!existingBranches.has(explicit)) return explicit;
-    for (let suffix = 2; suffix < 100; suffix += 1) {
-      const candidate = `${explicit}-${suffix}`;
-      if (!existingBranches.has(candidate)) return candidate;
-    }
+  const safeToken = sanitizeBranchToken(fallbackToken);
+  const explicit = requestedBranch ? sanitizeBranchSlug(requestedBranch, true) : "";
+  if (explicit.length > 0) {
+    return resolveConflictFreeBranchName(explicit, existingBranches, safeToken);
   }
   const slug = title ? sanitizeBranchSlug(title) : "";
-  const baseName = slug.length > 0 ? `prismux/${slug}` : `prismux/ws-${fallbackToken.slice(0, 8)}`;
-  if (!existingBranches.has(baseName)) return baseName;
-  for (let suffix = 2; suffix < 100; suffix += 1) {
-    const candidate = `${baseName}-${suffix}`;
-    if (!existingBranches.has(candidate)) return candidate;
-  }
-  return `${baseName}-${fallbackToken.slice(0, 8)}`;
+  const baseName =
+    slug.length > 0
+      ? `${WORKTREE_BRANCH_PREFIX}/${slug}`
+      : `${WORKTREE_BRANCH_PREFIX}/ws-${safeToken}`;
+  return resolveConflictFreeBranchName(baseName, existingBranches, safeToken);
 }
 
 function deriveWorktreeTitle(worktreePath: string, branch: string | null): string {

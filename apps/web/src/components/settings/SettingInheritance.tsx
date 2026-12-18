@@ -61,7 +61,7 @@ function formatValue(
   if (value === null || value === undefined) {
     return key === "pullRequestMergeMethod"
       ? resolve(msg("Last selected"))
-      : key === "sidebarAutoSettleAfterDays"
+      : key === "sidebarAutoSettleAfterDays" || key === "sidebarAutoArchiveSettledAfterDays"
         ? resolve(msg("Never"))
         : key === "defaultModelSelection"
           ? resolve(msg("Automatic"))
@@ -80,7 +80,7 @@ function formatValue(
     if (key === "threadTitleAutoRefreshIntervalTurns") {
       return resolve(msg("Every {count} turns", { count: value }));
     }
-    return key === "sidebarAutoSettleAfterDays"
+    return key === "sidebarAutoSettleAfterDays" || key === "sidebarAutoArchiveSettledAfterDays"
       ? resolve(msg("{count, plural, one {{count} day} other {{count} days}}", { count: value }))
       : String(value);
   }

@@ -132,6 +132,42 @@ describe("acpPermissionDisposition", () => {
     }
   });
 
+  it("auto-allows structured read-only MCP tools (e.g. prismux_thread_read) while still asking for mutating MCP tools", () => {
+    const approvalRequired: AcpRuntimePolicy = { runtimeMode: "approval-required", cwd };
+    const autoAcceptEdits: AcpRuntimePolicy = { runtimeMode: "auto-accept-edits", cwd };
+    const readonlyToolReq: EffectAcpSchema.RequestPermissionRequest = {
+      options: [],
+      sessionId: "btw-session",
+      toolCall: {
+        kind: "other",
+        title: "prismux_thread_read",
+        rawInput: {
+          tool: "prismux_thread_read",
+          arguments: { limit: 5, threadId: "2de7491f-24c5-4aa4-8c58-b4b14754b5b2" },
+        },
+        toolCallId: "tool-thread-read",
+      },
+    };
+    const mutatingToolReq: EffectAcpSchema.RequestPermissionRequest = {
+      options: [],
+      sessionId: "btw-session",
+      toolCall: {
+        kind: "other",
+        title: "prismux_thread_send",
+        rawInput: {
+          tool: "prismux_thread_send",
+          arguments: { threadId: "2de7491f-24c5-4aa4-8c58-b4b14754b5b2", text: "hi" },
+        },
+        toolCallId: "tool-thread-send",
+      },
+    };
+
+    assert.equal(acpPermissionDisposition(approvalRequired, readonlyToolReq), "allow");
+    assert.equal(acpPermissionDisposition(autoAcceptEdits, readonlyToolReq), "allow");
+    assert.equal(acpPermissionDisposition(approvalRequired, mutatingToolReq), "ask");
+    assert.equal(acpPermissionDisposition(autoAcceptEdits, mutatingToolReq), "ask");
+  });
+
   it("Chief Workspace full-access auto-allows normal ops and asks ONLY for extreme high-risk ops", () => {
     const chiefCwd = NodePath.resolve(process.cwd(), ".prismux", "chief-workspace");
     const chiefPolicy: AcpRuntimePolicy = {
@@ -376,6 +412,81 @@ describe("client terminal disposition", () => {
         "deny",
       );
     }
+  });
+
+  it("enforces read-only planning when interactionMode is plan even under full-access", () => {
+    const planPolicy: AcpRuntimePolicy = {
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      cwd,
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
+    };
+    assert.equal(acpPermissionDisposition(planPolicy, permissionRequest("read")), "allow");
+    assert.equal(acpPermissionDisposition(planPolicy, permissionRequest("search")), "allow");
+    assert.equal(acpPermissionDisposition(planPolicy, permissionRequest("think")), "allow");
+    assert.equal(acpPermissionDisposition(planPolicy, permissionRequest("edit")), "deny");
+    assert.equal(acpPermissionDisposition(planPolicy, permissionRequest("delete")), "deny");
+    assert.equal(acpPermissionDisposition(planPolicy, permissionRequest("execute")), "deny");
+    assert.equal(acpClientExecuteDisposition(planPolicy), "deny");
+  });
+
+  it("allows strictly read-only inspection commands and managed plan markdown writes in plan mode", () => {
+    const managedDir = NodePath.resolve(process.cwd(), ".prismux", "artifacts", "demo", "thread-1");
+    const planPolicy: AcpRuntimePolicy = {
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      cwd,
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
+      managedArtifactRoots: [managedDir],
+    };
+
+    const execReq = (cmd: string): EffectAcpSchema.RequestPermissionRequest => ({
+      options: [],
+      sessionId: "permission-session",
+      toolCall: {
+        kind: "execute",
+        title: "Run command",
+        rawInput: { CommandLine: cmd },
+        toolCallId: "exec-call",
+      },
+    });
+
+    assert.equal(
+      acpPermissionDisposition(
+        planPolicy,
+        execReq("Get-ChildItem -Force | Select-Object Name, Mode, Length"),
+      ),
+      "allow",
+    );
+    assert.equal(acpPermissionDisposition(planPolicy, execReq("git status --short")), "allow");
+    assert.equal(acpPermissionDisposition(planPolicy, execReq("git diff HEAD~1")), "allow");
+    assert.equal(acpPermissionDisposition(planPolicy, execReq("rm -rf dist")), "deny");
+    assert.equal(
+      acpPermissionDisposition(planPolicy, execReq("Get-ChildItem > listing.txt")),
+      "deny",
+    );
+    assert.equal(
+      acpPermissionDisposition(planPolicy, execReq("git status && git commit -m x")),
+      "deny",
+    );
+
+    // Writing plan markdown inside managedArtifactRoots is allowed; workspace source edits stay denied.
+    assert.equal(
+      acpPermissionDisposition(
+        planPolicy,
+        permissionRequest("edit", [{ path: NodePath.join(managedDir, "plans", "plan.md") }]),
+      ),
+      "allow",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        planPolicy,
+        permissionRequest("edit", [{ path: NodePath.join(cwd, "src", "index.ts") }]),
+      ),
+      "deny",
+    );
   });
 });
 

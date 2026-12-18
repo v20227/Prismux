@@ -26,6 +26,13 @@ import { resolveComposerTraitsInput } from "./composerProviderState";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { ComposerUnifiedOptionsFooter, describeComposerEffort } from "./ComposerModelEffort";
+import {
+  buildProviderOptionsForEffortChoice,
+  type CustomEffortTierId,
+  type CustomEffortTierMapping,
+} from "./customEffortGroupStore";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { shouldPersistStickyModelForTarget } from "../../lib/ephemeralDraftIsolation";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 
@@ -58,6 +65,7 @@ export function ComposerControlsBar(props: {
   defaultRuntimeMode: RuntimeMode | undefined;
   compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   readOnlyBtwLock?: boolean | undefined;
+  btwModeCeiling?: RuntimeMode | undefined;
   chiefWorkspaceMode?: ChiefWorkspaceExclusiveMode | undefined;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
   composerControlsCollapsed: boolean;
@@ -150,6 +158,34 @@ export function ComposerControlsBar(props: {
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
+  const handleApplyCustomEffortTier = useStableCallback(
+    (_tierId: CustomEffortTierId, mapping: CustomEffortTierMapping) => {
+      onMultipleModelSelectionsChange(null);
+      onProviderModelSelect(mapping.instanceId, mapping.model, { focusComposer: false });
+      const targetEntry = providerInstanceEntries.find(
+        (entry) => entry.instanceId === mapping.instanceId,
+      );
+      if (!targetEntry || !mapping.effort) return;
+      const threadTarget = routeKind === "server" ? routeThreadRef : draftId;
+      if (!threadTarget) return;
+      const nextOptions = buildProviderOptionsForEffortChoice({
+        driverKind: targetEntry.driverKind,
+        modelSlug: mapping.model,
+        models: targetEntry.models,
+        currentModelOptions: composerModelOptions?.[mapping.instanceId],
+        targetEffort: mapping.effort,
+      });
+      const draftStore = useComposerDraftStore.getState();
+      draftStore.setProviderModelOptions(threadTarget, targetEntry.driverKind, nextOptions, {
+        instanceId: mapping.instanceId,
+        model: mapping.model,
+        persistSticky: shouldPersistStickyModelForTarget(threadTarget, draftStore),
+      });
+      if (routeKind === "server") {
+        applyRouteThreadModelPick();
+      }
+    },
+  );
   const traitsInput = resolveComposerTraitsInput({
     provider: selectedProvider,
     instanceId: selectedInstanceId,
@@ -178,6 +214,7 @@ export function ComposerControlsBar(props: {
               accessDisplay={accessDisplay}
               emphasized={!accessMatchesDefault}
               readOnlyBtwLock={props.readOnlyBtwLock === true}
+              btwModeCeiling={props.btwModeCeiling}
               chiefWorkspaceMode={props.chiefWorkspaceMode}
               onRuntimeModeChange={handleRuntimeModeChange}
             />
@@ -200,6 +237,7 @@ export function ComposerControlsBar(props: {
       onMultipleModelSelectionsChange={onMultipleModelSelectionsChange}
       selectedModelSelection={selectedModelSelection}
       onProviderModelSelect={onProviderModelSelect}
+      onApplyCustomEffortTier={handleApplyCustomEffortTier}
       activeInstanceId={
         providerCatalogPending
           ? (activeThreadModelSelection?.instanceId ?? selectedInstanceId)

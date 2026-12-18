@@ -11,6 +11,7 @@ import {
   NetworkIcon,
   RefreshCwIcon,
   ShieldIcon,
+  SmartphoneIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -20,9 +21,11 @@ import { getClientSettings, subscribeClientSettings } from "~/hooks/useSettings"
 import { cn } from "~/lib/utils";
 import { PrismuxDaemonError, type DaemonSystemPortEntryDto } from "../daemonClient";
 import {
+  formatPortDeviceRoleLabel,
   formatPortsCadenceLabel,
   formatPortsLastUpdated,
   formatPortsTriggerLabel,
+  isPortBrowserOpenable,
   partitionPortsByWorkspace,
   PORTS_ACTIVE_POLL_INTERVAL_MS,
   PORTS_IDLE_POLL_INTERVAL_MS,
@@ -67,12 +70,12 @@ export function PortsStatusPopover({
   const resolvedLocale: PortsStatusLocale = locale ?? resolvePortsLocale(clientLanguageSetting);
   const isEn = resolvedLocale === "en";
 
-  const { workspacePorts, externalPorts } = partitionPortsByWorkspace(
+  const { workspacePorts, devicePorts, externalPorts } = partitionPortsByWorkspace(
     state.ports,
     activeWorkspaceRoot,
   );
   const [externalExpanded, setExternalExpanded] = useState(
-    () => workspacePorts.length === 0 && externalPorts.length > 0,
+    () => workspacePorts.length === 0 && devicePorts.length === 0 && externalPorts.length > 0,
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
@@ -155,10 +158,13 @@ export function PortsStatusPopover({
   };
 
   const copyAddress = async (entry: DaemonSystemPortEntryDto) => {
-    const url = resolvePortOpenUrl(entry);
+    const canOpenInBrowser = isPortBrowserOpenable(entry);
+    const value = canOpenInBrowser
+      ? resolvePortOpenUrl(entry)
+      : `${entry.connectHost || entry.host || "127.0.0.1"}:${entry.port}`;
     const key = `${entry.pid}:${entry.port}`;
     try {
-      await navigator.clipboard?.writeText(url);
+      await navigator.clipboard?.writeText(value);
       setCopiedKey(key);
       setTimeout(() => {
         setCopiedKey((cur) => (cur === key ? null : cur));
@@ -211,6 +217,11 @@ export function PortsStatusPopover({
 
   const renderPortRow = (entry: DaemonSystemPortEntryDto) => {
     const url = resolvePortOpenUrl(entry);
+    const deviceRoleLabel = formatPortDeviceRoleLabel(entry, resolvedLocale);
+    const canOpenInBrowser = isPortBrowserOpenable(entry);
+    const copyValue = canOpenInBrowser
+      ? url
+      : `${entry.connectHost || entry.host || "127.0.0.1"}:${entry.port}`;
     const rowKey = `${entry.pid}:${entry.port}`;
     const isCopied = copiedKey === rowKey;
     const isConfirming = confirmKillPid === entry.pid;
@@ -232,20 +243,22 @@ export function PortsStatusPopover({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {canOpenInBrowser ? (
+              <button
+                type="button"
+                aria-label={isEn ? `Open ${url} in browser` : `在浏览器中打开 ${url}`}
+                onClick={(event) => {
+                  onOpenUrl(url);
+                  if (event.detail > 0) event.currentTarget.blur();
+                }}
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-background text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              >
+                <ExternalLinkIcon aria-hidden className="size-3" />
+              </button>
+            ) : null}
             <button
               type="button"
-              aria-label={isEn ? `Open ${url} in browser` : `在浏览器中打开 ${url}`}
-              onClick={(event) => {
-                onOpenUrl(url);
-                if (event.detail > 0) event.currentTarget.blur();
-              }}
-              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-background text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-            >
-              <ExternalLinkIcon aria-hidden className="size-3" />
-            </button>
-            <button
-              type="button"
-              aria-label={isEn ? `Copy ${url}` : `复制地址 ${url}`}
+              aria-label={isEn ? `Copy ${copyValue}` : `复制地址 ${copyValue}`}
               onClick={(event) => {
                 void copyAddress(entry);
                 if (event.detail > 0) event.currentTarget.blur();
@@ -298,9 +311,15 @@ export function PortsStatusPopover({
         </div>
 
         <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
-          <span className="truncate font-mono">{entry.cwd ? entry.cwd : url}</span>
-          {entry.isContainer ||
-          (entry.attributionConfidence && entry.attributionConfidence !== "none") ? (
+          <span className="truncate font-mono">
+            {deviceRoleLabel ? `${deviceRoleLabel} · ${copyValue}` : entry.cwd ? entry.cwd : url}
+          </span>
+          {deviceRoleLabel ? (
+            <span className="shrink-0 rounded-xs bg-primary/12 px-1.5 py-0.5 font-medium text-3xs text-primary">
+              {isEn ? "Device" : "设备"}
+            </span>
+          ) : entry.isContainer ||
+            (entry.attributionConfidence && entry.attributionConfidence !== "none") ? (
             <span className="shrink-0 rounded-xs bg-muted px-1 py-0.5 font-mono text-3xs text-muted-foreground">
               {entry.isContainer ? "container" : entry.attributionConfidence}
             </span>
@@ -473,6 +492,23 @@ export function PortsStatusPopover({
             </div>
           )}
         </div>
+
+        {devicePorts.length > 0 ? (
+          <div className="flex flex-col gap-1.5" data-testid="ports-device-section">
+            <div className="flex items-center justify-between text-2xs font-medium text-foreground/85">
+              <span className="inline-flex items-center gap-1">
+                <SmartphoneIcon aria-hidden className="size-3 shrink-0 text-primary" />
+                {isEn
+                  ? `Emulator & Device Ports (${devicePorts.length})`
+                  : `模拟器与设备端口（${devicePorts.length}）`}
+              </span>
+              <span className="text-3xs text-muted-foreground">
+                {isEn ? "Auto-detected" : "自动识别"}
+              </span>
+            </div>
+            {devicePorts.map(renderPortRow)}
+          </div>
+        ) : null}
 
         <div className="flex flex-col gap-1.5">
           <button

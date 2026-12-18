@@ -29,13 +29,17 @@ import { msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
 import { pinOrderKeyBetween } from "../components/Sidebar.logic";
+import { isChiefProtectedThread } from "../components/sidebar/sidebarWorkspaceGrouping";
 import {
   collectDelegatedChildThreadRefs,
   groupDelegatedChildThreadsByParent,
 } from "../components/sidebar/delegatedThreadTree.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { closeWorkspaceTabsForThread } from "../lib/ephemeralNewThread";
-import { navigateToEphemeralNewSession } from "../settleAndAdvance";
+import {
+  navigateToEphemeralNewSession,
+  resolvePostSettleModelSelection,
+} from "../settleAndAdvance";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../state/server";
@@ -78,6 +82,22 @@ import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+
+export class ThreadChiefProtectedError extends Schema.TaggedError<ThreadChiefProtectedError>()(
+  "ThreadChiefProtectedError",
+  {
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return m(
+      msg(
+        "Chief Secretary is a permanent system session and cannot be settled, pinned, snoozed, archived, or deleted.",
+      ),
+    );
+  }
+}
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
   "ThreadArchiveBlockedError",
@@ -291,8 +311,35 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
   usePreviewMiniPlayerStore.getState().removeThread(ref);
 }
 
+function isChiefProtectedTarget(target: ScopedThreadRef): boolean {
+  const thread = readThreadShell(target);
+  const project = thread
+    ? readProject(scopeProjectRef(target.environmentId, thread.projectId))
+    : null;
+  return isChiefProtectedThread({
+    threadId: target.threadId,
+    project,
+    worktreePath: thread?.worktreePath,
+  });
+}
+
+function chiefProtectedFailure(target: ScopedThreadRef) {
+  if (!isChiefProtectedTarget(target)) return null;
+  return AsyncResult.failure(
+    Cause.fail(
+      new ThreadChiefProtectedError({
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+      }),
+    ),
+  );
+}
+
 /** A No project thread that already has its own folder, on a server that can promote it. */
 export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
+  if (isChiefProtectedTarget(threadRef)) {
+    return false;
+  }
   const thread = readThreadShell(threadRef);
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
   if (!thread?.worktreePath || config?.environment.capabilities.threadProjectFromScratch !== true) {
@@ -445,6 +492,8 @@ export function useThreadActions() {
   };
 
   const archiveThread = async (target: ScopedThreadRef, opts: { onArchived?: () => void } = {}) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     const resolved = resolveThreadTarget(target);
     if (!resolved) return AsyncResult.success(undefined);
     const { thread, threadRef } = resolved;
@@ -507,13 +556,15 @@ export function useThreadActions() {
     });
 
     if (shouldNavigateToDraft && router.state.location.href === requestingRouteHref) {
+      const preservedModelSelection = resolvePostSettleModelSelection(thread.modelSelection);
       const navigationResult = await settlePromise(() =>
         handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId), {
           replace: true,
           ephemeral: true,
+          ...(preservedModelSelection ? { modelSelection: preservedModelSelection } : {}),
         }),
       );
-      closeWorkspaceTabsForThread(threadRef, { includePinned: true });
+      closeWorkspaceTabsForThread(threadRef, { includePinned: true, activateFallback: false });
       if (navigationResult._tag === "Failure") {
         return navigationResult;
       }
@@ -544,6 +595,7 @@ export function useThreadActions() {
 
       const resolved = resolveThreadTarget(target);
       if (!resolved) continue;
+      if (isChiefProtectedTarget(target)) continue;
       if (!threadRuntimeCanArchive(resolved.thread.runtime)) {
         skippedRunningCount += 1;
         continue;
@@ -890,6 +942,8 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
     const resolved = resolveThreadTarget(target);
@@ -1110,9 +1164,14 @@ export function useThreadActions() {
           {
             handleNewThread,
             navigateToIndex: () => router.navigate({ to: "/", replace: true }),
-            closeThreadTab: (ref) => closeWorkspaceTabsForThread(ref, { includePinned: true }),
+            closeThreadTab: (ref) =>
+              closeWorkspaceTabsForThread(ref, { includePinned: true, activateFallback: false }),
           },
-          { replace: true, closedThreadRef: threadRef },
+          {
+            replace: true,
+            closedThreadRef: threadRef,
+            modelSelection: thread.modelSelection,
+          },
         ),
       );
     } else {
@@ -1191,6 +1250,8 @@ export function useThreadActions() {
   };
 
   const unsettleThread = async (target: ScopedThreadRef, restoreUnsettledAt?: string | null) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1214,6 +1275,8 @@ export function useThreadActions() {
   };
 
   const setThreadAutoSettle = async (target: ScopedThreadRef, enabled: boolean) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentSupportsAutoSettleOptOut(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1231,6 +1294,8 @@ export function useThreadActions() {
   };
 
   const sendPin = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1262,6 +1327,8 @@ export function useThreadActions() {
   };
 
   const unpinThread = async (target: ScopedThreadRef) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1293,6 +1360,8 @@ export function useThreadActions() {
   };
 
   const settleThread = async (target: ScopedThreadRef) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1334,6 +1403,8 @@ export function useThreadActions() {
   };
 
   const confirmAndUnpinThread = async (target: ScopedThreadRef) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();
@@ -1388,6 +1459,8 @@ export function useThreadActions() {
   };
 
   const unsnoozeThread = async (target: ScopedThreadRef) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1406,6 +1479,8 @@ export function useThreadActions() {
   };
 
   const snoozeThread = async (target: ScopedThreadRef, snoozedUntil: string) => {
+    const chiefFailure = chiefProtectedFailure(target);
+    if (chiefFailure) return chiefFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(

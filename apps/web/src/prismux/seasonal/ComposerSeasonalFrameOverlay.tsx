@@ -39,8 +39,14 @@ export type ComposerSeasonalOverlayLayer = "all" | "roof" | "frame";
 export interface ComposerSeasonalFrameOverlayProps {
   /** Select `"roof"` for outer shell, `"frame"` for inner glass card, or `"all"` (default). */
   readonly layer?: ComposerSeasonalOverlayLayer;
-  /** Hide top roof buildup when an attached drawer / pinned queue sits directly on top. */
+  /** Hide top roof buildup completely (e.g. BTW read-only side composer or collapsed mobile dock). */
   readonly hideRoofBuildup?: boolean;
+  /**
+   * Compact overlap mode when a pinned queue, expanded todo checklist, or attached top drawer sits
+   * directly above the composer: keeps the context-driven seasonal/solar-term roof strip visible
+   * along the top seam while staying compact and underneath (`z-10`) the overlapping card.
+   */
+  readonly compactOverlap?: boolean;
   /** Optional explicit ratio override for deterministic previews/tests. */
   readonly contextRatioOverride?: number;
   readonly compactionPulseOverride?: boolean;
@@ -607,23 +613,34 @@ interface RoofCanvasMountOptions {
   readonly canvas: HTMLCanvasElement;
   readonly kind: SeasonalAccumulationKind;
   readonly festivalId: FestivalId | null;
+  readonly initialRatio: number;
+}
+
+interface RoofCanvasUpdateOptions {
   readonly ratio: number;
   readonly startRatio: number;
   readonly lastDropDelta: number;
   readonly shouldPlayBurst: boolean;
 }
 
-function mountRoofCanvasController({
+interface RoofCanvasControllerHandle {
+  readonly update: (next: RoofCanvasUpdateOptions) => void;
+  readonly dispose: () => void;
+}
+
+function createRoofCanvasController({
   canvas,
   kind,
   festivalId,
-  ratio,
-  startRatio,
-  lastDropDelta,
-  shouldPlayBurst,
-}: RoofCanvasMountOptions): () => void {
+  initialRatio,
+}: RoofCanvasMountOptions): RoofCanvasControllerHandle {
   const ctx = canvas.getContext("2d");
-  if (!ctx) return () => {};
+  if (!ctx) {
+    return {
+      update: () => {},
+      dispose: () => {},
+    };
+  }
 
   const themeId: SeasonalRoofVisualThemeId = resolveRoofVisualThemeId(kind, festivalId);
   let cssWidth = Math.max(180, Math.round(canvas.getBoundingClientRect().width || 560));
@@ -631,6 +648,11 @@ function mountRoofCanvasController({
   let isDark = isDocumentDarkTheme();
   let rafId = 0;
   let pendingDepositTimer = 0;
+  let targetRatio = initialRatio;
+  let activeParticles: CompactionBurstParticle[] | null = null;
+  let burstStartTs = 0;
+  let burstPrevTs = 0;
+  let burstEffectiveStart = initialRatio;
 
   const heightfield = new SeasonalHeightfield(
     180,
@@ -706,68 +728,72 @@ function mountRoofCanvasController({
     }
   };
 
-  applyCanvasSize(cssWidth);
+  const tickBurst = (now: number) => {
+    if (isHostLowPowerOrReducedMotion()) {
+      rafId = 0;
+      activeParticles = null;
+      drawScene(targetRatio, null);
+      return;
+    }
+    const elapsed = now - burstStartTs;
+    const dtMs = Math.min(48, Math.max(8, now - burstPrevTs));
+    const dtFactor = dtMs / 16.67;
+    burstPrevTs = now;
 
-  let activeParticles: CompactionBurstParticle[] | null = null;
-  if (shouldPlayBurst) {
+    const settleT = Math.min(1, elapsed / COMPACTION_SETTLE_DURATION_MS);
+    const easedSettle = 1 - Math.pow(1 - settleT, 3);
+    const currentRatio = burstEffectiveStart + (targetRatio - burstEffectiveStart) * easedSettle;
+
+    let alive = 0;
+    if (activeParticles) {
+      for (const p of activeParticles) {
+        p.life += dtMs;
+        if (p.life < p.maxLife) {
+          alive += 1;
+          p.flutterPhase += 0.14 * dtFactor;
+          p.vx *= Math.pow(p.drag, dtFactor);
+          p.vy += p.gravity * dtFactor;
+          p.x += (p.vx + Math.sin(p.flutterPhase) * p.swayAmp) * dtFactor;
+          p.y += p.vy * dtFactor;
+          p.rot += p.vrot * dtFactor;
+        }
+      }
+    }
+
+    drawScene(currentRatio, activeParticles);
+
+    if (elapsed < COMPACTION_BURST_DURATION_MS && alive > 0) {
+      rafId = window.requestAnimationFrame(tickBurst);
+    } else {
+      rafId = 0;
+      activeParticles = null;
+      drawScene(targetRatio, null);
+    }
+  };
+
+  const startBurst = (startRatio: number, lastDropDelta: number) => {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     heightfield.clearDeposits();
-    const effectiveStart = Math.max(startRatio, Math.min(1, ratio + Math.max(0.24, lastDropDelta)));
+    burstEffectiveStart = Math.max(
+      startRatio,
+      Math.min(1, targetRatio + Math.max(0.24, lastDropDelta)),
+    );
     activeParticles = spawnCompactionBurstParticles(
       cssWidth,
       kind,
       festivalId,
-      Math.max(lastDropDelta, effectiveStart - ratio),
+      Math.max(lastDropDelta, burstEffectiveStart - targetRatio),
     );
-    const startTs = performance.now();
-    let prevTs = startTs;
-
-    const tickBurst = (now: number) => {
-      if (isHostLowPowerOrReducedMotion()) {
-        rafId = 0;
-        activeParticles = null;
-        drawScene(ratio, null);
-        return;
-      }
-      const elapsed = now - startTs;
-      const dtMs = Math.min(48, Math.max(8, now - prevTs));
-      const dtFactor = dtMs / 16.67;
-      prevTs = now;
-
-      const settleT = Math.min(1, elapsed / COMPACTION_SETTLE_DURATION_MS);
-      const easedSettle = 1 - Math.pow(1 - settleT, 3);
-      const currentRatio = effectiveStart + (ratio - effectiveStart) * easedSettle;
-
-      let alive = 0;
-      if (activeParticles) {
-        for (const p of activeParticles) {
-          p.life += dtMs;
-          if (p.life < p.maxLife) {
-            alive += 1;
-            p.flutterPhase += 0.14 * dtFactor;
-            p.vx *= Math.pow(p.drag, dtFactor);
-            p.vy += p.gravity * dtFactor;
-            p.x += (p.vx + Math.sin(p.flutterPhase) * p.swayAmp) * dtFactor;
-            p.y += p.vy * dtFactor;
-            p.rot += p.vrot * dtFactor;
-          }
-        }
-      }
-
-      drawScene(currentRatio, activeParticles);
-
-      if (elapsed < COMPACTION_BURST_DURATION_MS && alive > 0) {
-        rafId = window.requestAnimationFrame(tickBurst);
-      } else {
-        rafId = 0;
-        activeParticles = null;
-        drawScene(ratio, null);
-      }
-    };
-
+    burstStartTs = performance.now();
+    burstPrevTs = burstStartTs;
     rafId = window.requestAnimationFrame(tickBurst);
-  } else {
-    drawScene(ratio, null);
-  }
+  };
+
+  applyCanvasSize(cssWidth);
+  drawScene(targetRatio, null);
 
   const unsubscribeLanding = subscribeRoofParticleLanding((evt) => {
     if (
@@ -777,13 +803,13 @@ function mountRoofCanvasController({
     ) {
       return;
     }
-    if (ratio < 0.04 && evt.xNorm > 0.22 && evt.xNorm < 0.78) return;
+    if (targetRatio < 0.04 && evt.xNorm > 0.22 && evt.xNorm < 0.78) return;
     heightfield.deposit(evt.xNorm, evt.weight, 2);
     if (pendingDepositTimer === 0) {
       pendingDepositTimer = window.setTimeout(() => {
         pendingDepositTimer = 0;
         if (rafId === 0) {
-          drawScene(ratio, null);
+          drawScene(targetRatio, null);
         }
       }, 160);
     }
@@ -796,7 +822,7 @@ function mountRoofCanvasController({
     if (measuredW > 20 && Math.abs(measuredW - cssWidth) >= 1) {
       applyCanvasSize(measuredW);
       if (rafId === 0) {
-        drawScene(ratio, null);
+        drawScene(targetRatio, null);
       }
     }
   });
@@ -808,7 +834,7 @@ function mountRoofCanvasController({
           if (nextDark !== isDark) {
             isDark = nextDark;
             if (rafId === 0) {
-              drawScene(ratio, null);
+              drawScene(targetRatio, null);
             }
           }
         })
@@ -818,12 +844,22 @@ function mountRoofCanvasController({
     attributeFilter: ["class"],
   });
 
-  return () => {
-    if (rafId) window.cancelAnimationFrame(rafId);
-    if (pendingDepositTimer) window.clearTimeout(pendingDepositTimer);
-    unsubscribeLanding();
-    unobserveResize();
-    themeObserver?.disconnect();
+  return {
+    update: ({ ratio, startRatio, lastDropDelta, shouldPlayBurst }) => {
+      targetRatio = ratio;
+      if (shouldPlayBurst) {
+        startBurst(startRatio, lastDropDelta);
+      } else if (rafId === 0) {
+        drawScene(targetRatio, null);
+      }
+    },
+    dispose: () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (pendingDepositTimer) window.clearTimeout(pendingDepositTimer);
+      unsubscribeLanding();
+      unobserveResize();
+      themeObserver?.disconnect();
+    },
   };
 }
 
@@ -843,13 +879,33 @@ function ComposerSeasonalRoofCanvas({
   readonly compactionPulseOverride: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controllerRef = useRef<RoofCanvasControllerHandle | null>(null);
+  const initialRatioRef = useRef<number>(ratio);
   const prevRatioRef = useRef<number>(ratio);
   const lastBurstKeyRef = useRef<string>(`${compactionSeq}:${compactionPulseOverride ? 1 : 0}`);
 
-  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- drives 1:1 HiDPI Canvas2D roof buildup & compaction physics loop (0 FPS when idle)
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- mounts persistent 1:1 HiDPI Canvas2D heightfield controller per seasonal theme so ratio updates never wipe deposits or truncate active compaction bursts
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const controller = createRoofCanvasController({
+      canvas,
+      kind,
+      festivalId,
+      initialRatio: initialRatioRef.current,
+    });
+    controllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    };
+  }, [festivalId, kind]);
+
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- pushes incremental ratio / compaction updates into the persistent Canvas2D controller (0 FPS when idle)
+  useEffect(() => {
+    initialRatioRef.current = ratio;
     const burstKey = `${compactionSeq}:${compactionPulseOverride ? 1 : 0}`;
     const shouldPlayBurst =
       burstKey !== lastBurstKeyRef.current &&
@@ -860,10 +916,7 @@ function ComposerSeasonalRoofCanvas({
     const startRatio = prevRatioRef.current;
     prevRatioRef.current = ratio;
 
-    return mountRoofCanvasController({
-      canvas,
-      kind,
-      festivalId,
+    controllerRef.current?.update({
       ratio,
       startRatio,
       lastDropDelta,
@@ -1030,6 +1083,7 @@ export function ComposerSeasonalFrameOverlay(props: ComposerSeasonalFrameOverlay
   const {
     layer = "all",
     hideRoofBuildup = false,
+    compactOverlap = false,
     contextRatioOverride,
     compactionPulseOverride = false,
   } = props;
@@ -1052,7 +1106,7 @@ export function ComposerSeasonalFrameOverlay(props: ComposerSeasonalFrameOverlay
   }, [compactionSeq]);
 
   const { config, snapshot } = bridge;
-  if (!snapshot.active || config.intensity === "badge-only") {
+  if (!snapshot.active || config.intensity === "badge-only" || config.intensity === "props-only") {
     return null;
   }
 
@@ -1086,7 +1140,16 @@ export function ComposerSeasonalFrameOverlay(props: ComposerSeasonalFrameOverlay
           data-pmx-composer-seasonal-theme={themeId}
           data-pmx-composer-seasonal-level={level.toFixed(2)}
           data-pmx-composer-seasonal-compacting={isShaking ? "1" : "0"}
-          className={`pointer-events-none absolute inset-x-[4px] -top-[30px] z-20 h-[46px] overflow-visible select-none ${isShaking && !isSolemnQingming ? "pmx-sbuildup-shake" : ""}`}
+          data-pmx-composer-seasonal-overlap={compactOverlap ? "compact" : "normal"}
+          style={
+            compactOverlap
+              ? {
+                  transformOrigin: `50% ${ROOF_BASELINE_Y}px`,
+                  transform: "scaleY(0.58)",
+                }
+              : undefined
+          }
+          className={`pointer-events-none absolute inset-x-[4px] -top-[30px] ${compactOverlap ? "z-10" : "z-20"} h-[46px] overflow-visible select-none transition-transform duration-200 ease-out ${isShaking && !isSolemnQingming ? "pmx-sbuildup-shake" : ""}`}
         >
           <ComposerSeasonalRoofCanvas
             kind={kind}

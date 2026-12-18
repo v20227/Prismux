@@ -82,6 +82,58 @@ describe("qqGuideStepperModel", () => {
         allActiveDepsReady: true,
       }),
     ).toBe(1);
+
+    // Cross-platform external-onebot bypasses NeroNet license & local dependency steps
+    expect(
+      computeInitialModeConfirmed({
+        licenseAccepted: false,
+        isInstanceRunning: false,
+        activeMode: "external-onebot",
+      }),
+    ).toBe(true);
+    expect(
+      computeActiveGuideStep({
+        licenseAccepted: false,
+        modeConfirmed: true,
+        allActiveDepsReady: false,
+        activeMode: "external-onebot",
+      }),
+    ).toBe(4);
+    const extStatus = deriveQqRealtimeStatus({
+      loaded: true,
+      phase: "stopped",
+      wsConnected: false,
+      botUin: null,
+      wsUrl: "ws://127.0.0.1:3001",
+      isInstalling: false,
+      hasQrImage: false,
+      activeMode: "external-onebot",
+      currentGuideStep: 4,
+    });
+    expect(extStatus.badgeLabel).toContain("等待外部 OneBot");
+
+    // Stage 2 linux-native mode follows managed onboarding & triggers Linux Xvfb virtual screen
+    expect(
+      computeInitialModeConfirmed({
+        licenseAccepted: true,
+        isInstanceRunning: false,
+        activeMode: "linux-native",
+      }),
+    ).toBe(true);
+    const linuxWaiting = deriveQqRealtimeStatus({
+      loaded: true,
+      phase: "waiting_login",
+      wsConnected: false,
+      botUin: null,
+      wsUrl: "ws://127.0.0.1:3021",
+      isInstalling: false,
+      qrPhase: "qr_ready",
+      hasQrImage: true,
+      activeMode: "linux-native",
+      currentGuideStep: 4,
+    });
+    expect(linuxWaiting.shouldShowVirtualScreenTrigger).toBe(true);
+    expect(linuxWaiting.description).toContain("Linux Xvfb");
   });
 
   it("allows toggling any Step 1-3 card open/closed on demand and collapses all when clicking Step 4", () => {

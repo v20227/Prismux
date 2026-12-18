@@ -14,7 +14,6 @@ function bannerItem(resetAt: Date, timestampFormat: TimestampFormat = "24-hour")
     stoppedAt: stoppedAt.toISOString(),
     settled: false,
     requestPending: false,
-    snoozedUntil: null,
     recovery: null,
     timestampFormat,
     onChange: async () => {},
@@ -62,9 +61,8 @@ describe("usageLimitRecoveryBannerItem", () => {
     }
   });
 
-  it("keeps Resumes copy until a later snooze wake time, then falls back to Reset", () => {
+  it("shows Resumes copy before reset when auto-resume is scheduled, then falls back to Reset", () => {
     const resetAt = new Date(2026, 9, 20, 15, 0);
-    const snoozedUntil = new Date(2026, 9, 20, 16, 0);
     const runId = RunId.make("run-1");
     const makeScheduled = () =>
       usageLimitRecoveryBannerItem({
@@ -74,7 +72,6 @@ describe("usageLimitRecoveryBannerItem", () => {
         stoppedAt: stoppedAt.toISOString(),
         settled: false,
         requestPending: false,
-        snoozedUntil: snoozedUntil.toISOString(),
         recovery: {
           runId,
           resetAt: resetAt.toISOString(),
@@ -84,15 +81,15 @@ describe("usageLimitRecoveryBannerItem", () => {
         onChange: async () => {},
       });
     {
-      using _between = vi
+      using _beforeReset = vi
         .spyOn(Date, "now")
-        .mockReturnValue(new Date(2026, 9, 20, 15, 14).getTime());
-      expect(makeScheduled().description).toBe("Resumes 16:00");
+        .mockReturnValue(new Date(2026, 9, 20, 14, 45).getTime());
+      expect(makeScheduled().description).toBe("Resumes 15:00");
     }
     {
-      using _afterSnooze = vi
+      using _afterReset = vi
         .spyOn(Date, "now")
-        .mockReturnValue(new Date(2026, 9, 20, 16, 5).getTime());
+        .mockReturnValue(new Date(2026, 9, 20, 15, 5).getTime());
       expect(makeScheduled().description).toBe("Reset 15:00");
     }
   });

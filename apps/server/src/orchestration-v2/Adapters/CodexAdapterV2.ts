@@ -63,6 +63,10 @@ import {
   ThreadId,
 } from "@prismux/core-contracts";
 import { SKILL_MENTION_PATTERN } from "@prismux/core-shared/composerInlineTokens";
+import {
+  parseLeadingPlanCommand,
+  stripLeadingPlanCommandForProvider,
+} from "@prismux/provider-core/server/proposedPlanExtraction";
 import { AgentScope } from "@prismux/core-shared/AgentScope";
 import * as HostProcess from "@prismux/core-shared/HostProcess";
 import {
@@ -103,6 +107,7 @@ import type {
   ProviderTurnId,
   ProviderInstanceId,
   RuntimeMode,
+  ThreadTokenUsageSnapshot,
 } from "@prismux/core-contracts";
 import * as CodexClient from "@prismux/effect-codex-app-server/client";
 import * as CodexErrors from "@prismux/effect-codex-app-server/errors";
@@ -426,6 +431,57 @@ function toProtocolError(
 
 const CODEX_THREAD_IN_USE_MESSAGE =
   "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
+
+const CODEX_REVIEW_USAGE =
+  "Usage: /review [--base <branch> | --commit <sha> [title] | <instructions>]";
+
+export type ParsedCodexReviewCommand =
+  | { readonly ok: true; readonly target: CodexSchema.V2ReviewStartParams__ReviewTarget }
+  | { readonly ok: false; readonly message: string };
+
+/** 解析 Codex 原生 /review 斜杠命令参数为 app-server review/start 的 ReviewTarget。 */
+export function parseCodexReviewCommand(message: {
+  readonly text: string;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+}): ParsedCodexReviewCommand | null {
+  const match = /^\/review(?:\s+([\s\S]*))?$/iu.exec(message.text.trim());
+  if (match === null) return null;
+  if ((message.attachments?.length ?? 0) > 0) {
+    return {
+      ok: false,
+      message: "Codex /review does not support file attachments; pass text arguments only.",
+    };
+  }
+  const argument = (match[1] ?? "").trim();
+  if (argument.length === 0 || argument.toLowerCase() === "--uncommitted") {
+    return { ok: true, target: { type: "uncommittedChanges" } };
+  }
+  const baseFlag = /^(?:--base|-b)(?:=|\s|$)([\s\S]*)$/iu.exec(argument);
+  if (baseFlag !== null) {
+    const branch = (baseFlag[1] ?? "").trim();
+    if (branch.length === 0) {
+      return { ok: false, message: CODEX_REVIEW_USAGE };
+    }
+    return { ok: true, target: { type: "baseBranch", branch } };
+  }
+  const commitFlag = /^(?:--commit|-c)(?:=|\s|$)([\s\S]*)$/iu.exec(argument);
+  if (commitFlag !== null) {
+    const rest = (commitFlag[1] ?? "").trim();
+    if (rest.length === 0) {
+      return { ok: false, message: CODEX_REVIEW_USAGE };
+    }
+    const [sha, ...titleParts] = rest.split(/\s+/u);
+    if (!sha) {
+      return { ok: false, message: CODEX_REVIEW_USAGE };
+    }
+    const title = titleParts.join(" ").trim();
+    return {
+      ok: true,
+      target: title.length > 0 ? { type: "commit", sha, title } : { type: "commit", sha },
+    };
+  }
+  return { ok: true, target: { type: "custom", instructions: argument } };
+}
 
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
@@ -1510,6 +1566,8 @@ interface ActiveCodexTurnContext {
   readonly subagent: CodexSubagentThreadContext | null;
   readonly startedAt: DateTime.Utc;
   readonly runningCompactionItemIds: Set<string>;
+  compactedThisTurn?: boolean;
+  latestContextUsage?: ThreadTokenUsageSnapshot | null | undefined;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
   // Modern approval requests omit paths; keep the kinds without retaining patch bodies.
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
@@ -4086,11 +4144,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             | ProviderAdapter.ProviderAdapterV2TurnInput
             | ProviderAdapter.ProviderAdapterV2SteerInput,
             "message"
-          >,
+          > & {
+            readonly runtimePolicy?: Pick<
+              ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+              "interactionMode"
+            >;
+          },
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
+          const effectiveText =
+            turnInput.runtimePolicy?.interactionMode === "plan" &&
+            parseLeadingPlanCommand(turnInput.message.text).matched
+              ? stripLeadingPlanCommandForProvider(turnInput.message.text)
+              : turnInput.message.text;
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(turnInput.message.text),
+            text: codexSkillMentionText(effectiveText),
             attachments: turnInput.message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
@@ -5425,8 +5493,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 fallbackStartedAtMs: DateTime.toEpochMillis(context.startedAt),
               });
             }
+            if (context.runningCompactionItemIds.size > 0) {
+              // Suppress live context tokenUsage emission while compaction is running so the
+              // compaction summarization step does not stamp pre-compaction context as latest.
+              return;
+            }
             const now = yield* DateTime.now;
             const accumulator = usageState.byTurnId.get(payload.turnId);
+            const liveTokenUsage = codexProviderTurnTokenUsage(
+              payload.tokenUsage,
+              DateTime.formatIso(now),
+              accumulator,
+              context.stepTiming.summarize(),
+            );
+            context.latestContextUsage = {
+              usedTokens: liveTokenUsage.usedTokens,
+              ...(liveTokenUsage.maxTokens == null ? {} : { maxTokens: liveTokenUsage.maxTokens }),
+            };
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -5445,12 +5528,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: "running",
                 startedAt: context.startedAt,
                 completedAt: null,
-                tokenUsage: codexProviderTurnTokenUsage(
-                  payload.tokenUsage,
-                  DateTime.formatIso(now),
-                  accumulator,
-                  context.stepTiming.summarize(),
-                ),
+                tokenUsage: liveTokenUsage,
               },
             });
           }).pipe(Effect.orDie),
@@ -5764,6 +5842,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               updatedAt,
             },
           });
+          if (status === "completed") {
+            context.compactedThisTurn = true;
+            context.latestContextUsage = null;
+            if (context.subagent === null && context.providerThread.contextUsage !== null) {
+              yield* emitProviderEvent({
+                type: "provider_thread.updated",
+                driver: CODEX_PROVIDER,
+                providerThread: {
+                  ...context.providerThread,
+                  contextUsage: null,
+                  updatedAt,
+                },
+              });
+            }
+          }
         });
 
         // Unloading an idle thread kills its terminals without completing
@@ -5990,7 +6083,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               payload.item.type !== "agentMessage" &&
               payload.item.type !== "reasoning" &&
               payload.item.type !== "userMessage" &&
-              payload.item.type !== "plan"
+              payload.item.type !== "plan" &&
+              payload.item.type !== "enteredReviewMode" &&
+              payload.item.type !== "exitedReviewMode"
             ) {
               context.stepTiming.startStep(yield* Clock.currentTimeMillis);
             }
@@ -6220,6 +6315,47 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
                 turnItem: { ...artifacts.turnItem, viewedImagePath: payload.item.path },
+              });
+              return;
+            }
+
+            if (payload.item.type === "exitedReviewMode") {
+              const reviewText = payload.item.review.trim();
+              if (reviewText.length === 0) {
+                return;
+              }
+              const completedTextsBefore =
+                (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(payload.turnId) ??
+                new Set<string>();
+              if (completedTextsBefore.has(reviewText)) {
+                return;
+              }
+              yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
+                const updated = new Map(current);
+                const itemIds = new Set(updated.get(payload.turnId) ?? []);
+                itemIds.add(payload.item.id);
+                updated.set(payload.turnId, itemIds);
+                return updated;
+              });
+              yield* agentMessageDeltas.complete({
+                turnId: payload.turnId,
+                itemId: payload.item.id,
+                finalText: reviewText,
+              });
+              yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
+                const itemIds = current.get(payload.turnId);
+                if (itemIds === undefined || !itemIds.has(payload.item.id)) {
+                  return current;
+                }
+                const updated = new Map(current);
+                const remainingItemIds = new Set(itemIds);
+                remainingItemIds.delete(payload.item.id);
+                if (remainingItemIds.size === 0) {
+                  updated.delete(payload.turnId);
+                } else {
+                  updated.set(payload.turnId, remainingItemIds);
+                }
+                return updated;
               });
               return;
             }
@@ -8161,6 +8297,88 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
         );
 
+        const startReviewTurn = Effect.fn("CodexAdapterV2.startReviewTurn")(
+          function* (
+            turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+            command: ParsedCodexReviewCommand,
+          ) {
+            yield* rejectIfRetired;
+            if (!command.ok) {
+              return yield* toProtocolError(command.message);
+            }
+            const threadId = yield* getNativeThreadId(turnInput.providerThread);
+            yield* Ref.update(pendingRootTurns, (current) => {
+              const updated = new Map(current);
+              updated.set(threadId, turnInput);
+              return updated;
+            });
+            const previousTurns = new Map([
+              ...(yield* Ref.get(settledTurns)),
+              ...(yield* Ref.get(activeTurns)),
+            ]);
+            const started = yield* client
+              .request("review/start", {
+                threadId,
+                delivery: "inline",
+                target: command.target,
+              })
+              .pipe(
+                withAppServerDeadline("review/start"),
+                Effect.catchIf(
+                  (cause) => isCodexAppServerRequestError(cause) && cause.code === -32601,
+                  (cause) =>
+                    toProtocolError(
+                      "This Codex CLI version does not support app-server review/start for /review. Upgrade Codex CLI or run /review in Codex TUI.",
+                      cause,
+                    ),
+                ),
+              );
+            const previousTurn =
+              previousTurns.get(started.turn.id) ??
+              (yield* Ref.get(activeTurns)).get(started.turn.id);
+            if (
+              previousTurn !== undefined &&
+              previousTurn.input.attemptId !== turnInput.attemptId
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CODEX_PROVIDER,
+                detail:
+                  "Codex returned a review turn belonging to an earlier run. Stop the existing turn before retrying /review.",
+              });
+            }
+            if ((yield* Ref.get(pendingRootTurns)).get(threadId) !== turnInput) return;
+            yield* registerRootTurn({
+              turnInput,
+              nativeTurnId: started.turn.id,
+              startedAt: codexTimestamp(started.turn.startedAt),
+              waitForNativeStart: started.turn.startedAt === null,
+            });
+          },
+          (effect, turnInput) =>
+            effect.pipe(
+              Effect.ensuring(
+                Effect.flatMap(getNativeThreadId(turnInput.providerThread), (threadId) =>
+                  Ref.update(pendingRootTurns, (current) => {
+                    if (current.get(threadId) !== turnInput) return current;
+                    const updated = new Map(current);
+                    updated.delete(threadId);
+                    return updated;
+                  }),
+                ).pipe(Effect.ignore),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: CODEX_PROVIDER,
+                    threadId: turnInput.threadId,
+                    providerThreadId: turnInput.providerThread.id,
+                    runId: turnInput.runId,
+                    cause,
+                  }),
+              ),
+            ),
+        );
+
         /** Starts a turn and then activates its paused goal; Stop cancels activation. */
         const activateGoal = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -8670,6 +8888,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
             const goalCommand = !continuation ? parseGoalCommand(turnInput.message) : null;
             if (goalCommand !== null) return runGoalCommand(turnInput, goalCommand);
+            const reviewCommand = !continuation ? parseCodexReviewCommand(turnInput.message) : null;
+            if (reviewCommand !== null) return startReviewTurn(turnInput, reviewCommand);
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
             return Effect.gen(function* () {
               yield* rejectIfRetired;

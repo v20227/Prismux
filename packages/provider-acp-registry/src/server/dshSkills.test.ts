@@ -241,13 +241,7 @@ describe("dshSkills", () => {
       },
     );
 
-    expect(merged.slashCommands.map((c) => c.name)).toEqual([
-      "plan",
-      "compact",
-      "goal",
-      "permission",
-      "feedback",
-    ]);
+    expect(merged.slashCommands.map((c) => c.name)).toEqual(["plan", "compact"]);
     expect(merged.slashCommands[0]).toEqual({
       name: "plan",
       description: "Native ACP plan command",
@@ -311,12 +305,7 @@ describe("dshSkills", () => {
         { cwd: root, env: { DSH_HOME: dshHome, AGENTS_HOME: NodePath.join(root, ".agents") } },
       );
 
-      expect(augmented.slashCommands.map((c) => c.name)).toEqual([
-        "plan",
-        "goal",
-        "permission",
-        "feedback",
-      ]);
+      expect(augmented.slashCommands).toEqual([]);
       expect(augmented.skills.map((s) => s.name)).toEqual(["systematic-debugging"]);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
@@ -447,7 +436,7 @@ describe("dshAcp", () => {
       },
     });
     expect(skillNotif.update).toMatchObject({
-      kind: "read",
+      kind: "other",
       title: "Skill: tdd",
     });
 

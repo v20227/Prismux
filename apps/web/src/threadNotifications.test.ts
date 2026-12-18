@@ -170,3 +170,42 @@ describe("shouldPlayThreadNotificationSound", () => {
     ).toBe(false);
   });
 });
+
+describe("attachDesktopNotificationAutoClose", () => {
+  it("auto-closes desktop notifications after DESKTOP_NOTIFICATION_AUTO_CLOSE_MS and cleans up on early close or cancel", async () => {
+    vi.useFakeTimers();
+    try {
+      const { attachDesktopNotificationAutoClose, DESKTOP_NOTIFICATION_AUTO_CLOSE_MS } =
+        await import("./threadNotifications");
+
+      // 1. Expires after default 8s duration and invokes close() once
+      const n1 = Object.assign(new EventTarget(), { close: vi.fn() });
+      const onFinish1 = vi.fn();
+      attachDesktopNotificationAutoClose(n1, { onFinish: onFinish1 });
+      vi.advanceTimersByTime(DESKTOP_NOTIFICATION_AUTO_CLOSE_MS - 1);
+      expect(n1.close).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(n1.close).toHaveBeenCalledTimes(1);
+      expect(onFinish1).toHaveBeenCalledTimes(1);
+
+      // 2. Manual close event cancels timer and never calls close() later
+      const n2 = Object.assign(new EventTarget(), { close: vi.fn() });
+      const onFinish2 = vi.fn();
+      attachDesktopNotificationAutoClose(n2, { onFinish: onFinish2 });
+      n2.dispatchEvent(new Event("close"));
+      vi.advanceTimersByTime(DESKTOP_NOTIFICATION_AUTO_CLOSE_MS * 2);
+      expect(n2.close).not.toHaveBeenCalled();
+      expect(onFinish2).toHaveBeenCalledTimes(1);
+
+      // 3. Explicit cancel() is idempotent and prevents timer-driven close()
+      const n3 = Object.assign(new EventTarget(), { close: vi.fn() });
+      const cancel3 = attachDesktopNotificationAutoClose(n3, { durationMs: 3_000 });
+      cancel3();
+      cancel3();
+      vi.advanceTimersByTime(10_000);
+      expect(n3.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

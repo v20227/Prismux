@@ -254,4 +254,45 @@ it.layer(layer)("PreviewManager", (it) => {
       expect(list.sessions.map((s) => s.tabId)).toEqual([b.tabId]);
     }),
   );
+
+  it.effect(
+    "tracks agent/human control ownership via setControl and adjust and clears all thread tabs when unclaimed",
+    () =>
+      Effect.gen(function* () {
+        const threadId = freshThreadId();
+        const manager = yield* PreviewManager.PreviewManager;
+        const a = yield* manager.open({ threadId, url: "http://localhost:5173" });
+        const b = yield* manager.open({ threadId, url: "http://localhost:3000" });
+
+        yield* manager.setControl({
+          threadId,
+          tabId: a.tabId,
+          owner: "agent",
+          action: "点击元素",
+        });
+        let listed = yield* manager.list({ threadId });
+        expect(listed.sessions.find((s) => s.tabId === a.tabId)).toMatchObject({
+          controlOwner: "agent",
+          controlAction: "点击元素",
+        });
+
+        // Human takeover via adjust clears action and switches owner to human
+        const taken = yield* manager.adjust({
+          threadId,
+          tabId: a.tabId,
+          controlOwner: "human",
+        });
+        expect(taken.controlOwner).toBe("human");
+        expect(taken.controlAction).toBeUndefined();
+
+        // Turn end clears control ownership across all tabs in the thread
+        yield* manager.setControl({ threadId, tabId: b.tabId, owner: "agent", action: "打开网页" });
+        yield* manager.setControl({ threadId, owner: "unclaimed" });
+        listed = yield* manager.list({ threadId });
+        for (const session of listed.sessions) {
+          expect(session.controlOwner).toBeUndefined();
+          expect(session.controlAction).toBeUndefined();
+        }
+      }),
+  );
 });

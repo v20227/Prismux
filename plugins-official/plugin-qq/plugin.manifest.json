@@ -1,6 +1,6 @@
 {
   "id": "qq",
-  "version": "0.6.0-rc.3",
+  "version": "1.0.4",
   "icon": "assets/icon.png",
   "realms": ["daemon", "ui"],
   "permissions": [
@@ -21,9 +21,14 @@
   "settingsEntry": {
     "slot": "settings-sidebar-footer",
     "title": "QQBOT",
-    "subtitle": "三模式 OneBot v11 秘书与群聊桥接",
+    "subtitle": "全平台 OneBot v11 秘书与群聊桥接",
     "icon": "plugin-icon",
     "routeSlug": "qq",
     "statusRoute": "/v1/plugins/runtime/qq/status"
+  },
+  "platformSupport": {
+    "os": ["win32", "darwin", "linux"],
+    "summaryZh": "全平台外部 OneBot · 一键托管支持 Win / Linux",
+    "summaryEn": "All OS External OneBot · Managed on Win / Linux"
   }
 }

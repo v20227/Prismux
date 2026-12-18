@@ -380,7 +380,6 @@ describe("provider configuration deletion logic", () => {
       "text-generation",
       "text-generation-model",
       "text-generators",
-      "thread-title-instructions",
       "default-launch-mode",
       "provider-updates",
       "provider-update-checks",
@@ -389,6 +388,8 @@ describe("provider configuration deletion logic", () => {
       expect(PROVIDERS_TAB_HASH_ANCHORS.defaults).toContain(anchor);
       expect(CHAT_TAB_HASH_ANCHORS.threads).not.toContain(anchor);
     }
+    expect(CHAT_TAB_HASH_ANCHORS.threads).toContain("thread-title-auto-refresh");
+    expect(CHAT_TAB_HASH_ANCHORS.threads).toContain("thread-title-instructions");
     expect(PROVIDERS_TAB_HASH_ANCHORS.compliance).toEqual([
       "subscription-risk-waiver",
       "antigravity-controlled-lock",

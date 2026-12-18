@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { CommandId, IsoDateTime } from "./baseSchemas.ts";
+import { TextGenerationBlockReason } from "./textGenerationBlockReason.ts";
 
 export const ThreadTitleRegeneration = Schema.Struct({
   requestId: CommandId,
@@ -14,6 +15,7 @@ export type ThreadTitleRegenerationStatus = typeof ThreadTitleRegenerationStatus
 export const ThreadTitleRegenerationOutcome = Schema.Struct({
   status: ThreadTitleRegenerationStatus,
   message: Schema.optional(Schema.String),
+  blockedReason: Schema.optional(TextGenerationBlockReason),
 });
 export type ThreadTitleRegenerationOutcome = typeof ThreadTitleRegenerationOutcome.Type;
 

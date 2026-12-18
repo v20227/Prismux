@@ -18,6 +18,8 @@ import {
   type FestivalDescriptor,
   type FestivalId,
   type SeasonalSceneSnapshot,
+  type SolarTermDescriptor,
+  type SolarTermId,
 } from "@prismux/appearance";
 import { getI18nSnapshot, subscribeI18n } from "../i18n/runtime";
 import { cn } from "../lib/utils";
@@ -284,10 +286,17 @@ export function resolveWelcomeEasterEggChance(hour: number): number {
     : WELCOME_EASTER_EGG_CHANCE_REGULAR;
 }
 
-function pickFromPool<T>(pool: readonly T[], roll: number): T {
+function pickFromPoolWithOffset<T>(
+  pool: readonly T[],
+  roll: number,
+  offset = 0,
+): { readonly item: T; readonly index: number } {
   const clamped = Number.isFinite(roll) ? Math.max(0, Math.min(0.9999999, roll)) : 0;
-  const idx = Math.floor(clamped * pool.length);
-  return pool[idx] ?? pool[0]!;
+  const baseIdx = Math.floor(clamped * pool.length);
+  const step = Number.isFinite(offset) ? Math.trunc(offset) : 0;
+  const len = Math.max(1, pool.length);
+  const idx = (((baseIdx + step) % len) + len) % len;
+  return { item: pool[idx] ?? pool[0]!, index: idx };
 }
 
 export interface WelcomeGreetingRolls {
@@ -306,6 +315,9 @@ export interface ResolvedWelcomeGreeting {
   readonly festivalId?: FestivalId | null;
   readonly festivalTone?: FestivalAtmosphereTone | null;
   readonly festivalBadge?: string | null;
+  readonly solarTermId?: SolarTermId | null;
+  readonly sloganIndex?: number | null;
+  readonly sloganCount?: number | null;
 }
 
 export function createWelcomeGreetingRolls(
@@ -347,10 +359,17 @@ export function resolveWelcomeGreetingFromRolls(input: {
   readonly userName?: string | null | undefined;
   readonly forceEasterEgg?: boolean | undefined;
   readonly festival?: FestivalDescriptor | null | undefined;
+  readonly solarTerm?: SolarTermDescriptor | null | undefined;
+  readonly greetingCycleSeq?: number | undefined;
 }): ResolvedWelcomeGreeting {
   const timeBand = resolveWelcomeTimeBand(input.rolls.hour);
   const resolvedUserName = input.userName?.trim() || DEFAULT_WELCOME_USER_FALLBACK;
   const festival = input.festival ?? null;
+  const solarTerm = input.solarTerm ?? null;
+  const cycleSeq =
+    typeof input.greetingCycleSeq === "number" && Number.isFinite(input.greetingCycleSeq)
+      ? Math.max(0, Math.trunc(input.greetingCycleSeq))
+      : 0;
 
   // On an active festival day (00:00..23:59 local timezone, or previewed festival),
   // show one of the festival's 5 culturally tuned slogans all day long and suppress
@@ -358,9 +377,9 @@ export function resolveWelcomeGreetingFromRolls(input: {
   if (festival && !input.forceEasterEgg) {
     const sloganPool =
       input.language === "zh" ? festival.welcomeSlogansZh : festival.welcomeSlogansEn;
-    const rawSlogan = pickFromPool(sloganPool, input.rolls.greetingRoll);
+    const picked = pickFromPoolWithOffset(sloganPool, input.rolls.greetingRoll, cycleSeq);
     return {
-      text: formatFestivalWelcomeSlogan(rawSlogan, resolvedUserName),
+      text: formatFestivalWelcomeSlogan(picked.item, resolvedUserName),
       isEasterEgg: false,
       timeBand,
       language: input.language,
@@ -368,6 +387,30 @@ export function resolveWelcomeGreetingFromRolls(input: {
       festivalId: festival.id,
       festivalTone: festival.tone,
       festivalBadge: input.language === "zh" ? festival.badgeZh : festival.badgeEn,
+      solarTermId: null,
+      sloganIndex: picked.index,
+      sloganCount: sloganPool.length,
+    };
+  }
+
+  // On a 24 Solar Term day (00:00..23:59 local timezone, or previewed solar term) with no active
+  // festival, display one of the solar term's 5 curated slogans while keeping default hero chrome.
+  if (solarTerm && !input.forceEasterEgg) {
+    const sloganPool =
+      input.language === "zh" ? solarTerm.welcomeSlogansZh : solarTerm.welcomeSlogansEn;
+    const picked = pickFromPoolWithOffset(sloganPool, input.rolls.greetingRoll, cycleSeq);
+    return {
+      text: formatFestivalWelcomeSlogan(picked.item, resolvedUserName),
+      isEasterEgg: false,
+      timeBand,
+      language: input.language,
+      resolvedUserName,
+      festivalId: null,
+      festivalTone: null,
+      festivalBadge: null,
+      solarTermId: solarTerm.id,
+      sloganIndex: picked.index,
+      sloganCount: sloganPool.length,
     };
   }
 
@@ -388,20 +431,24 @@ export function resolveWelcomeGreetingFromRolls(input: {
           ? festival.badgeZh
           : festival.badgeEn
         : null,
+      solarTermId: solarTerm?.id ?? null,
+      sloganIndex: null,
+      sloganCount: null,
     };
   }
 
   const greetingPool = WELCOME_GREETING_POOLS[timeBand][input.language];
   const promptPool = WELCOME_CLOSING_PROMPTS[input.language];
-  const greeting = pickFromPool(greetingPool, input.rolls.greetingRoll);
-  const prompt = pickFromPool(promptPool, input.rolls.promptRoll);
+  const pickedGreeting = pickFromPoolWithOffset(greetingPool, input.rolls.greetingRoll, cycleSeq);
+  const promptOffset = cycleSeq + Math.floor(cycleSeq / Math.max(1, greetingPool.length));
+  const pickedPrompt = pickFromPoolWithOffset(promptPool, input.rolls.promptRoll, promptOffset);
 
   return {
     text: formatWelcomeHeadlineLine({
       language: input.language,
-      greeting,
+      greeting: pickedGreeting.item,
       userName: resolvedUserName,
-      prompt,
+      prompt: pickedPrompt.item,
     }),
     isEasterEgg: false,
     timeBand,
@@ -410,6 +457,9 @@ export function resolveWelcomeGreetingFromRolls(input: {
     festivalId: null,
     festivalTone: null,
     festivalBadge: null,
+    solarTermId: null,
+    sloganIndex: pickedGreeting.index,
+    sloganCount: greetingPool.length,
   };
 }
 
@@ -1028,12 +1078,27 @@ const WELCOME_HERO_ANIMATION_CSS = `
   }
 }
 
+@keyframes pmx-welcome-slogan-in {
+  0% {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .pmx-welcome-watermark-enter {
   animation: pmx-welcome-watermark-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .pmx-welcome-easter-enter {
   animation: pmx-welcome-easter-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pmx-welcome-slogan-enter {
+  animation: pmx-welcome-slogan-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 [data-pmx-welcome-aura-motion='luminous'] {
@@ -1093,13 +1158,15 @@ const WELCOME_HERO_ANIMATION_CSS = `
 }
 
 [data-pmx-gpu='0'] [data-pmx-welcome-aura-motion],
-[data-pmx-gpu='0'] [data-pmx-welcome-topper-motion] {
+[data-pmx-gpu='0'] [data-pmx-welcome-topper-motion],
+[data-pmx-gpu='0'] .pmx-welcome-slogan-enter {
   animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .pmx-welcome-watermark-enter,
   .pmx-welcome-easter-enter,
+  .pmx-welcome-slogan-enter,
   [data-pmx-welcome-aura-motion],
   [data-pmx-welcome-topper-motion] {
     animation: none !important;
@@ -1611,6 +1678,12 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
       ? effectiveSeasonalSnapshot.festival
       : null;
 
+  const activeSolarTerm =
+    effectiveSeasonalSnapshot.active && !activeFestival && effectiveSeasonalSnapshot.isSolarTermDay
+      ? effectiveSeasonalSnapshot.solarTerm
+      : null;
+
+  const greetingCycleSeq = seasonalBridge.greetingCycleSeq;
   const resolvedGreeting = useMemo(
     () =>
       resolveWelcomeGreetingFromRolls({
@@ -1619,8 +1692,19 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         userName,
         forceEasterEgg: forceEasterEggProp || manualEasterEgg,
         festival: activeFestival,
+        solarTerm: activeSolarTerm,
+        greetingCycleSeq,
       }),
-    [activeFestival, forceEasterEggProp, language, manualEasterEgg, rolls, userName],
+    [
+      activeFestival,
+      activeSolarTerm,
+      forceEasterEggProp,
+      greetingCycleSeq,
+      language,
+      manualEasterEgg,
+      rolls,
+      userName,
+    ],
   );
 
   const handleWatermarkClick = useCallback(() => {
@@ -1637,7 +1721,8 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
       ? "Prismux"
       : providerDisplayName?.trim() || formatAgentBrandName(watermarkBrand);
 
-  const showFestivalDecor = activeFestival !== null && !resolvedGreeting.isEasterEgg;
+  const showFestivalDecor = activeFestival !== null;
+  const isFestivalEasterEgg = activeFestival !== null && resolvedGreeting.isEasterEgg;
   const festivalTheme = showFestivalDecor ? getWelcomeFestivalTheme(activeFestival.id) : null;
   const topperAnchor = showFestivalDecor ? resolveWelcomeTopperAnchor(watermarkBrand) : null;
   const festivalTopperUrl =
@@ -1668,8 +1753,14 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
       data-pmx-welcome-lang={resolvedGreeting.language}
       data-pmx-welcome-band={resolvedGreeting.timeBand}
       data-pmx-welcome-easter-egg={resolvedGreeting.isEasterEgg ? "1" : "0"}
+      data-pmx-welcome-easter-festival={isFestivalEasterEgg ? activeFestival.id : undefined}
       data-pmx-welcome-festival={resolvedGreeting.festivalId ?? ""}
       data-pmx-welcome-festival-tone={resolvedGreeting.festivalTone ?? ""}
+      data-pmx-welcome-slogan-index={
+        resolvedGreeting.sloganIndex !== null && resolvedGreeting.sloganIndex !== undefined
+          ? String(resolvedGreeting.sloganIndex)
+          : undefined
+      }
       style={festivalCssVars}
       className={cn(
         "pointer-events-none mx-auto flex w-full max-w-4xl flex-col items-center justify-center px-5 text-center select-none",
@@ -1745,7 +1836,7 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
         </span>
       </button>
 
-      {/* 精致无边框节日文化眉标（细线刻纹 + 柔光文字，彻底摒弃简陋胶囊） */}
+      {/* 精致无边框节日文化眉标（常规显示节日徽章；节日限定彩蛋态显示节日限定彩蛋眉标） */}
       {showFestivalDecor && festivalTheme ? (
         <div
           data-pmx-welcome-festival-eyebrow={activeFestival.id}
@@ -1760,9 +1851,13 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
               language === "zh" ? "text-2xs" : "text-3xs uppercase",
             )}
           >
-            {language === "zh"
-              ? `${activeFestival.nameZh} · ${activeFestival.badgeZh}`
-              : `${activeFestival.nameEn} · ${activeFestival.badgeEn}`}
+            {isFestivalEasterEgg
+              ? language === "zh"
+                ? `${activeFestival.nameZh}限定 · 彩蛋`
+                : `${activeFestival.nameEn} · Secret`
+              : language === "zh"
+                ? `${activeFestival.nameZh} · ${activeFestival.badgeZh}`
+                : `${activeFestival.nameEn} · ${activeFestival.badgeEn}`}
           </span>
           <FestivalEyebrowFlourish theme={festivalTheme} tone={activeFestival.tone} mirrored />
         </div>
@@ -1780,35 +1875,76 @@ export const AgyWelcomeGreeting = memo(function AgyWelcomeGreeting({
               background:
                 activeFestival.tone === "solemn"
                   ? `radial-gradient(ellipse at center, ${festivalTheme.glowRgba} 0%, transparent 70%)`
-                  : `radial-gradient(ellipse at center, color-mix(in srgb, ${festivalTheme.accentHex} 14%, transparent) 0%, color-mix(in srgb, ${festivalTheme.secondaryHex} 8%, transparent) 46%, transparent 74%)`,
+                  : isFestivalEasterEgg
+                    ? `radial-gradient(ellipse at center, color-mix(in srgb, ${festivalTheme.accentHex} 22%, transparent) 0%, color-mix(in srgb, ${festivalTheme.secondaryHex} 14%, transparent) 52%, transparent 78%)`
+                    : `radial-gradient(ellipse at center, color-mix(in srgb, ${festivalTheme.accentHex} 14%, transparent) 0%, color-mix(in srgb, ${festivalTheme.secondaryHex} 8%, transparent) 46%, transparent 74%)`,
             }}
           />
         ) : null}
 
         <div className="relative inline-flex max-w-full items-center justify-center gap-2.5">
           {showFestivalDecor && festivalTheme ? (
-            <FestivalHeadlineSideAccent theme={festivalTheme} tone={activeFestival.tone} />
+            isFestivalEasterEgg && activeFestival.tone !== "solemn" ? (
+              <span
+                aria-hidden="true"
+                className="hidden shrink-0 text-xs font-medium opacity-85 sm:inline-block"
+                style={{
+                  color: festivalTheme.accentHex,
+                  textShadow: `0 0 10px ${festivalTheme.glowRgba}`,
+                }}
+              >
+                ♡
+              </span>
+            ) : (
+              <FestivalHeadlineSideAccent theme={festivalTheme} tone={activeFestival.tone} />
+            )
           ) : null}
 
           <h1
             key={
               resolvedGreeting.isEasterEgg
-                ? `easter-${easterPulseSeq}`
-                : (resolvedGreeting.festivalId ?? "normal")
+                ? `easter-${activeFestival?.id ?? "base"}-${easterPulseSeq}`
+                : `${resolvedGreeting.festivalId ?? resolvedGreeting.solarTermId ?? "normal"}-${greetingCycleSeq}`
             }
             data-pmx-welcome-headline="1"
             className={cn(
               "font-medium text-[clamp(1.05rem,1.55vw,1.375rem)] leading-snug tracking-[-0.015em] text-foreground",
-              resolvedGreeting.isEasterEgg && "pmx-welcome-easter-enter",
+              resolvedGreeting.isEasterEgg
+                ? "pmx-welcome-easter-enter"
+                : greetingCycleSeq > 0 && "pmx-welcome-slogan-enter",
               "[[data-pmx-glass='1']_&]:drop-shadow-[0_2px_14px_rgba(0,0,0,0.45)] [[data-pmx-wallpaper='1']_&]:drop-shadow-[0_2px_14px_rgba(0,0,0,0.38)]",
               "[[data-pmx-theme='light'][data-pmx-glass='1']_&]:drop-shadow-[0_1px_10px_rgba(255,255,255,0.65)]",
             )}
+            style={
+              isFestivalEasterEgg && festivalTheme && activeFestival.tone !== "solemn"
+                ? {
+                    textShadow: `0 0 16px ${festivalTheme.glowRgba}`,
+                  }
+                : undefined
+            }
           >
             {resolvedGreeting.text}
           </h1>
 
           {showFestivalDecor && festivalTheme ? (
-            <FestivalHeadlineSideAccent theme={festivalTheme} tone={activeFestival.tone} mirrored />
+            isFestivalEasterEgg && activeFestival.tone !== "solemn" ? (
+              <span
+                aria-hidden="true"
+                className="hidden shrink-0 text-xs font-medium opacity-85 sm:inline-block"
+                style={{
+                  color: festivalTheme.secondaryHex,
+                  textShadow: `0 0 10px ${festivalTheme.glowRgba}`,
+                }}
+              >
+                ♡
+              </span>
+            ) : (
+              <FestivalHeadlineSideAccent
+                theme={festivalTheme}
+                tone={activeFestival.tone}
+                mirrored
+              />
+            )
           ) : null}
         </div>
 

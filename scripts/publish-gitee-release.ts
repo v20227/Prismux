@@ -273,12 +273,19 @@ export interface CollectReleaseArtifactOptions {
   preferSplitVolumes?: boolean;
 }
 
+export interface ReleaseNotesDesktopAsset {
+  filename: string;
+  bytes?: number;
+  sha256?: string;
+}
+
 export interface ReleaseNotesPluginInfo {
   id: string;
   archiveFilename: string;
   bytes: number;
   sha256: string;
   description?: string;
+  platformSupportSummaryZh?: string;
 }
 
 export interface ReleaseNotesSplitPart {
@@ -295,13 +302,27 @@ export interface ReleaseNotesTemplateInput {
   installerSha256: string;
   plugins: readonly ReleaseNotesPluginInfo[];
   splitParts?: readonly ReleaseNotesSplitPart[];
+  crossPlatformAssets?: {
+    macArm64?: ReleaseNotesDesktopAsset;
+    macX64?: ReleaseNotesDesktopAsset;
+    linuxAppImage?: ReleaseNotesDesktopAsset;
+    linuxDeb?: ReleaseNotesDesktopAsset;
+  };
+  summaryLine?: string;
   highlightsMarkdown?: string;
   owner?: string;
   repo?: string;
 }
 
 const OFFICIAL_PLUGIN_SUMMARY_ZH: Record<string, string> = {
-  qq: "OneBot v11 私聊主秘书调度 + 群聊物理隔离陪聊",
+  qq: "QQBOT 主秘书调度 + 群聊物理隔离陪聊（OneBot v11、防注入沙箱、四向表情包工坊与个人订阅风控护栏）",
+  "composer-mascots":
+    "对话输入框顶部模型感知像素 AI 娘伴宠（12 位 AI 模型角色、6 帧原生季节像素动画、右键切换、纯宿主 0 Token）",
+};
+
+const OFFICIAL_PLUGIN_PLATFORM_ZH: Record<string, string> = {
+  qq: "全平台外部 OneBot（Win / macOS / Linux）；一键内置托管支持 Windows（本机 QQ / 沙箱 / WSL2）与 Linux 原生托管",
+  "composer-mascots": "全平台通用（Windows / macOS / Linux 桌面与 Web 工作台均完整适配）",
 };
 
 export function collectReleaseArtifactFiles(
@@ -442,11 +463,49 @@ export function formatReleaseTitle(rawVersion: string): string {
   return `Prismux v${version}`;
 }
 
+function formatBytesDisplay(bytes: number | undefined): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return null;
+  }
+  const mb = (bytes / (1024 * 1024)).toFixed(2);
+  const grouped = bytes.toLocaleString("en-US");
+  return `\`${mb} MB\`（\`${grouped} bytes\`）`;
+}
+
+function resolveReleaseChannelBadgeZh(version: string): string {
+  const lower = version.trim().toLowerCase();
+  if (!lower.includes("-")) {
+    return "**正式版（Stable）** · 默认「正式版」更新通道自动推送";
+  }
+  if (lower.includes("-beta")) {
+    return "**先行版（Beta 测试）** · 在「设置 → 关于与更新」切换为「先行版」通道接收";
+  }
+  return "**先行版（Prerelease）** · 在「设置 → 关于与更新」切换为「先行版」通道接收";
+}
+
+function formatCrossPlatformSizeAndSha(
+  asset: ReleaseNotesDesktopAsset | undefined,
+  softwareSums: string,
+): string {
+  const parts: string[] = [];
+  const sizeText = formatBytesDisplay(asset?.bytes);
+  if (sizeText) {
+    parts.push(sizeText);
+  }
+  if (asset?.sha256 && asset.sha256.trim().length > 0) {
+    parts.push(`SHA-256：\`${asset.sha256.trim().toLowerCase()}\``);
+  } else {
+    parts.push(`由 GitHub Actions 自动构建并合并写入 \`${softwareSums}\``);
+  }
+  return parts.join("<br>");
+}
+
 /**
- * Generates unified GitHub / Gitee Release notes featuring a categorized
- * "Which file should I download?" guide with direct download hyperlinks,
- * macOS/Linux planned rows, split-volume restore instructions for Gitee,
- * and consolidated SHA-256 verification commands.
+ * Generates the canonical Prismux GitHub / Gitee Release Notes template:
+ * 1. Highlights & Changelog FIRST (`## ✨ 更新亮点与变更摘要`)
+ * 2. How to Download & Platform Matrix (`## 📦 下载指南：我应该怎么下、下哪个文件？`)
+ * 3. Optional Official Plugins & Platform Support Matrix (`## 🧩 官方可选插件与平台适配矩阵（默认零预装）`)
+ * 4. Integrity Verification & Split-Volume Restore Commands (`## 🔐 完整性校验与分卷还原命令`)
  */
 export function buildReleaseNotesTemplate(input: ReleaseNotesTemplateInput): string {
   const owner = input.owner ?? OWNER;
@@ -455,85 +514,143 @@ export function buildReleaseNotesTemplate(input: ReleaseNotesTemplateInput): str
   const releaseTitle = formatReleaseTitle(input.version);
   const host = input.platform === "github" ? "github.com" : "gitee.com";
   const dlBase = `https://${host}/${owner}/${repo}/releases/download/${tag}`;
+  const ghDlBase = `https://github.com/${owner}/${repo}/releases/download/${tag}`;
   const softwareSums = formatSoftwareSumsFilename(input.version);
   const pluginsSums = formatPluginsSumsFilename(input.version);
-  const installerSizeMb = (input.installerBytes / (1024 * 1024)).toFixed(2);
+  const channelBadge = resolveReleaseChannelBadgeZh(input.version);
+  const activePluginListText = OFFICIAL_PLUGIN_IDS.map((id) => `\`${id}\``).join(" / ");
 
-  const windowsRowLink =
-    input.platform === "gitee" && input.splitParts && input.splitParts.length > 0
-      ? input.splitParts
-          .map((part, idx) => `[分卷 ${idx + 1} (\`${part.name}\`)](${dlBase}/${part.name})`)
-          .join(" · ") + ` · [软件校验 (\`${softwareSums}\`)](${dlBase}/${softwareSums})`
-      : `[${input.installerFilename}](${dlBase}/${input.installerFilename}) · [软件校验 (\`${softwareSums}\`)](${dlBase}/${softwareSums})`;
+  const hasGiteeSplits =
+    input.platform === "gitee" && input.splitParts !== undefined && input.splitParts.length > 0;
+  const installerSizeText =
+    formatBytesDisplay(input.installerBytes) ?? `\`${input.installerBytes} bytes\``;
 
-  const windowsNotes =
-    input.platform === "gitee" && input.splitParts && input.splitParts.length > 0
-      ? `因 Gitee 单文件 100 MB 上限拆分为 ${input.splitParts.length} 卷（共 ${installerSizeMb} MB），下载后在同一目录执行 \`7z x ${input.splitParts[0]!.name}\` 无损还原；原包 SHA-256：\`${input.installerSha256}\``
-      : `${installerSizeMb} MB（${input.installerBytes} bytes）· SHA-256：\`${input.installerSha256}\`（支持 \`/D=<路径>\` 与便携 \`data/\` 模式）`;
+  const windowsDownloadCell = hasGiteeSplits
+    ? input
+        .splitParts!.map(
+          (part, idx) => `[分卷 ${idx + 1}（\`${part.name}\`）](${dlBase}/${part.name})`,
+        )
+        .join("<br>")
+    : `[${input.installerFilename}](${dlBase}/${input.installerFilename})`;
+
+  const windowsGuideCell = hasGiteeSplits
+    ? `因 Gitee 单文件 100 MB 上限拆分为 ${input.splitParts!.length} 卷，请先下载全部分卷至同一目录后执行 \`7z x ${input.splitParts![0]!.name}\` 无损还原；双击安装默认至 \`%LOCALAPPDATA%\\Programs\\Prismux\`，升级自动清理受管进程并完整保留 \`~/.prismux/\` 数据（支持 \`/D=<路径>\` 与便携 \`data/\` 模式）`
+    : "双击 NSIS 安装包，默认装入 `%LOCALAPPDATA%\\Programs\\Prismux`，升级自动优雅清理受管进程并完整保留 `~/.prismux/` 数据（支持 `/D=<路径>` 与便携 `data/` 模式）";
+
+  const windowsSizeShaCell = `${installerSizeText}<br>SHA-256：\`${input.installerSha256}\``;
+
+  const macArm64Filename =
+    input.crossPlatformAssets?.macArm64?.filename ?? `Prismux-${input.version}-mac-arm64.dmg`;
+  const macX64Filename =
+    input.crossPlatformAssets?.macX64?.filename ?? `Prismux-${input.version}-mac-x64.dmg`;
+  const linuxAppImageFilename =
+    input.crossPlatformAssets?.linuxAppImage?.filename ??
+    `Prismux-${input.version}-linux-x64.AppImage`;
+  const linuxDebFilename =
+    input.crossPlatformAssets?.linuxDeb?.filename ?? `Prismux-${input.version}-linux-x64.deb`;
+
+  const crossPlatformTag = input.platform === "gitee" ? "（由 GitHub Releases 提供）" : "";
 
   const pluginRows = OFFICIAL_PLUGIN_IDS.map((id) => {
     const info = input.plugins.find((p) => p.id === id);
     const archiveName = info?.archiveFilename ?? formatPluginArchiveFilename(id, input.version);
-    const sha = info?.sha256 ?? "见插件校验文件";
-    const bytesText = info ? `${info.bytes} bytes` : "按需下载";
+    const sha = info?.sha256 ?? "见插件校验清单";
+    const sizeText = info ? (formatBytesDisplay(info.bytes) ?? `${info.bytes} bytes`) : "按需下载";
     const desc = info?.description ?? OFFICIAL_PLUGIN_SUMMARY_ZH[id] ?? "官方可选扩展插件";
-    return `| \`${id}\` | [${archiveName}](${dlBase}/${archiveName}) (${bytesText}) | \`npx prismux-plugin-${id}@${input.version}\` | ${desc}<br>SHA-256：\`${sha}\` |`;
+    const platformText =
+      info?.platformSupportSummaryZh ??
+      OFFICIAL_PLUGIN_PLATFORM_ZH[id] ??
+      "全平台（Win / macOS / Linux）";
+    return `| \`${id}\` | ${desc} | ${platformText} | [${archiveName}](${dlBase}/${archiveName})<br>${sizeText}<br>SHA-256：\`${sha}\` | \`npm install prismux-plugin-${id}@${input.version}\`<br>\`npx prismux-plugin-${id} --out ./plugins-stage\` |`;
   });
 
-  const lines: string[] = [
-    `# ${releaseTitle}`,
+  const highlightsBody =
+    input.highlightsMarkdown && input.highlightsMarkdown.trim().length > 0
+      ? input.highlightsMarkdown.trim()
+      : `- 本次发布对应标准 Tag \`${tag}\`，完整变更请查看本版本提交记录与跨平台资产清单。`;
+
+  const lines: string[] = [`# ${releaseTitle}`, ""];
+
+  if (input.summaryLine && input.summaryLine.trim().length > 0) {
+    lines.push(input.summaryLine.trim(), "");
+  }
+
+  lines.push(
+    `> **发布通道**：${channelBadge} · **标准 Tag**：\`${tag}\` · **零预装红线**：桌面安装包严禁预装官方插件（当前活跃插件 ${activePluginListText} 均按需安装；原 \`pet\` / \`ssh\` / \`fishdock-hook\` 已停用移除）。`,
     "",
-    `> 标准 SemVer / Tag：\`${tag}\`（\`${input.version}\`）。**官方独立插件（\`qq\`）严格保持默认零预装**（原 \`pet\` / \`ssh\` / \`fishdock-hook\` 插件已停用并移除）：桌面安装包内不包含任何官方插件，需要时可从下方单独下载 \`.wb-plugin\` 或通过内置插件中心 / npm 单包按需安装。`,
+    "## ✨ 更新亮点与变更摘要",
     "",
-    "## 📦 下载指南：我应该下载哪个文件？",
+    highlightsBody,
     "",
-    "### 1. 桌面主程序（Desktop App）",
+    "---",
     "",
-    "| 平台 / 架构 | 获取方式（直接下载） | 说明 & SHA-256 |",
-    "| :--- | :--- | :--- |",
-    `| **Windows (x64)** | ${windowsRowLink} | ${windowsNotes} |`,
-    "| **macOS (Apple Silicon / Intel)** | 规划中（`.dmg`） | 暂未发布，后续版本提供签名版 `.dmg` 安装包 |",
-    "| **Linux (x64 / ARM64)** | 规划中（`.AppImage` / `.deb`） | 暂未发布，后续版本提供桌面打包与系统依赖说明 |",
+    "## 📦 下载指南：我应该怎么下、下哪个文件？",
     "",
-    "### 2. 官方认证按需插件（Optional Official Plugins · 默认零预装）",
+    "### 1. 推荐方式：软件内一键更新（免手动挑文件）",
     "",
-    `> 统一插件校验清单：[${pluginsSums}](${dlBase}/${pluginsSums}) · 官方索引目录：[${RELEASE_CATALOG_FILENAME}](${dlBase}/${RELEASE_CATALOG_FILENAME})`,
+    "- 已安装 Prismux 的用户请打开 **设置 → 关于与更新**（`/settings/about#prismux-updates`），软件会自动识别当前操作系统与 CPU 架构，按延迟 + 速率加权选源并完成 SHA-256 强验后一键升级。",
+    "- 默认订阅 **正式版（Stable）**；如需体验新特性测试版，可在更新通道切换为 **先行版（Beta）**。国内网络推荐 **智能测速** 或 **国内优先（Gitee 镜像）**，海外网络可选 **国际优先（GitHub 直连）**。",
     "",
-    "| 插件 ID | 独立归档包（直接下载） | npm / npmmirror 安装命令 | 说明 & SHA-256 |",
+    "### 2. 手动下载：按操作系统与架构选择安装包",
+    "",
+    `> 桌面端合并校验清单：[${softwareSums}](${dlBase}/${softwareSums})（${input.platform === "gitee" ? `含 Windows 原包与逐卷 \`.exe.7z.001..N\` 摘要；macOS / Linux 摘要见 [GitHub \`${softwareSums}\`](${ghDlBase}/${softwareSums})` : "涵盖 Windows / macOS / Linux 三端全部安装包 SHA-256 摘要"}）`,
+    "",
+    "| 平台 / 架构 | 推荐下载文件 | 安装与首次启动说明 | 大小 / SHA-256 |",
     "| :--- | :--- | :--- | :--- |",
+    `| **Windows（x64）** | ${windowsDownloadCell} | ${windowsGuideCell} | ${windowsSizeShaCell} |`,
+    `| **macOS（Apple Silicon · M 系列）** | [${macArm64Filename}](${ghDlBase}/${macArm64Filename})${crossPlatformTag} | 拖入 \`/Applications\`；开源未签名构建首次启动若遇 Gatekeeper 提示「已损坏 / 无法验证开发者」，在终端执行一次 \`xattr -cr /Applications/Prismux.app\` 即可放行 | ${formatCrossPlatformSizeAndSha(input.crossPlatformAssets?.macArm64, softwareSums)} |`,
+    `| **macOS（Intel · x64）** | [${macX64Filename}](${ghDlBase}/${macX64Filename})${crossPlatformTag} | Intel 芯片 Mac 专用，安装与放行方式同上（可在左上角  →「关于本机」确认芯片类型） | ${formatCrossPlatformSizeAndSha(input.crossPlatformAssets?.macX64, softwareSums)} |`,
+    `| **Linux（x86_64 · 通用免安装）** | [${linuxAppImageFilename}](${ghDlBase}/${linuxAppImageFilename})${crossPlatformTag} | 赋予执行权限后直接运行：\`chmod +x ${linuxAppImageFilename} && ./${linuxAppImageFilename}\`（内置 FUSE 3 静态运行时，适配 Ubuntu 24.04 及 glibc 兼容发行版） | ${formatCrossPlatformSizeAndSha(input.crossPlatformAssets?.linuxAppImage, softwareSums)} |`,
+    `| **Linux（Debian / Ubuntu x86_64）** | [${linuxDebFilename}](${ghDlBase}/${linuxDebFilename})${crossPlatformTag} | 执行 \`sudo apt install ./${linuxDebFilename}\` 自动安装并补齐桌面依赖 | ${formatCrossPlatformSizeAndSha(input.crossPlatformAssets?.linuxDeb, softwareSums)} |`,
+    "",
+    "---",
+    "",
+    "## 🧩 官方可选插件与平台适配矩阵（默认零预装）",
+    "",
+    `> 统一插件校验清单：[${pluginsSums}](${dlBase}/${pluginsSums}) · 官方插件目录：[${RELEASE_CATALOG_FILENAME}](${dlBase}/${RELEASE_CATALOG_FILENAME})`,
+    "> 推荐在软件内打开 **设置 → 插件中心**（`/settings/plugins`）直接按需一键安装；离线或内网环境可下载下方 `.wb-plugin` 归档验签导入，或使用 npm / npmmirror 命令行导出（中国大陆镜像追加 `--registry=https://registry.npmmirror.com`）。",
+    "",
+    "| 插件 ID | 定位与核心能力 | 适配平台与运行面 | 独立归档包（直接下载） | npm 安装与导出命令 |",
+    "| :--- | :--- | :--- | :--- | :--- |",
     ...pluginRows,
     "",
-    "### 3. 完整性校验与还原命令",
+    "---",
+    "",
+    "## 🔐 完整性校验与分卷还原命令",
     "",
     "```powershell",
-  ];
+  );
 
-  if (input.platform === "gitee" && input.splitParts && input.splitParts.length > 0) {
+  if (hasGiteeSplits) {
     lines.push(
-      `# 1. 解压前先逐卷校验全部 .7z.001..N 分卷 SHA-256（对照 ${softwareSums}）：`,
-      ...input.splitParts.map(
+      `# 1. Windows（Gitee 分卷）：解压前先逐卷校验全部 .7z.001..N SHA-256（对照 ${softwareSums}）：`,
+      ...input.splitParts!.map(
         (part) =>
           `(Get-FileHash .\\${part.name} -Algorithm SHA256).Hash.ToLower()  # 期望值: ${part.sha256}`,
       ),
       "",
       "# 2. 分卷校验全部通过后，在同一目录无损合并还原安装包（只需指定 .001）：",
-      `7z x ${input.splitParts[0]!.name}`,
+      `7z x ${input.splitParts![0]!.name}`,
       "",
       `# 3. 再次校验还原后的完整安装包（对照 ${softwareSums}）：`,
     );
   } else {
-    lines.push(`# 下载后校验安装包 SHA-256（对照 ${softwareSums}）：`);
+    lines.push(`# Windows（PowerShell）下载后校验安装包 SHA-256（对照 ${softwareSums}）：`);
   }
 
   lines.push(
     `(Get-FileHash .\\${input.installerFilename} -Algorithm SHA256).Hash.ToLower()`,
     `# 期望值: ${input.installerSha256}`,
     "```",
+    "",
+    "```bash",
+    `# macOS（终端）校验 .dmg（对照 GitHub ${softwareSums}）：`,
+    `shasum -a 256 ${macArm64Filename} ${macX64Filename}`,
+    "",
+    `# Linux（终端）校验 .AppImage / .deb（对照 GitHub ${softwareSums}）：`,
+    `sha256sum ${linuxAppImageFilename} ${linuxDebFilename}`,
+    "```",
   );
-
-  if (input.highlightsMarkdown && input.highlightsMarkdown.trim().length > 0) {
-    lines.push("", input.highlightsMarkdown.trim());
-  }
 
   return `${lines.join("\n")}\n`;
 }
@@ -1040,6 +1157,177 @@ export function assertSplitSha256SumsCoversAllVolumes(
   }
 }
 
+export const GITEE_REPO_ATTACHMENT_BUDGET_BYTES = 900 * 1024 * 1024;
+
+export interface GiteeReleaseAttachmentSummary {
+  id: string;
+  tagName: string;
+  isPrerelease: boolean;
+  createdAtMs: number;
+  attachmentBytes: number;
+}
+
+export interface SelectGiteePruneOptions {
+  currentTag: string;
+  plannedUploadBytes: number;
+  maxTotalBytes?: number;
+  keepOldReleases?: number;
+}
+
+/**
+ * Selects older Gitee releases whose binary attachments should be deleted before
+ * uploading the new release so the repository stays safely under Gitee's 1 GB
+ * free attachment quota while preserving all historical Release notes pages.
+ *
+ * Priority when retaining older attachments within budget:
+ * 1. The single newest stable (non-prerelease) release so default 「正式版」
+ *    channel users never lose their stable download during prerelease testing.
+ * 2. Remaining releases newest-first up to `keepOldReleases`.
+ */
+export function selectGiteeReleasesToPruneAttachments(
+  releases: readonly GiteeReleaseAttachmentSummary[],
+  options: SelectGiteePruneOptions,
+): GiteeReleaseAttachmentSummary[] {
+  const maxTotalBytes = options.maxTotalBytes ?? GITEE_REPO_ATTACHMENT_BUDGET_BYTES;
+  const keepOldReleases = Math.max(0, options.keepOldReleases ?? 1);
+  let remainingBudget = Math.max(0, maxTotalBytes - Math.max(0, options.plannedUploadBytes));
+
+  const candidates = releases
+    .filter((rel) => rel.tagName !== options.currentTag && rel.attachmentBytes > 0)
+    .toSorted((a, b) => b.createdAtMs - a.createdAtMs);
+
+  const keptIds = new Set<string>();
+
+  if (keepOldReleases > 0) {
+    const newestStable = candidates.find((rel) => !rel.isPrerelease);
+    if (newestStable && newestStable.attachmentBytes <= remainingBudget) {
+      keptIds.add(newestStable.id);
+      remainingBudget -= newestStable.attachmentBytes;
+    }
+
+    for (const rel of candidates) {
+      if (keptIds.size >= keepOldReleases) break;
+      if (keptIds.has(rel.id)) continue;
+      if (rel.attachmentBytes <= remainingBudget) {
+        keptIds.add(rel.id);
+        remainingBudget -= rel.attachmentBytes;
+      }
+    }
+  }
+
+  return candidates.filter((rel) => !keptIds.has(rel.id));
+}
+
+async function pruneOldGiteeReleaseAttachments(options: {
+  apiBase: string;
+  authHeaders: Record<string, string>;
+  currentTag: string;
+  plannedUploadBytes: number;
+  keepOldReleases: number;
+}): Promise<{ prunedReleases: number; deletedFiles: number; freedBytes: number }> {
+  const allReleases: Array<Record<string, unknown>> = [];
+  for (let page = 1; page <= 5; page += 1) {
+    const listRes = await requestHttps(
+      `${options.apiBase}/releases?page=${page}&per_page=100&direction=desc`,
+      { headers: options.authHeaders },
+    );
+    if (listRes.status < 200 || listRes.status >= 300) {
+      console.warn(
+        `Warning: could not list Gitee releases for quota pruning (HTTP ${listRes.status}); continuing upload.`,
+      );
+      return { prunedReleases: 0, deletedFiles: 0, freedBytes: 0 };
+    }
+    const batch = parseJsonArraySafe(listRes.body);
+    if (batch.length === 0) break;
+    allReleases.push(...batch);
+    if (batch.length < 100) break;
+  }
+
+  // Inspect recent releases (up to 30) plus any older releases whose list payload already signals assets.
+  const summaries: GiteeReleaseAttachmentSummary[] = [];
+  const filesByReleaseId = new Map<string, Array<{ id: string; name: string; size: number }>>();
+
+  for (let idx = 0; idx < allReleases.length; idx += 1) {
+    const rel = allReleases[idx]!;
+    const id = rel["id"] !== undefined ? String(rel["id"]) : "";
+    const tagName = typeof rel["tag_name"] === "string" ? rel["tag_name"] : "";
+    if (!id || !tagName || tagName === options.currentTag) continue;
+
+    // Gitee /releases response includes source zip/tarball in assets; real attach_files live under /attach_files.
+    // Query attach_files for the newest 25 releases so we stay fast and well under Gitee rate limits.
+    if (idx >= 25) continue;
+
+    const attachRes = await requestHttps(`${options.apiBase}/releases/${id}/attach_files`, {
+      headers: options.authHeaders,
+    });
+    if (attachRes.status < 200 || attachRes.status >= 300) continue;
+    const files = parseJsonArraySafe(attachRes.body)
+      .map((entry) => ({
+        id: entry["id"] !== undefined ? String(entry["id"]) : "",
+        name: typeof entry["name"] === "string" ? entry["name"] : "",
+        size: Number(entry["size"]) || 0,
+      }))
+      .filter((entry) => entry.id.length > 0);
+    if (files.length === 0) continue;
+
+    filesByReleaseId.set(id, files);
+    const parsedTag = (() => {
+      try {
+        return normalizeReleaseTag(tagName);
+      } catch {
+        return null;
+      }
+    })();
+    const isPrerelease =
+      rel["prerelease"] === true ||
+      (parsedTag ? parsedTag.isPrerelease : /-(alpha|beta|rc|preview)/i.test(tagName));
+    const createdAtMs =
+      typeof rel["created_at"] === "string" ? Date.parse(rel["created_at"]) || 0 : 0;
+    const attachmentBytes = files.reduce((sum, f) => sum + f.size, 0);
+    summaries.push({ id, tagName, isPrerelease, createdAtMs, attachmentBytes });
+  }
+
+  const toPrune = selectGiteeReleasesToPruneAttachments(summaries, {
+    currentTag: options.currentTag,
+    plannedUploadBytes: options.plannedUploadBytes,
+    keepOldReleases: options.keepOldReleases,
+  });
+
+  let deletedFiles = 0;
+  let freedBytes = 0;
+  for (const rel of toPrune) {
+    const files = filesByReleaseId.get(rel.id) ?? [];
+    if (files.length === 0) continue;
+    console.log(
+      `Pruning ${files.length} old Gitee attachment(s) from ${rel.tagName} (${(rel.attachmentBytes / 1_048_576).toFixed(1)} MB; release notes page preserved)...`,
+    );
+    for (const file of files) {
+      const delRes = await requestHttps(
+        `${options.apiBase}/releases/${rel.id}/attach_files/${file.id}`,
+        {
+          method: "DELETE",
+          headers: options.authHeaders,
+        },
+      );
+      if (delRes.status >= 200 && delRes.status < 300) {
+        deletedFiles += 1;
+        freedBytes += file.size;
+      } else {
+        console.warn(
+          `Warning: failed to delete old Gitee attachment ${rel.tagName}/${file.name} (HTTP ${delRes.status})`,
+        );
+      }
+    }
+  }
+
+  if (deletedFiles > 0) {
+    console.log(
+      `Pruned ${deletedFiles} attachment(s) across ${toPrune.length} old Gitee release(s), freeing ${(freedBytes / 1_048_576).toFixed(1)} MB.`,
+    );
+  }
+  return { prunedReleases: toPrune.length, deletedFiles, freedBytes };
+}
+
 export async function publishGiteeRelease(options: {
   repoRoot?: string;
   releaseDir: string;
@@ -1047,6 +1335,8 @@ export async function publishGiteeRelease(options: {
   notesPath?: string;
   forceUpload?: boolean;
   latest?: boolean;
+  pruneOldAttachments?: boolean;
+  keepOldAttachments?: number;
 }): Promise<void> {
   const here = dirname(fileURLToPath(import.meta.url));
   const repoRoot = resolve(options.repoRoot ?? resolve(here, ".."));
@@ -1139,6 +1429,27 @@ export async function publishGiteeRelease(options: {
     console.log(`Created Gitee release ${tag} (id=${String(release["id"])})`);
   } else {
     console.log(`Using existing Gitee release ${tag} (id=${String(release["id"])})`);
+    if (options.notesPath && existsSync(notesFile)) {
+      const patchPayload = encodeFormBody({
+        tag_name: tag,
+        name: formatReleaseTitle(version),
+        body: releaseBody,
+        prerelease: markPrerelease ? "true" : "false",
+      });
+      const patchRel = await requestHttps(`${apiBase}/releases/${String(release["id"])}`, {
+        method: "PATCH",
+        headers: {
+          ...authHeaders,
+          "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+          "Content-Length": patchPayload.length,
+        },
+        body: patchPayload,
+      });
+      if (patchRel.status < 200 || patchRel.status >= 300) {
+        throw new Error(`Failed to update Gitee release notes for ${tag}: HTTP ${patchRel.status}`);
+      }
+      console.log(`Updated Gitee release notes for ${tag}`);
+    }
   }
 
   const releaseId = String(release["id"]);
@@ -1206,6 +1517,23 @@ export async function publishGiteeRelease(options: {
     }
   }
 
+  // 4a. Automatically prune older Gitee release attachments before upload to stay within Gitee's 1 GB quota
+  //     while keeping all historical Release notes pages intact and protecting the newest stable release.
+  if (options.pruneOldAttachments !== false) {
+    const plannedUploadBytes = artifacts.reduce((sum, filePath) => {
+      const leaf = basename(filePath);
+      if (existingFiles.has(leaf) && !options.forceUpload) return sum;
+      return sum + statSync(filePath).size;
+    }, 0);
+    await pruneOldGiteeReleaseAttachments({
+      apiBase,
+      authHeaders,
+      currentTag: tag,
+      plannedUploadBytes,
+      keepOldReleases: options.keepOldAttachments ?? 1,
+    });
+  }
+
   for (const filePath of artifacts) {
     const leaf = basename(filePath);
     const existingId = existingFiles.get(leaf);
@@ -1233,7 +1561,10 @@ export async function publishGiteeRelease(options: {
       body,
     });
     if (up.status < 200 || up.status >= 300) {
-      throw new Error(`Upload failed for ${leaf}: HTTP ${up.status}`);
+      const detail = up.body.toString("utf8").replace(/\s+/g, " ").trim().slice(0, 280);
+      throw new Error(
+        `Upload failed for ${leaf}: HTTP ${up.status}${detail ? ` (${detail})` : ""}`,
+      );
     }
     console.log(`Uploaded ${leaf}`);
   }
@@ -1283,6 +1614,8 @@ async function main(): Promise<void> {
       notes: { type: "string" },
       force: { type: "boolean", default: false },
       latest: { type: "boolean", default: false },
+      "no-prune": { type: "boolean", default: false },
+      "keep-old-attachments": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: false,
@@ -1290,7 +1623,7 @@ async function main(): Promise<void> {
 
   if (values.help || !values.dir) {
     console.log(
-      "Usage: node scripts/publish-gitee-release.ts --dir <release-dir> [--tag v0.2.8-rc.3] [--notes <md-path>] [--force] [--latest]",
+      "Usage: node scripts/publish-gitee-release.ts --dir <release-dir> [--tag v1.0.0] [--notes <md-path>] [--force] [--latest] [--keep-old-attachments 1] [--no-prune]",
     );
     if (!values.help) {
       process.exitCode = 1;
@@ -1298,12 +1631,23 @@ async function main(): Promise<void> {
     return;
   }
 
+  const parsedKeep =
+    values["keep-old-attachments"] !== undefined
+      ? Number.parseInt(values["keep-old-attachments"], 10)
+      : undefined;
+  const keepOldAttachments =
+    parsedKeep !== undefined && Number.isFinite(parsedKeep) && parsedKeep >= 0
+      ? parsedKeep
+      : undefined;
+
   await publishGiteeRelease({
     releaseDir: values.dir,
     versionOrTag: values.tag,
     notesPath: values.notes,
     forceUpload: values.force,
     latest: values.latest,
+    pruneOldAttachments: !values["no-prune"],
+    ...(keepOldAttachments !== undefined ? { keepOldAttachments } : {}),
   });
 }
 

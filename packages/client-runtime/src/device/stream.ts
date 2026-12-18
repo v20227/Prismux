@@ -133,7 +133,12 @@ export interface DeviceStreamTarget {
 export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
 
 const RETRY_DELAY_MS = 1_000;
+const ANDROID_MAX_RETRY_DELAY_MS = 3_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
+// Cold-booting an Android emulator (SurfaceFlinger + serve-emu ffmpeg/libx264) routinely
+// needs 20-45s after adb reports online; give the initial frame a generous window before failing.
+const ANDROID_FIRST_FRAME_TIMEOUT_MS = 60_000;
+const ANDROID_KEYFRAME_NUDGE_INTERVAL_MS = 3_000;
 // A WebRTC feed that shows no frame for this long is reconnected; checked
 // every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
 // recovers is left alone.
@@ -320,8 +325,10 @@ export interface DeviceStreamClient {
   /** Normalized 0..1 coordinates in the displayed frame. */
   readonly sendTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
   readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
-  /** Android only: iOS input is HID key codes, which cannot carry arbitrary text. */
+  /** Sends UTF-8 text on Android or synthesizes ASCII HID keystrokes on iOS. */
   readonly sendText: (text: string) => void;
+  /** Sends Cmd+V (iOS) or KEYCODE_PASTE (Android) after writing to the device clipboard. */
+  readonly sendPasteShortcut: () => void;
   readonly pressButton: (button: DeviceHardwareButton) => void;
   readonly rotate: () => void;
   readonly setOrientation: (orientation: DeviceScreenSize["orientation"]) => void;
@@ -378,6 +385,76 @@ const HID_USAGE_BY_CODE: Readonly<Record<string, number>> = {
   AltRight: 0xe6,
   MetaRight: 0xe7,
 };
+
+const HID_SHIFT_LEFT = 0xe1;
+const HID_META_LEFT = 0xe3;
+const HID_KEY_V = 0x19;
+
+const SHIFTED_ASCII_HID: Readonly<Record<string, number>> = {
+  "!": 0x1e,
+  "@": 0x1f,
+  "#": 0x20,
+  $: 0x21,
+  "%": 0x22,
+  "^": 0x23,
+  "&": 0x24,
+  "*": 0x25,
+  "(": 0x26,
+  ")": 0x27,
+  _: 0x2d,
+  "+": 0x2e,
+  "{": 0x2f,
+  "}": 0x30,
+  "|": 0x31,
+  ":": 0x33,
+  '"': 0x34,
+  "~": 0x35,
+  "<": 0x36,
+  ">": 0x37,
+  "?": 0x38,
+};
+
+const UNSHIFTED_ASCII_HID: Readonly<Record<string, number>> = {
+  " ": 0x2c,
+  "\n": 0x28,
+  "\t": 0x2b,
+  "-": 0x2d,
+  "=": 0x2e,
+  "[": 0x2f,
+  "]": 0x30,
+  "\\": 0x31,
+  ";": 0x33,
+  "'": 0x34,
+  "`": 0x35,
+  ",": 0x36,
+  ".": 0x37,
+  "/": 0x38,
+};
+
+function hidKeyForAsciiChar(
+  ch: string,
+): { readonly usage: number; readonly shift: boolean } | null {
+  const code = ch.charCodeAt(0);
+  if (code >= 97 && code <= 122) return { usage: 0x04 + (code - 97), shift: false };
+  if (code >= 65 && code <= 90) return { usage: 0x04 + (code - 65), shift: true };
+  if (code >= 49 && code <= 57) return { usage: 0x1e + (code - 49), shift: false };
+  if (ch === "0") return { usage: 0x27, shift: false };
+  const unshifted = UNSHIFTED_ASCII_HID[ch];
+  if (unshifted !== undefined) return { usage: unshifted, shift: false };
+  const shifted = SHIFTED_ASCII_HID[ch];
+  if (shifted !== undefined) return { usage: shifted, shift: true };
+  return null;
+}
+
+const ANDROID_CTRL_KEYCODE_BY_KEY: Readonly<Record<string, number>> = {
+  a: 29,
+  c: 31,
+  v: 50,
+  x: 52,
+  z: 54,
+};
+
+const ANDROID_META_CTRL_ON = 4096;
 
 function hidUsageForCode(code: string): number | null {
   if (/^Key[A-Z]$/.test(code)) return 0x04 + (code.charCodeAt(3) - 65);
@@ -445,6 +522,9 @@ export function createDeviceStreamClient(
   let generation = 0;
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
+  let androidKeyframeNudgeTimer: ReturnType<typeof setInterval> | null = null;
+  let hasReceivedAnyFrame = false;
+  let androidRetryAttempts = 0;
   let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
@@ -498,6 +578,8 @@ export function createDeviceStreamClient(
   const clearFrameTimer = () => {
     if (frameTimer !== null) clearTimeout(frameTimer);
     frameTimer = null;
+    if (androidKeyframeNudgeTimer !== null) clearInterval(androidKeyframeNudgeTimer);
+    androidKeyframeNudgeTimer = null;
   };
 
   const fail = (detail: string) => {
@@ -510,17 +592,29 @@ export function createDeviceStreamClient(
   const connecting = (detail?: string) => {
     firstFrame = false;
     if (frameTimer === null) {
+      const timeoutMs =
+        platform === "android" && !hasReceivedAnyFrame
+          ? ANDROID_FIRST_FRAME_TIMEOUT_MS
+          : FIRST_FRAME_TIMEOUT_MS;
       frameTimer = setTimeout(
         () => fail(resolve(msg("No video received from the device. Reconnect to try again."))),
-        FIRST_FRAME_TIMEOUT_MS,
+        timeoutMs,
       );
     }
-    setStatus("connecting", detail);
+    setStatus(
+      "connecting",
+      detail ??
+        (platform === "android" && !hasReceivedAnyFrame
+          ? resolve(msg("Waiting for emulator boot and first video frame…"))
+          : undefined),
+    );
   };
 
   const frameReceived = () => {
     if (firstFrame) return;
     firstFrame = true;
+    hasReceivedAnyFrame = true;
+    androidRetryAttempts = 0;
     clearFrameTimer();
     setStatus("streaming");
   };
@@ -699,14 +793,14 @@ export function createDeviceStreamClient(
     }
   };
 
-  const scheduleRetry = (channel: "video" | "input", run: () => void) => {
+  const scheduleRetry = (channel: "video" | "input", run: () => void, delayMs = RETRY_DELAY_MS) => {
     if (stopped || retryTimers.has(channel)) return;
     retryTimers.set(
       channel,
       setTimeout(() => {
         retryTimers.delete(channel);
         run();
-      }, RETRY_DELAY_MS),
+      }, delayMs),
     );
   };
 
@@ -1235,7 +1329,23 @@ export function createDeviceStreamClient(
     socket = ws;
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
-      if (!inputOnly) connecting();
+      if (!inputOnly) {
+        connecting();
+        // Proactively nudge serve-emu for a keyframe during cold boot so the canvas
+        // renders as soon as SurfaceFlinger & libx264 come online without manual refresh.
+        requestKeyframe();
+        if (androidKeyframeNudgeTimer !== null) clearInterval(androidKeyframeNudgeTimer);
+        androidKeyframeNudgeTimer = setInterval(() => {
+          if (stopped || socket !== ws || firstFrame) {
+            if (androidKeyframeNudgeTimer !== null) {
+              clearInterval(androidKeyframeNudgeTimer);
+              androidKeyframeNudgeTimer = null;
+            }
+            return;
+          }
+          requestKeyframe();
+        }, ANDROID_KEYFRAME_NUDGE_INTERVAL_MS);
+      }
       events.onInputConnected(true);
     };
     ws.onmessage = (event) => {
@@ -1296,7 +1406,13 @@ export function createDeviceStreamClient(
         connecting(event.reason || undefined);
       }
       // A full socket re-probes, so one failed /api read does not pin SEMU on a WebRTC host.
-      scheduleRetry("input", () => (inputOnly ? connectAndroid(true) : void startAndroid()));
+      androidRetryAttempts += 1;
+      const delayMs = Math.min(RETRY_DELAY_MS * androidRetryAttempts, ANDROID_MAX_RETRY_DELAY_MS);
+      scheduleRetry(
+        "input",
+        () => (inputOnly ? connectAndroid(true) : void startAndroid()),
+        delayMs,
+      );
     };
     ws.onerror = () => ws.close();
   };
@@ -1322,6 +1438,7 @@ export function createDeviceStreamClient(
     configuring = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
+    androidRetryAttempts = 0;
     connecting();
     if (serveSimOnly) {
       if (!target.videoOnly) void connectIosInput();
@@ -1429,13 +1546,39 @@ export function createDeviceStreamClient(
       send(JSON.stringify({ type: "touch", action, x, y }));
     },
     sendKey: (event, phase) => {
+      if (event.isComposing || event.key === "Process" || event.keyCode === 229) return;
       if (avcc) {
         const usage = hidUsageForCode(event.code);
-        if (usage !== null) send(taggedJson(IOS_MSG_KEY, { type: phase, usage }));
+        if (usage !== null) {
+          const modifiers =
+            (event.shiftKey ? 1 : 0) |
+            (event.ctrlKey ? 2 : 0) |
+            (event.altKey ? 4 : 0) |
+            (event.metaKey ? 8 : 0);
+          send(
+            taggedJson(
+              IOS_MSG_KEY,
+              modifiers > 0 ? { type: phase, usage, modifiers } : { type: phase, usage },
+            ),
+          );
+        }
         return;
       }
       if (phase !== "down") return;
       if (event.key === "Escape") return send(JSON.stringify({ type: "back" }));
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        const ctrlKeycode = ANDROID_CTRL_KEYCODE_BY_KEY[event.key.toLowerCase()];
+        if (ctrlKeycode !== undefined) {
+          send(
+            JSON.stringify({
+              type: "key",
+              keycode: ctrlKeycode,
+              metaState: ANDROID_META_CTRL_ON,
+            }),
+          );
+          return;
+        }
+      }
       const keycode = ANDROID_KEYCODE_BY_KEY[event.key];
       if (keycode !== undefined) return send(JSON.stringify({ type: "key", keycode }));
       if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
@@ -1443,7 +1586,18 @@ export function createDeviceStreamClient(
       }
     },
     sendText: (text) => {
-      if (avcc) return;
+      if (!text) return;
+      if (avcc) {
+        for (const character of text) {
+          const mapped = hidKeyForAsciiChar(character);
+          if (!mapped) continue;
+          if (mapped.shift) send(taggedJson(IOS_MSG_KEY, { type: "down", usage: HID_SHIFT_LEFT }));
+          send(taggedJson(IOS_MSG_KEY, { type: "down", usage: mapped.usage }));
+          send(taggedJson(IOS_MSG_KEY, { type: "up", usage: mapped.usage }));
+          if (mapped.shift) send(taggedJson(IOS_MSG_KEY, { type: "up", usage: HID_SHIFT_LEFT }));
+        }
+        return;
+      }
       let chunk = "";
       let chunkBytes = 0;
       let sentChunks = 0;
@@ -1459,6 +1613,16 @@ export function createDeviceStreamClient(
         chunkBytes += characterBytes;
       }
       if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+    },
+    sendPasteShortcut: () => {
+      if (avcc) {
+        send(taggedJson(IOS_MSG_KEY, { type: "down", usage: HID_META_LEFT }));
+        send(taggedJson(IOS_MSG_KEY, { type: "down", usage: HID_KEY_V, modifiers: 8 }));
+        send(taggedJson(IOS_MSG_KEY, { type: "up", usage: HID_KEY_V, modifiers: 8 }));
+        send(taggedJson(IOS_MSG_KEY, { type: "up", usage: HID_META_LEFT }));
+        return;
+      }
+      send(JSON.stringify({ type: "key", keycode: 279 }));
     },
     pressButton: (button) => {
       if (avcc) {

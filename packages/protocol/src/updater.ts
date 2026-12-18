@@ -16,7 +16,14 @@ export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 
 export type PluginRegistryOverride = "auto" | PluginRegistryId;
 
-export type UpdatePackageKind = "setup-exe" | "portable-zip" | "split-7z-exe";
+export type UpdatePackageKind =
+  | "setup-exe"
+  | "portable-zip"
+  | "split-7z-exe"
+  | "mac-dmg"
+  | "mac-zip"
+  | "linux-appimage"
+  | "linux-deb";
 
 export interface UpdateSplitArchivePart {
   name: string;
@@ -60,6 +67,8 @@ export interface UpdateDownloadProgress {
   updatedAt: number;
 }
 
+export const UPDATE_POLICY_SCHEMA_VERSION = 2 as const;
+
 export interface UpdatePolicyConfig {
   routePreference: NetworkRoutePreference;
   includePrerelease: boolean;
@@ -69,18 +78,21 @@ export interface UpdatePolicyConfig {
   autoCheckEnabled?: boolean;
   /** Whether installed official managed plugins auto-upgrade when Prismux updates (defaults to false: zero cold-start outbound). */
   pluginAutoUpgradeEnabled?: boolean;
+  /** Internal migration version; v2 defaults existing pre-1.0 installations onto the stable channel once. */
+  policySchemaVersion?: number;
 }
 
 export type UpdatePolicyPatch = Partial<UpdatePolicyConfig>;
 
 export const DEFAULT_UPDATE_POLICY: UpdatePolicyConfig = {
   routePreference: "auto",
-  includePrerelease: true,
+  includePrerelease: false,
   customGhProxyPrefix: "",
   pluginRegistryOverride: "auto",
   timeoutMs: 15_000,
   autoCheckEnabled: false,
   pluginAutoUpgradeEnabled: false,
+  policySchemaVersion: UPDATE_POLICY_SCHEMA_VERSION,
 } as const;
 
 export const UPDATE_ENDPOINTS = {
@@ -277,6 +289,15 @@ export type PortAttributionConfidence = "cwd" | "command" | "none";
 
 export type PortServiceProtocol = "http" | "https" | "unknown";
 
+export type PortDeviceRole =
+  | "emulator-adb"
+  | "emulator-console"
+  | "emulator-grpc"
+  | "emulator-netsim"
+  | "adb-server"
+  | "device-hub"
+  | "agent-device";
+
 export interface ListeningPortEntry {
   id: string;
   port: number;
@@ -293,6 +314,10 @@ export interface ListeningPortEntry {
   scope: ListeningPortScope;
   attributionConfidence: PortAttributionConfidence;
   isContainer: boolean;
+  /** True when the listening socket belongs to a mobile emulator, ADB, or Prismux device bridge. */
+  isDeviceToolchain?: boolean;
+  /** Specific emulator / device toolchain role when `isDeviceToolchain` is true. */
+  deviceRole?: PortDeviceRole;
   workspace: string | null;
   protected: boolean;
   protectedReason?: string;

@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  THREAD_UNDO_NOTICE_TTL_MS,
   threadUndoLabel,
   threadUndoNoticeSummary,
   type ThreadUndoNoticeAction,
@@ -24,8 +25,9 @@ const ALL_UNDO_ACTIONS: readonly ThreadUndoNoticeAction[] = [
   "Discarded",
 ];
 
-describe("ThreadUndoToast bottom-right floating popup", () => {
-  it("renders bottom-right liquid-glass popup matching PrismuxUpdateToastCard for all 5 undo actions in zh & en", () => {
+describe("ThreadUndoToast unified bottom-right notification", () => {
+  it("renders unified undo toast card for all 5 undo actions in zh & en with 6s TTL", () => {
+    expect(THREAD_UNDO_NOTICE_TTL_MS).toBe(6_000);
     initializeGT({ defaultLocale: "en", locales: ["en", "zh"] });
     const zhTranslations = { zh: zhCatalog } as unknown as NonNullable<
       Parameters<typeof GTProvider>[0]["translations"]
@@ -47,11 +49,8 @@ describe("ThreadUndoToast bottom-right floating popup", () => {
         summary,
         undoHint,
         undoButtonLabel: gt("Undo"),
-        dismissLabel: gt("Dismiss"),
         shortcutLabel: "Ctrl+Z",
-        stackedAboveUpdateToast: false,
         onUndo: vi.fn(),
-        onDismiss: vi.fn(),
       });
     }
 
@@ -65,41 +64,13 @@ describe("ThreadUndoToast bottom-right floating popup", () => {
       );
       expect(zhHtml).toContain('data-testid="prismux-thread-undo-toast"');
       expect(zhHtml).toContain(`data-undo-action="${action}"`);
-      expect(zhHtml).toContain('data-pmx-glass-zone="overlays"');
-      expect(zhHtml).toContain("dialog-glass");
-      expect(zhHtml).toContain("fixed right-4");
-      expect(zhHtml).toContain("bottom-[calc(var(--pmx-status-bar-height,20px)+12px)]");
       expect(zhHtml).toContain('data-testid="prismux-thread-undo-action"');
-      expect(zhHtml).toContain('data-testid="prismux-thread-undo-dismiss"');
-      expect(zhHtml).toContain('data-testid="prismux-thread-undo-progress"');
       expect(zhHtml).toContain("Ctrl+Z");
       expect(zhHtml).toContain("撤销");
-      expect(zhHtml).toContain('aria-label="忽略"');
     }
-
-    // Stacks cleanly above PrismuxUpdateToastCard when both are open simultaneously.
-    const stackedHtml = renderToStaticMarkup(
-      createElement(
-        GTProvider,
-        { locale: "en", translations: zhTranslations },
-        createElement(ThreadUndoToastCard, {
-          notice: { action: "Archived", count: 2, revision: 3 },
-          summary: "Archived 2 threads",
-          undoHint: "Ctrl+Z to undo",
-          undoButtonLabel: "Undo",
-          dismissLabel: "Dismiss",
-          shortcutLabel: "Ctrl+Z",
-          stackedAboveUpdateToast: true,
-          onUndo: vi.fn(),
-          onDismiss: vi.fn(),
-        }),
-      ),
-    );
-    expect(stackedHtml).toContain("Archived 2 threads");
-    expect(stackedHtml).toContain("bottom-[calc(var(--pmx-status-bar-height,20px)+168px)]");
   });
 
-  it("completely removes the legacy inline sidebar footer undo strip and mounts ThreadUndoToast globally in __root.tsx", () => {
+  it("retires legacy bottomRightToastQueue & SidebarThreadUndoNotice and bridges through unified toastManager", () => {
     const srcRoot = NodePath.resolve(
       NodePath.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
       "..",
@@ -114,6 +85,9 @@ describe("ThreadUndoToast bottom-right floating popup", () => {
     expect(
       NodeFS.existsSync(NodePath.join(srcRoot, "components/sidebar/SidebarThreadUndoNotice.tsx")),
     ).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(srcRoot, "prismux/bottomRightToastQueue.ts"))).toBe(
+      false,
+    );
     expect(rootSrc).toContain("<ThreadUndoToast />");
   });
 });

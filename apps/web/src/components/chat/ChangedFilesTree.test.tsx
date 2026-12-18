@@ -68,7 +68,7 @@ describe("ChangedFilesCard single-line collapse & next-turn auto-collapse", () =
     expect(collapsedHtml).toContain('data-changed-files-state="collapsed"');
     expect(collapsedHtml).toContain('data-changed-files-toggle-card="true"');
     expect(collapsedHtml).toContain('aria-expanded="false"');
-    expect(collapsedHtml).toContain("Open diff");
+    expect(collapsedHtml).toContain("Review");
     expect(collapsedHtml).not.toContain("README.md");
     expect(collapsedHtml).not.toContain("Collapse all folders");
 

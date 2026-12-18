@@ -32,6 +32,7 @@ import {
   MenuRadioItemIndicator,
 } from "~/components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { cn } from "~/lib/utils";
 import type { DeviceStreamHandle, DeviceViewControls } from "./DeviceStreamView";
 import type { DeviceControls } from "./useDeviceControls";
 
@@ -48,11 +49,14 @@ export function DeviceControlsRail(props: {
   onFloat: () => void;
   onClose: () => void;
   onPowerOff: () => void;
+  locked?: boolean | undefined;
 }) {
   const { view, handle, controls } = props;
   const popupSide = "left";
   const settings = controls.detail?.settings;
-  const inputDisabled = !handle?.inputConnected;
+  const locked = props.locked === true || view.locked === true;
+  const inputDisabled = locked || !handle?.inputConnected;
+  const controlDisabled = locked || controls.disabled;
   const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
   const nextAppearance = settings?.appearance === "dark" ? "light" : "dark";
   const gt = useGT();
@@ -60,10 +64,20 @@ export function DeviceControlsRail(props: {
   return (
     <aside
       aria-label={gt("Device controls")}
+      aria-disabled={locked || undefined}
       data-layout="rail"
-      className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-14 flex-col items-center gap-2 overflow-y-auto [justify-content:safe_center] py-3 pr-2 [scrollbar-width:none]"
+      data-device-rail-locked={locked ? "1" : undefined}
+      className={cn(
+        "pointer-events-none absolute inset-y-0 right-0 z-10 flex w-14 flex-col items-center gap-2 overflow-y-auto [justify-content:safe_center] py-3 pr-2 [scrollbar-width:none] transition-opacity",
+        locked && "opacity-40 select-none",
+      )}
     >
-      <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/50 bg-background/80 p-2 shadow-sm [scrollbar-width:none]">
+      <div
+        className={cn(
+          "flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/60 bg-background/85 p-2 shadow-sm backdrop-blur-md [scrollbar-width:none] [[data-pmx-glass='1']_&]:border-white/20 [[data-pmx-glass='1']_&]:bg-card/85",
+          locked ? "pointer-events-none" : "pointer-events-auto",
+        )}
+      >
         <RailButton
           tooltipSide={popupSide}
           label={gt("Home", { $context: "device home button" })}
@@ -98,7 +112,7 @@ export function DeviceControlsRail(props: {
                       size="icon-sm"
                       variant="ghost"
                       aria-label={gt("Rotate device")}
-                      disabled={controls.disabled}
+                      disabled={controlDisabled}
                     />
                   }
                 >
@@ -141,25 +155,31 @@ export function DeviceControlsRail(props: {
                   ? gt("Switch device to light mode")
                   : gt("Switch device to dark mode")
               }
-              disabled={controls.disabled || !settings?.appearance}
+              disabled={controlDisabled || !settings?.appearance}
               onClick={() => void controls.act({ type: "setAppearance", value: nextAppearance })}
             >
               {settings?.appearance === "dark" ? <SunIcon /> : <MoonIcon />}
             </RailButton>
             <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={gt("Device text size")}
-                    title={gt("Device text size")}
-                    disabled={controls.disabled || !settings?.textSize}
-                  />
-                }
-              >
-                <Type />
-              </MenuTrigger>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <MenuTrigger
+                      render={
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={gt("Device text size")}
+                          disabled={controlDisabled || !settings?.textSize}
+                        />
+                      }
+                    >
+                      <Type />
+                    </MenuTrigger>
+                  }
+                />
+                <TooltipPopup side={popupSide}>{gt("Device text size")}</TooltipPopup>
+              </Tooltip>
               <MenuPopup side={popupSide} className="min-w-40">
                 <MenuRadioGroup
                   value={settings?.textSize ?? ""}
@@ -194,6 +214,7 @@ export function DeviceControlsRail(props: {
             <RailButton
               tooltipSide={popupSide}
               label={gt("Device tools")}
+              disabled={locked}
               pressed={props.toolsOpen}
               onClick={props.onTools}
             >
@@ -205,25 +226,32 @@ export function DeviceControlsRail(props: {
           <RailButton
             tooltipSide={popupSide}
             label={props.screenshotPending ? gt("Capturing screenshot") : gt("Save screenshot")}
-            disabled={!view.streaming || props.screenshotPending}
+            disabled={locked || !view.streaming || props.screenshotPending}
             onClick={props.onScreenshot}
           >
             <Camera />
           </RailButton>
         )}
         <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={gt("More device actions")}
-                title={gt("More device actions")}
-              />
-            }
-          >
-            <MoreHorizontal />
-          </MenuTrigger>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <MenuTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={locked}
+                      aria-label={gt("More device actions")}
+                    />
+                  }
+                >
+                  <MoreHorizontal />
+                </MenuTrigger>
+              }
+            />
+            <TooltipPopup side={popupSide}>{gt("More device actions")}</TooltipPopup>
+          </Tooltip>
           <MenuPopup side={popupSide} align="end">
             <MenuItem onClick={props.onFloat}>
               <PictureInPicture2 />
@@ -247,7 +275,7 @@ export function DeviceControlsRail(props: {
           tooltipSide={popupSide}
           label={gt("3D view")}
           pressed={view.phone}
-          disabled={!view.streaming || !!view.phoneUnavailableReason}
+          disabled={locked || !view.streaming || !!view.phoneUnavailableReason}
           description={view.phoneUnavailableReason ?? undefined}
           onClick={view.showPhone}
         >
@@ -257,7 +285,7 @@ export function DeviceControlsRail(props: {
           tooltipSide={popupSide}
           label={gt("Flat view")}
           pressed={!view.phone}
-          disabled={!view.streaming}
+          disabled={locked || !view.streaming}
           onClick={view.showFlat}
         >
           <Smartphone />
@@ -268,6 +296,7 @@ export function DeviceControlsRail(props: {
             label={
               view.keyboard.attached ? gt("Detach Magic Keyboard") : gt("Attach Magic Keyboard")
             }
+            disabled={locked}
             pressed={view.keyboard.attached}
             onClick={view.keyboard.toggle}
           >
@@ -278,11 +307,37 @@ export function DeviceControlsRail(props: {
           <RailButton
             tooltipSide={popupSide}
             label={gt("Restore 3D view")}
+            disabled={locked}
             onClick={view.resetView}
           >
             <Maximize />
           </RailButton>
         ) : null}
+        <RailDivider />
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="icon-sm"
+                variant="ghost-destructive"
+                disabled={locked}
+                aria-label={
+                  props.hostKind === "simlock"
+                    ? gt("Return device to the pool")
+                    : gt("Power off device")
+                }
+                onClick={props.onPowerOff}
+              />
+            }
+          >
+            <Power />
+          </TooltipTrigger>
+          <TooltipPopup side={popupSide}>
+            {props.hostKind === "simlock"
+              ? gt("Return device to the pool")
+              : gt("Power off device")}
+          </TooltipPopup>
+        </Tooltip>
       </div>
       {view.foldingControls}
     </aside>

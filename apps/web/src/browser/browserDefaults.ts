@@ -1,5 +1,7 @@
 import {
   DEFAULT_BROWSER_PROFILE_ID,
+  FILL_PREVIEW_VIEWPORT,
+  RETIRED_MOBILE_SIMULATOR_PRESET_IDS,
   resolveBrowserProfiles,
   type BrowserProfile,
   type DesktopPreviewTabDefaults,
@@ -25,6 +27,15 @@ export interface BrowserDefaults {
   readonly profileId: string;
 }
 
+const RETIRED_MOBILE_SIMULATOR_PRESET_SET = new Set<string>(RETIRED_MOBILE_SIMULATOR_PRESET_IDS);
+
+export const normalizeBrowserDefaultViewport = (
+  viewport: PreviewViewportSetting,
+): PreviewViewportSetting =>
+  viewport._tag === "preset" && RETIRED_MOBILE_SIMULATOR_PRESET_SET.has(viewport.presetId)
+    ? FILL_PREVIEW_VIEWPORT
+    : viewport;
+
 const toBrowserDefaults = (settings: {
   readonly browserDefaultViewport: PreviewViewportSetting;
   readonly browserDefaultZoomFactor: PreviewZoomFactor;
@@ -35,7 +46,7 @@ const toBrowserDefaults = (settings: {
 }): BrowserDefaults => {
   const profiles = resolveBrowserProfiles(settings.browserProfiles);
   return {
-    viewport: settings.browserDefaultViewport,
+    viewport: normalizeBrowserDefaultViewport(settings.browserDefaultViewport),
     zoomFactor: settings.browserDefaultZoomFactor,
     appearance: settings.browserDefaultAppearance,
     autoShowFloatingPreview: settings.browserAutoShowFloatingPreview,

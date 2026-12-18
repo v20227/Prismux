@@ -1320,6 +1320,8 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
     expect(introSrc).toContain("SMOKE_MAX_RENDER_WIDTH = 640");
     expect(introSrc).toContain("SMOKE_TEX_WIDTH = 512");
     expect(introSrc).toContain("buildPyramidFromBase");
+    expect(introSrc).toContain("blur(");
+    expect(introSrc).not.toContain("[24, 12]");
     expect(introSrc).toContain("prewarmSmokeTexture");
     expect(introSrc).toContain("__pmxSigGeoCache");
     expect(introSrc).not.toContain('getContext("webgl"');
@@ -1348,13 +1350,18 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
     const splashEl = new minEnv.MockElement();
     splashEl.id = PRISMUX_BOOT_SPLASH_ID;
     minEnv.body.appendChild(splashEl);
-    const coldRafSpy = vi.fn(() => 1);
+    const coldRafQueue: Array<() => void> = [];
+    let coldNow = 123;
+    const coldRafSpy = vi.fn((cb: () => void) => {
+      coldRafQueue.push(cb);
+      return coldRafQueue.length;
+    });
     NodeVM.runInNewContext(bootScript, {
       window: minEnv.win,
       document: minEnv.doc,
       navigator: { languages: ["zh-CN"], language: "zh-CN" },
       Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone: "Asia/Shanghai" }) }) },
-      performance: { now: () => 123 },
+      performance: { now: () => coldNow },
       requestAnimationFrame: coldRafSpy,
       cancelAnimationFrame: vi.fn(),
       HTMLImageElement: minEnv.MockElement,
@@ -1364,8 +1371,10 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
       Uint8Array,
       Math,
     });
-    expect(coldRafSpy).not.toHaveBeenCalled();
-    expect(minEnv.win.__pmxSigBootStartedAt).toBe(123);
+    // Cold start keeps CSS ink paused until 2 visible painted frames so the first half of "Prismux" never burns off while hidden
+    expect(coldRafSpy).toHaveBeenCalledTimes(1);
+    expect(minEnv.sigSvgEl.dataset.pmxSigInkState).toBe("paused");
+    expect(minEnv.win.__pmxSigBootStartedAt).toBeUndefined();
     expect(
       (minEnv.win as unknown as { __pmxSigGeoCache?: { frames: unknown[] } }).__pmxSigGeoCache
         ?.frames.length,
@@ -1374,6 +1383,14 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
     expect(String(firstPath.style.animation ?? "")).toMatch(
       /^pmx-sig-ink 85ms linear [\d.]+s both$/,
     );
+    // Double-rAF reveals and starts CSS ink cleanly from stroke 0 at the painted timestamp
+    coldNow = 420;
+    coldRafQueue.shift()?.();
+    expect(minEnv.sigSvgEl.dataset.pmxSigInkState).toBe("paused");
+    coldNow = 436;
+    coldRafQueue.shift()?.();
+    expect(minEnv.sigSvgEl.dataset.pmxSigInkState).toBe("playing");
+    expect(minEnv.win.__pmxSigBootStartedAt).toBe(436);
     minEnv.win.__pmxBootSplashDispose?.();
 
     // Reduced motion keeps opacity = 1 with no CSS animation
@@ -1479,15 +1496,15 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
       onComplete: () => events.push("complete"),
     });
 
-    // Advance past 1.72s -> 1.84s via janky 40ms frames; settle gate MUST keep phase in "writing" during jank!
+    // Advance past liftAt via janky 40ms frames; settle gate MUST keep phase in "writing" during jank!
     let ts = 2500;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       ts += 40;
       stepRaf(ts);
     }
     expect(overlay.dataset.pmxSigPhase).toBe("writing");
 
-    // 2 consecutive clean frames (< 25ms) clear the settle gate and enter smoke phase!
+    // 2 consecutive clean frames (< 32ms) clear the settle gate and enter smoke phase!
     ts += 16;
     stepRaf(ts);
     expect(overlay.dataset.pmxSigPhase).toBe("writing");
@@ -1539,20 +1556,19 @@ describe("PrismuxBootSplash V4.2 composition, i18n, MIT attribution & lifecycle"
     vi.stubGlobal("cancelAnimationFrame", evEnv.win.cancelAnimationFrame);
 
     const dismissP = dismissPrismuxBootSplash();
-    // Advance until reveal fires (around 2.0s), complete must NOT have fired yet!
-    for (let i = 0; i < 140; i += 1) {
+    // Advance until reveal fires (around 1.42s), complete must NOT have fired yet!
+    for (let i = 0; i < 94; i += 1) {
       evNow += 16;
       vi.advanceTimersByTime(16);
     }
     expect(dispatchedEvents).toContain("prismux:boot-splash-revealed");
     expect(dispatchedEvents).not.toContain("prismux:boot-splash-complete");
 
-    // Advance through converge & handoff completion
-    for (let i = 0; i < 140; i += 1) {
+    // Advance through converge -> instant 0ms handoff completion (no extra post-converge stall)
+    for (let i = 0; i < 45; i += 1) {
       evNow += 16;
       vi.advanceTimersByTime(16);
     }
-    vi.advanceTimersByTime(200);
     await dismissP;
     expect(dispatchedEvents).toContain("prismux:boot-splash-complete");
   });

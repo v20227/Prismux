@@ -74,11 +74,12 @@ describe("ComposerCommandMenu rendering & grouping", () => {
   it("renders leading icons, Chinese titles, smaller English command names, Chinese descriptions, and collapsed skills folder on bare /", () => {
     const items: ComposerCommandItem[] = [
       {
-        id: "slash:model",
+        id: "slash:btw",
         type: "slash-command",
-        command: "model",
-        label: "/model",
-        description: "Switch response model for this thread",
+        command: "btw",
+        commandSource: "prismux",
+        label: "/btw",
+        description: "Ask a side question",
       },
       {
         id: "provider-slash-command:codex:swarm",
@@ -125,6 +126,9 @@ describe("ComposerCommandMenu rendering & grouping", () => {
     ];
 
     const html = renderMenu({ items, triggerKind: "slash-command" });
+    // Distinct source sections & badges for Agent native commands vs Prismux extensions
+    expect(html).toContain('data-command-source="agent"');
+    expect(html).toContain('data-command-source="prismux"');
     // Exactly one bee icon (exclusively for `/swarm`, NEVER for `/teamwork`)
     expect(html.match(/data-slash-icon="swarm-bee"/g)).toHaveLength(1);
     expect(html).toContain("蜂群");
@@ -134,7 +138,7 @@ describe("ComposerCommandMenu rendering & grouping", () => {
     expect(html).toContain("teamwork");
     expect(html).toContain("定时任务");
     expect(html).toContain("schedule");
-    expect(html).toContain("切换模型");
+    expect(html).toContain("旁路提问");
     expect(html).toContain("/custom-ping");
     expect(html).toContain("Ping backend");
     expect(html).toContain('data-composer-skills-toggle="1"');
@@ -145,11 +149,12 @@ describe("ComposerCommandMenu rendering & grouping", () => {
   it("renders expanded skills grouped into 个人技能 (untranslated) then 自带技能 (localized)", () => {
     const items: ComposerCommandItem[] = [
       {
-        id: "slash:model",
+        id: "slash:clear",
         type: "slash-command",
-        command: "model",
-        label: "/model",
-        description: "Switch response model",
+        command: "clear",
+        commandSource: "prismux",
+        label: "/clear",
+        description: "Start a fresh session",
       },
       {
         id: "slash:skills-folder",
@@ -192,13 +197,18 @@ describe("ComposerCommandMenu rendering & grouping", () => {
     ];
 
     const groups = groupComposerCommandMenuItems(items, "slash-command");
-    expect(groups.map((group) => group.label)).toEqual([null, "个人技能", "自带技能"]);
+    expect(groups.map((group) => group.label)).toEqual([
+      "Prismux 扩展命令",
+      null,
+      "个人技能",
+      "自带技能",
+    ]);
 
     const html = renderMenu({ items, triggerKind: "slash-command" });
-    expect(html).toContain('data-composer-section-label="个人技能"');
-    expect(html).toContain('data-composer-section-label="自带技能"');
-    expect(html.indexOf('data-composer-section-label="个人技能"')).toBeLessThan(
-      html.indexOf('data-composer-section-label="自带技能"'),
+    expect(html).toContain('data-composer-section-label="Personal skills"');
+    expect(html).toContain('data-composer-section-label="Built-in skills"');
+    expect(html.indexOf('data-composer-section-label="Personal skills"')).toBeLessThan(
+      html.indexOf('data-composer-section-label="Built-in skills"'),
     );
     // Personal skill preserves original name and English description untouched
     expect(html).toContain("ego-browser");
@@ -274,34 +284,44 @@ describe("ComposerCommandMenu rendering & grouping", () => {
     const claude = ProviderDriverKind.make("claudeAgent");
     const items: ComposerCommandItem[] = [
       {
-        id: "slash:model",
+        id: "slash:compact",
         type: "slash-command",
-        command: "model",
-        label: "/model",
-        description: "切换模型",
+        command: "compact",
+        commandSource: "agent",
+        inputHint: "[可选压缩重点]",
+        label: "/compact",
+        description: "总结并压缩当前对话历史，释放上下文窗口",
       },
       {
         id: "slash:btw",
         type: "slash-command",
         command: "btw",
+        commandSource: "prismux",
         label: "/btw",
-        description: "在不打断主线程的前提下发起旁路支线提问",
-      },
-      {
-        id: "slash:compact",
-        type: "slash-command",
-        command: "compact",
-        label: "/compact",
-        description: "总结并压缩当前对话历史，释放上下文窗口",
+        description: "在不打断主线程的前提下发起旁路提问",
       },
       {
         id: "slash:browser",
         type: "slash-command",
         command: "browser",
+        commandSource: "prismux",
         label: "/browser",
         description: "调用 ego-browser 操控真实浏览器，打开网页、填写表单、截屏与交互测试",
         browserDispatchMode: "ego-skill",
         egoBrowserSkillName: "ego-browser",
+      },
+      {
+        id: "provider-slash-command:claudeAgent:code-review",
+        type: "provider-slash-command",
+        provider: claude,
+        command: {
+          name: "code-review",
+          description: "Review the current diff",
+          input: { hint: "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>]" },
+        },
+        commandSource: "agent",
+        label: "/code-review",
+        description: "审查当前改动、PR、分支或指定路径的代码正确性与潜在缺陷",
       },
       {
         id: "slash:skills-folder",
@@ -334,10 +354,25 @@ describe("ComposerCommandMenu rendering & grouping", () => {
     ];
 
     const groups = groupComposerCommandMenuItems(items, "slash-command");
-    expect(groups.map((group) => group.label)).toEqual([null, "自带技能"]);
+    expect(groups.map((group) => group.label)).toEqual([
+      "Prismux 扩展命令",
+      "Agent 原生命令",
+      null,
+      "自带技能",
+    ]);
     const html = renderMenu({ items, triggerKind: "slash-command" });
+    expect(html).not.toContain('data-overrides-native="1"');
+    expect(html).toContain('data-composer-item-id="slash:compact"');
+    // `/compact` carries `commandSource: "agent"` while `/btw` carries `commandSource: "prismux"` (no override wording)
+    const compactIdx = html.indexOf('data-composer-item-id="slash:compact"');
+    const btwIdx = html.indexOf('data-composer-item-id="slash:btw"');
+    const compactSlice = html.slice(compactIdx, btwIdx);
+    expect(compactSlice).toContain('data-command-source="agent"');
+    expect(html.slice(btwIdx)).toContain('data-command-source="prismux"');
     expect(html).toContain("旁路提问");
     expect(html).toContain("上下文压缩");
+    expect(html).toContain("代码审查");
+    expect(html).toContain("max-w-36 truncate");
     expect(html).toContain("浏览器操控");
     expect(html).toContain("deep-research");
     expect(html).toContain("多路并行联网检索");
@@ -436,7 +471,7 @@ describe("ComposerCommandMenu rendering & grouping", () => {
     expect(html).toContain("权限策略");
     expect(html).toContain("&lt;preset&gt;");
     expect(html.match(/data-slash-input-hint="1"/g)).toHaveLength(2);
-    expect(html).toContain("个人技能");
+    expect(html).toContain('data-composer-section-label="Personal skills"');
     expect(html).toContain("tdd");
     expect(html).toContain("【高频】测试驱动开发");
   });

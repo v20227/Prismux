@@ -1,5 +1,6 @@
 // No T3 imports inside the string; resolve Pi and typebox from the user's Pi install.
 import { PRISMUX_ORCHESTRATION_INSTRUCTIONS } from "@prismux/provider-core/server/orchestrationInstructions";
+import { PRISMUX_STRUCTURED_PLAN_INSTRUCTIONS } from "@prismux/provider-core/server/proposedPlanExtraction";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@prismux/provider-core/server/runtimeInstructions";
 
 export const PI_PRISMUX_MCP_EXTENSION_FILENAME = "pi-prismux-mcp-extension.ts";
@@ -9,6 +10,7 @@ export const PRISMUX_MCP_BEARER_ENV = "PRISMUX_MCP_BEARER_TOKEN";
 export const PRISMUX_PI_RUNTIME_MODE_ENV = "PRISMUX_PI_RUNTIME_MODE";
 export const PRISMUX_PI_MCP_EXTENSION_PATH_ENV = "PRISMUX_PI_MCP_EXTENSION_PATH";
 export const PI_PRISMUX_SERVICE_TIER_COMMAND = "prismux-service-tier";
+export const PI_PRISMUX_INTERACTION_MODE_COMMAND = "prismux-interaction-mode";
 
 // These tools trigger file-change approvals, bypassed by Auto-accept edits.
 export const PI_FILE_CHANGE_TOOLS = ["edit", "write"] as const;
@@ -25,8 +27,10 @@ const TOKEN_ENV = ${JSON.stringify(PRISMUX_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(PRISMUX_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(PRISMUX_PI_MCP_EXTENSION_PATH_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(PRISMUX_ORCHESTRATION_INSTRUCTIONS.trim())};
+const PLAN_MODE_INSTRUCTIONS = ${JSON.stringify(PRISMUX_STRUCTURED_PLAN_INSTRUCTIONS.trim())};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_PRISMUX_SERVICE_TIER_COMMAND)};
+const INTERACTION_MODE_COMMAND = ${JSON.stringify(PI_PRISMUX_INTERACTION_MODE_COMMAND)};
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(${JSON.stringify(PI_FILE_CHANGE_TOOLS)});
@@ -592,6 +596,16 @@ export default async function prismuxMcpExtension(pi: ExtensionAPI) {
     },
   });
 
+  // Pi has no native Plan mode; Prismux switches interaction mode via this internal command
+  // so before_agent_start injects structured plan guidance and tool_call stays read-only.
+  let interactionMode: "default" | "plan" = "default";
+  pi.registerCommand(INTERACTION_MODE_COMMAND, {
+    description: "Set the interaction mode Prismux enforces for Pi turns",
+    handler: async (args) => {
+      interactionMode = args.trim() === "plan" ? "plan" : "default";
+    },
+  });
+
   pi.on("before_provider_request", (event, ctx) => {
     const payload = event.payload;
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
@@ -646,9 +660,19 @@ export default async function prismuxMcpExtension(pi: ExtensionAPI) {
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    const isReadOnlyTool =
+      (event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) ||
+      isReadOnlyMcpTool(event.toolName);
+    if (interactionMode === "plan") {
+      if (isReadOnlyTool) return;
+      return {
+        block: true,
+        reason: \`\${event.toolName} is blocked in Plan mode. Stay read-only and output your <proposed_plan> instead.\`,
+      };
+    }
     const mode = runtimeMode();
     if (mode === "full-access") return;
-    if ((event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) || isReadOnlyMcpTool(event.toolName)) {
+    if (isReadOnlyTool) {
       return;
     }
     if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
@@ -785,7 +809,14 @@ export default async function prismuxMcpExtension(pi: ExtensionAPI) {
   // Keep guidance in the system prompt so leading slash commands still expand.
   pi.on("before_agent_start", (event, ctx) => {
     reconcileDiscovery(ctx);
-    const instructions = ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS;
+    const instructions =
+      interactionMode === "plan"
+        ? ORCHESTRATION_INSTRUCTIONS +
+          "\\n\\n" +
+          PULL_REQUEST_LINKING_INSTRUCTIONS +
+          "\\n\\n" +
+          PLAN_MODE_INSTRUCTIONS
+        : ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS;
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
       // A full prompt override bypasses Pi's later section rendering.

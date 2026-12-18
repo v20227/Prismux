@@ -1,6 +1,7 @@
 import {
   AuthTerminalOperateScope,
   type EnvironmentId,
+  type ProviderInstanceId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
   type ThreadId,
@@ -266,6 +267,8 @@ export interface PersistentThreadTerminalPanelProps {
   threadRef: ScopedThreadRef;
   surface: Extract<RightPanelSurface, { kind: "terminal" }>;
   launchContext: PersistentTerminalLaunchContext | null;
+  providerInstanceId?: ProviderInstanceId | undefined;
+  initialCommand?: string | undefined;
   keybindings: ResolvedKeybindingsConfig;
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
   onSplitTerminal: () => void;
@@ -284,6 +287,8 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
   threadRef,
   surface,
   launchContext,
+  providerInstanceId,
+  initialCommand,
   keybindings,
   onAddTerminalContext,
   onSplitTerminal,
@@ -332,7 +337,16 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
       knownTerminalSessions?.find((session) => session.target.terminalId === terminalId)?.state
         .summary ?? null;
     terminalLabelsById.set(terminalId, resolveTerminalSessionLabel(terminalId, summary, messages));
-    if (!project) continue;
+    if (!project) {
+      if (launchContext?.cwd) {
+        terminalLaunchLocationsById.set(terminalId, {
+          cwd: launchContext.cwd,
+          worktreePath: launchContext.worktreePath,
+          runtimeEnv: {},
+        });
+      }
+      continue;
+    }
     const terminalWorktreePath = resolveTerminalWorktreePath({
       launchContext,
       summary,
@@ -354,7 +368,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
     });
   }
 
-  if (!project || !cwd) return null;
+  if (!cwd) return null;
 
   return (
     <Suspense fallback={null}>
@@ -392,6 +406,8 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
         onAddTerminalContext={onAddTerminalContext}
         terminalLabelsById={terminalLabelsById}
         terminalLaunchLocationsById={terminalLaunchLocationsById}
+        providerInstanceId={providerInstanceId}
+        initialCommand={initialCommand}
         keybindings={keybindings}
       />
     </Suspense>

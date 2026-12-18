@@ -14,6 +14,7 @@ import {
   type ResolvedKeybindingsConfig,
   type ScheduledTask,
   type TaskFolder,
+  type VcsStatusResult,
 } from "@prismux/core-contracts";
 import { scopeProjectRef, scopeThreadRef } from "@prismux/client-runtime/environment";
 import { isScratchProject } from "@prismux/client-runtime/state/projects";
@@ -57,6 +58,7 @@ import {
 } from "~/state/entities";
 import { filesystemEnvironment } from "~/state/filesystem";
 import { useEnvironmentQuery } from "~/state/query";
+import { revisionedQuery } from "~/state/revisionedQuery";
 import { serverEnvironment } from "~/state/server";
 import { useKnownTerminalSessions } from "~/state/terminalSessions";
 import { vcsEnvironment } from "~/state/vcs";
@@ -197,6 +199,8 @@ export interface SessionOverviewPanelProps {
   readonly showOpenInPicker: boolean;
   readonly openInShortcutEnabled: boolean;
   readonly gitCwd: string | null;
+  /** Stale-while-revalidate live git status from ChatView so model/agent switches never flash 0. */
+  readonly gitStatusFallback?: VcsStatusResult | null | undefined;
   readonly workspaceMutationId: string | null;
   readonly isGitRepo: boolean;
   readonly envLocked: boolean;
@@ -418,6 +422,7 @@ function parseDaemonPtySessionsPayload(raw: unknown): DaemonPtySessionItem[] {
 
 export function useDaemonPtySessions(
   override: ReadonlyArray<DaemonPtySessionItem> | undefined,
+  enabled = true,
 ): ReadonlyArray<DaemonPtySessionItem> {
   const runtime = useOptionalPrismuxRuntime();
   const occluded = runtime?.occluded === true;
@@ -425,7 +430,7 @@ export function useDaemonPtySessions(
 
   // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- polls daemon PTY list on a 15s timer while visible and unoccluded, pausing when hidden/occluded
   useEffect(() => {
-    if (override !== undefined || occluded) return;
+    if (!enabled || override !== undefined || occluded) return;
     let disposed = false;
     let inFlight = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -506,8 +511,11 @@ export function useDaemonPtySessions(
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
     };
-  }, [override, occluded]);
+  }, [enabled, override, occluded]);
 
+  if (!enabled) {
+    return EMPTY_DAEMON_PTYS;
+  }
   return override ?? sessions;
 }
 
@@ -634,34 +642,58 @@ function SessionOverviewPanelContent(
     taskFolder,
     onTaskFolderChange,
   } = props.serverData;
+  const hasThreadActivity =
+    props.isServerThread &&
+    ((projection?.messages?.length ?? 0) > 0 ||
+      (projection?.runs?.length ?? 0) > 0 ||
+      (projection?.turnItems?.length ?? 0) > 0 ||
+      (projection?.subagents?.length ?? 0) > 0 ||
+      (projection?.plans?.length ?? 0) > 0);
+  // Draft / no-session views and 0-turn shared-main-workspace threads must not inherit another
+  // session's uncommitted Git diff stats, modified files, or global daemon PTYs. Active threads
+  // (including mid-switch projection hydration with `projection === null` + `isServerThread`) keep
+  // their live & stale-while-revalidate workspace status intact.
+  const isEmptySessionOverview =
+    !props.isServerThread ||
+    (projection !== null && !hasThreadActivity && props.worktreePath === null);
+
   const terminalSessions = useKnownTerminalSessions({
-    environmentId: props.isServerThread ? props.environmentId : null,
-    threadId: props.isServerThread ? props.threadId : null,
+    environmentId: !isEmptySessionOverview && props.isServerThread ? props.environmentId : null,
+    threadId: !isEmptySessionOverview && props.isServerThread ? props.threadId : null,
   });
   const discoveredServers = useThreadDiscoveredPorts({
-    environmentId: props.isServerThread ? props.environmentId : null,
-    threadId: props.isServerThread ? props.threadId : null,
+    environmentId: !isEmptySessionOverview && props.isServerThread ? props.environmentId : null,
+    threadId: !isEmptySessionOverview && props.isServerThread ? props.threadId : null,
   });
-  const daemonPtys = useDaemonPtySessions(props.daemonPtysOverride);
+  const daemonPtys = useDaemonPtySessions(props.daemonPtysOverride, !isEmptySessionOverview);
 
-  const gitStatusQuery = useEnvironmentQuery(
-    props.gitCwd !== null
+  const effectiveGitCwd = props.gitCwd;
+  const gitStatusBaseAtom =
+    !isEmptySessionOverview && effectiveGitCwd !== null
       ? vcsEnvironment.status({
           environmentId: props.environmentId,
-          input: { cwd: props.gitCwd },
+          input: { cwd: effectiveGitCwd },
         })
+      : null;
+  const gitStatusQuery = useEnvironmentQuery(
+    gitStatusBaseAtom !== null
+      ? props.workspaceMutationId !== null
+        ? revisionedQuery(gitStatusBaseAtom, props.workspaceMutationId)
+        : gitStatusBaseAtom
       : null,
   );
-  const gitStatus = gitStatusQuery.data ?? null;
+  const gitStatus = isEmptySessionOverview
+    ? null
+    : (gitStatusQuery.data ?? props.gitStatusFallback ?? null);
 
   const fileScripts = usePrismuxProjectFileScripts(
     props.environmentId,
-    props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
+    props.activeProjectScripts && visible.scripts ? effectiveGitCwd : null,
   );
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
   const folderIsRepo = props.isGitRepo && taskFolder?.projectIsWorktree !== false;
   const offersGit =
-    props.gitCwd !== null &&
+    effectiveGitCwd !== null &&
     serverConfig !== undefined &&
     project !== null &&
     !isScratchProject(project, serverConfig.scratchWorkspaceRoot);
@@ -683,8 +715,9 @@ function SessionOverviewPanelContent(
         diffStats: props.diffStats,
         gitStatus,
         modifiedFiles,
+        projection,
       }),
-    [gitStatus, modifiedFiles, props.diffStats],
+    [gitStatus, modifiedFiles, projection, props.diffStats],
   );
 
   const subagents = useMemo(
@@ -1094,6 +1127,7 @@ function SessionOverviewPanelContent(
       }
       data-overview-section-limit={dynamicSectionLimit}
       data-overview-show-completed={effectiveDisplayPrefs.showCompleted ? "1" : "0"}
+      data-overview-empty={isEmptySessionOverview ? "1" : "0"}
       className={cn(
         "flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl bg-clip-padding text-foreground",
         props.floating && "dropdown-glass pointer-events-auto w-full flex-initial shadow-lg",
@@ -1204,7 +1238,7 @@ function SessionOverviewPanelContent(
                       keybindings={props.keybindings}
                       environmentId={props.environmentId}
                       availableEditors={props.availableEditors}
-                      openInCwd={props.gitCwd}
+                      openInCwd={effectiveGitCwd}
                       enableShortcut={props.openInShortcutEnabled}
                       displayMode="panel"
                     />
@@ -1238,12 +1272,12 @@ function SessionOverviewPanelContent(
                     {folderIsRepo ? (
                       <BranchToolbar layout="panel" panelSection="branch" {...branchToolbarProps} />
                     ) : null}
-                    {showGitActionsInMenu && props.gitCwd ? (
+                    {showGitActionsInMenu && effectiveGitCwd ? (
                       <GitActionsControl
                         compact={false}
                         showActions
                         showChanges={folderIsRepo}
-                        gitCwd={props.gitCwd}
+                        gitCwd={effectiveGitCwd}
                         name={props.activeProjectName ?? ""}
                         workspaceMutationId={props.workspaceMutationId}
                         activeThreadRef={props.isServerThread ? activeThreadRef : null}
@@ -1259,7 +1293,7 @@ function SessionOverviewPanelContent(
                       threadId={props.threadId}
                       projectId={props.projectId}
                       isServerThread={props.isServerThread}
-                      threadCwd={props.gitCwd}
+                      threadCwd={effectiveGitCwd}
                       taskFolder={taskFolder}
                       reachesTracked={
                         props.worktreePath === null ? tracksFolders : taskFolder !== null
@@ -1517,6 +1551,16 @@ function SessionOverviewPanelContent(
             {showMcp ? (
               <McpOverviewSection summary={mcpSummary} maxVisibleItems={dynamicSectionLimit} />
             ) : null}
+          </div>
+        ) : isEmptySessionOverview && !hasLinkedPullRequests ? (
+          <div
+            data-overview-empty-state="1"
+            className="mx-2 mb-2 mt-0.5 rounded-xl border border-dashed border-border/55 bg-foreground/[0.025] px-3 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground dark:bg-white/[0.03]"
+          >
+            <div className="font-medium text-foreground/80">尚未开始会话</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground/85">
+              发送首条消息后，将在此追踪本会话的代码变更、产物与后台任务。
+            </p>
           </div>
         ) : null}
       </div>

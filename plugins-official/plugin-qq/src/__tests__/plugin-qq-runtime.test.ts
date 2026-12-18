@@ -17,6 +17,10 @@ import { afterEach, describe, test } from "node:test";
 import {
   analyzeAndTrimXvfbPng,
   buildGitHubDownloadCandidates,
+  buildLinuxNativeLaunchSpec,
+  buildLinuxWorkdirGuardLines,
+  buildNativeLinuxBashArgs,
+  buildQqEnvironmentReport,
   buildWinIsolatedDeploymentProfile,
   buildWinIsolatedSandboxSpec,
   buildWinLocalLaunchSpec,
@@ -37,9 +41,11 @@ import {
   DEFAULT_QQ_MODE_SETTINGS,
   downloadFileAccelerated,
   downloadFileSwarm,
+  execLinuxBashScript,
   execWslBashScript,
   extractExecErrorDetail,
   isLikelyEphemeralLoopbackWsUrl,
+  isLiveLinuxNativeBlockedByTestGuard,
   isLiveWslBlockedByTestGuard,
   listWslDistros,
   manifest,
@@ -985,6 +991,20 @@ describe("@prismux/plugin-qq tri-mode runtime & NeroNet compliance", () => {
               summary: "",
               blockers: [],
             },
+            "linux-native": {
+              mode: "linux-native",
+              available: false,
+              readiness: "unavailable",
+              summary: "",
+              blockers: [],
+            },
+            "external-onebot": {
+              mode: "external-onebot",
+              available: true,
+              readiness: "ready",
+              summary: "",
+              blockers: [],
+            },
           },
         };
       };
@@ -1702,7 +1722,7 @@ describe("@prismux/plugin-qq tri-mode runtime & NeroNet compliance", () => {
       force: boolean | undefined;
     }> = [];
     let connected = false;
-    const ctrl = new QqRuntimeController({
+    const ctrl: QqRuntimeController = new QqRuntimeController({
       pluginDataDir: ctrlDir,
       isOneBotConnected: () => connected,
       winStatusProber: async () => ({
@@ -1846,7 +1866,7 @@ describe("@prismux/plugin-qq tri-mode runtime & NeroNet compliance", () => {
     tempDirs.push(dir);
     let readyCalls = 0;
     let bridgeReconnecting = true;
-    const ctrl = new QqRuntimeController({
+    const ctrl: QqRuntimeController = new QqRuntimeController({
       pluginDataDir: dir,
       isOneBotConnected: () => false,
       isOneBotReconnecting: () => bridgeReconnecting,
@@ -2136,7 +2156,7 @@ describe("@prismux/plugin-qq tri-mode runtime & NeroNet compliance", () => {
     let attemptCount = 0;
     const probedStaticPorts: number[] = [];
 
-    const ctrl = new QqRuntimeController({
+    const ctrl: QqRuntimeController = new QqRuntimeController({
       pluginDataDir: dir,
       authoritativePortRetryDelayMs: 10,
       winStatusProber: async () => ({
@@ -2490,6 +2510,116 @@ describe("@prismux/plugin-qq tri-mode runtime & NeroNet compliance", () => {
       assert.ok(sentPayloads.some((p) => p.includes("重连后自动送达啦")));
     } finally {
       await runtime.dispose();
+    }
+  });
+
+  test("Stage 2 linux-native mode: workdir isolation (.prismux-qq-linux), test guard, env report & autostart readiness", async () => {
+    // 1. Native Linux bash exec is blocked under node --test just like live wsl.exe
+    assert.equal(isLiveLinuxNativeBlockedByTestGuard(), true);
+    await assert.rejects(
+      () =>
+        execLinuxBashScript({
+          transport: { kind: "native" },
+          script: "echo should-be-blocked",
+        }),
+      /LIVE_LINUX_NATIVE_BLOCKED_IN_TEST/,
+    );
+    assert.deepEqual(buildNativeLinuxBashArgs({ login: true }), ["-l", "-s"]);
+    assert.deepEqual(buildNativeLinuxBashArgs({ login: false }), ["-s"]);
+
+    // 2. Linux-native scripts isolate cleanly under ~/.prismux-qq-linux (separate from ~/.prismux-qq-wsl)
+    const guard = buildLinuxWorkdirGuardLines(".prismux-qq-linux").join("\n");
+    assert.match(guard, /\.prismux-qq-linux/);
+    assert.doesNotMatch(guard, /\.prismux-qq-wsl/);
+
+    const launch = buildLinuxNativeLaunchSpec({ display: ":98", wsPort: 3021, httpPort: 3020 });
+    assert.equal(launch.distro, "linux-native");
+    assert.match(launch.script, /\.prismux-qq-linux/);
+    assert.match(launch.script, /NERONET_LINUX_NOT_INSTALLED/);
+    assert.doesNotMatch(launch.script, /\.wslconfig/);
+
+    const stopScript = buildWslStopNeroNetScript(".prismux-qq-linux");
+    assert.match(stopScript, /\.prismux-qq-linux/);
+
+    const provScript = buildWslProvisionScript({
+      workdirName: ".prismux-qq-linux",
+      wslNeroNetTarballPath: "/tmp/neronet.tar.gz",
+      linuxQqDebUrl: null,
+      installXvfb: true,
+      installLinuxQq: false,
+      installNeroNet: true,
+    });
+    assert.match(provScript, /\.prismux-qq-linux/);
+
+    const qrScript = buildWslXvfbQrCaptureScript(":99", ".prismux-qq-linux");
+    assert.match(qrScript, /\.prismux-qq-linux/);
+
+    // 3. Environment report marks linux-native ready/needs_setup on Linux and unavailable on win32/darwin
+    const linuxReadyEnv = await buildQqEnvironmentReport({
+      platformOverride: "linux",
+      neronetWinInstalled: false,
+      neronetWinDir: "/tmp/unused",
+      linuxNativeInspector: async () => ({
+        distro: "linux-native",
+        hasNode24: true,
+        nodeVersion: "v24.14.0",
+        hasXvfb: true,
+        hasLinuxQq: true,
+        hasCaptureTool: true,
+        hasNeroNet: true,
+      }),
+    });
+    assert.equal(linuxReadyEnv.modes["linux-native"].available, true);
+    assert.equal(linuxReadyEnv.modes["linux-native"].readiness, "ready");
+    assert.equal(linuxReadyEnv.modes["wsl-linux"].available, false);
+    assert.equal(linuxReadyEnv.modes["external-onebot"].available, true);
+
+    const macEnv = await buildQqEnvironmentReport({
+      platformOverride: "darwin",
+      neronetWinInstalled: false,
+      neronetWinDir: "/tmp/unused",
+    });
+    assert.equal(macEnv.modes["linux-native"].available, false);
+    assert.equal(macEnv.modes["external-onebot"].available, true);
+
+    // 4. QqRuntimeController persists linux-native settings and validates autostart readiness via linuxNativeDependencyInspector
+    const dir = createTempDir();
+    let startedMode: string | null = null;
+    const ctrl: QqRuntimeController = new QqRuntimeController({
+      pluginDataDir: dir,
+      winStatusProber: async () => ({
+        reachable: false,
+        ready: false,
+        waitingForLogin: false,
+        state: "unreachable",
+        reason: null,
+        selfId: null,
+        rawStatusCode: null,
+      }),
+      linuxNativeDependencyInspector: async () => ({
+        distro: "linux-native",
+        hasNode24: true,
+        nodeVersion: "v24.14.0",
+        hasXvfb: true,
+        hasLinuxQq: true,
+        hasCaptureTool: true,
+        hasNeroNet: true,
+      }),
+      startModeOverride: async (mode) => {
+        startedMode = mode;
+        return ctrl.getSnapshot();
+      },
+    });
+    try {
+      ctrl.acceptLicense(true);
+      ctrl.updateSettings({ activeMode: "linux-native", autoStartOnLaunch: true });
+      assert.equal(ctrl.getSettings().activeMode, "linux-native");
+      assert.match(ctrl.resolveEffectiveDataDir("linux-native") ?? "", /\.prismux-qq-linux/);
+      const res = await ctrl.autoStartIfConfigured();
+      assert.equal(res.started, true);
+      assert.equal(startedMode, "linux-native");
+    } finally {
+      await ctrl.dispose();
     }
   });
 });

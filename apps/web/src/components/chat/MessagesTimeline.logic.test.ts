@@ -5907,4 +5907,113 @@ describe("1:1 DSH NEXT ProcessGroup convergence & zero-leak hierarchy", () => {
       ),
     );
   });
+
+  it("anchors proposed-plan cards to the end of the terminal assistant message and captures walkthrough.md writes", () => {
+    const runPlan = RunId.make("run-plan-order");
+    const runExec = RunId.make("run-plan-exec");
+    const planId = "plan-order-1" as import("@prismux/core-contracts").PlanId;
+    const entries: TimelineEntry[] = [
+      {
+        id: "plan-entry-1",
+        kind: "proposed-plan",
+        createdAt: "2026-12-17T10:00:01.000Z",
+        proposedPlan: {
+          id: planId,
+          runId: runPlan,
+          planMarkdown: "# Plan\n1. Do work",
+          status: "active",
+          createdAt: "2026-12-17T10:00:01.000Z",
+          updatedAt: "2026-12-17T10:00:01.000Z",
+        },
+      },
+      {
+        id: "msg-plan-1",
+        kind: "message",
+        createdAt: "2026-12-17T10:00:05.000Z",
+        message: {
+          id: MessageId.make("msg-plan-1"),
+          role: "assistant",
+          text: "I drafted the plan for your review.",
+          runId: runPlan,
+          createdAt: "2026-12-17T10:00:05.000Z",
+          updatedAt: "2026-12-17T10:00:05.000Z",
+          streaming: false,
+        },
+      },
+      {
+        id: "msg-user-exec",
+        kind: "message",
+        createdAt: "2026-12-17T10:01:00.000Z",
+        message: {
+          id: MessageId.make("msg-user-exec"),
+          role: "user",
+          text: "PLEASE IMPLEMENT THIS PLAN:\n# Plan\n1. Do work",
+          runId: runExec,
+          createdAt: "2026-12-17T10:01:00.000Z",
+          updatedAt: "2026-12-17T10:01:00.000Z",
+          streaming: false,
+        },
+      },
+      {
+        id: "work-walkthrough-1",
+        kind: "work",
+        createdAt: "2026-12-17T10:01:10.000Z",
+        entry: {
+          id: "work-walkthrough-1",
+          createdAt: "2026-12-17T10:01:10.000Z",
+          runId: runExec,
+          label: "Write walkthrough.md",
+          tone: "tool",
+          toolData: {
+            rawInput: {
+              Path: "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\abc\\walkthrough.md",
+              Content: "# Walkthrough\nCompleted 1+1 = 2 cleanly.",
+            },
+          },
+        },
+      },
+      {
+        id: "msg-exec-done",
+        kind: "message",
+        createdAt: "2026-12-17T10:01:15.000Z",
+        message: {
+          id: MessageId.make("msg-exec-done"),
+          role: "assistant",
+          text: "All done! See walkthrough.md.",
+          runId: runExec,
+          createdAt: "2026-12-17T10:01:15.000Z",
+          updatedAt: "2026-12-17T10:01:15.000Z",
+          streaming: false,
+        },
+      },
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: entries,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      runningRunId: null,
+      workStepsDisplay: "standard",
+      locale: "zh-CN",
+    });
+
+    // Standalone proposed-plan row must NOT sit above the assistant reply
+    expect(rows.some((row) => row.kind === "proposed-plan")).toBe(false);
+    const planMessageRow = rows.find((row) => row.kind === "message" && row.id === "msg-plan-1");
+    expect(planMessageRow?.kind).toBe("message");
+    if (planMessageRow?.kind === "message") {
+      expect(planMessageRow.attachedProposedPlan?.id).toBe(planId);
+    }
+
+    const execMessageRow = rows.find((row) => row.kind === "message" && row.id === "msg-exec-done");
+    expect(execMessageRow?.kind).toBe("message");
+    if (execMessageRow?.kind === "message") {
+      expect(execMessageRow.isPlanExecutionTurn).toBe(true);
+      expect(execMessageRow.attachedWalkthroughMarkdown).toBe(
+        "# Walkthrough\nCompleted 1+1 = 2 cleanly.",
+      );
+    }
+  });
 });

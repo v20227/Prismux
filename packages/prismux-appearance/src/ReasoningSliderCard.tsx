@@ -245,7 +245,11 @@ export function ReasoningSliderCard({
           {(
             [
               { id: "auto", title: "跟随模型", note: "按模型自动匹配 9 大家族" },
-              { id: "off", title: "普通滑块", note: "简洁发光圆球 + 家族轨道" },
+              {
+                id: "off",
+                title: "普通滑块",
+                note: "极简发光圆球 + 家族轨道（可在模型选择器左下角快速切换）",
+              },
             ] as const
           ).map((modeOption) => {
             const checked = sliderConfig.preference === modeOption.id;

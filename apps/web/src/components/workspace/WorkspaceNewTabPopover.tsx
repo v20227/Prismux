@@ -58,6 +58,7 @@ export interface WorkspaceNewTabPopoverProps {
   readonly onActivateOpenTab: (paneId: string, tabId: string) => void;
   readonly onOpenHistoryThread: (thread: QuickLaunchHistoryThread, targetPaneId: string) => void;
   readonly onLaunchAgent: (agent: QuickLaunchAgentOption, targetPaneId: string) => void;
+  readonly onLaunchAgentCli?: (agent: QuickLaunchAgentOption, targetPaneId: string) => void;
   readonly onLaunchAgentInSplit?: (agent: QuickLaunchAgentOption, fromPaneId: string) => void;
   readonly onRunQuickTool: (toolId: QuickLaunchToolId, targetPaneId: string) => void;
   readonly onOpenUrl: (url: string, targetPaneId: string) => void;
@@ -212,6 +213,7 @@ export const WorkspaceNewTabPopover = memo(function WorkspaceNewTabPopover(
     onActivateOpenTab,
     onOpenHistoryThread,
     onLaunchAgent,
+    onLaunchAgentCli,
     onLaunchAgentInSplit,
     onRunQuickTool,
     onOpenUrl,
@@ -795,6 +797,26 @@ export const WorkspaceNewTabPopover = memo(function WorkspaceNewTabPopover(
                     <span className="truncate">新建 {activeSubmenuAgent.displayName} 对话</span>
                   </button>
 
+                  {onLaunchAgentCli ? (
+                    <button
+                      type="button"
+                      data-workspace-agent-submenu-cli={activeSubmenuAgent.brandId}
+                      onClick={() => {
+                        onLaunchAgentCli(activeSubmenuAgent, paneId);
+                        closePopover();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.1]"
+                    >
+                      <TerminalIcon
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                      <span className="truncate">
+                        新建 {activeSubmenuAgent.displayName} CLI 模式会话
+                      </span>
+                    </button>
+                  ) : null}
+
                   {onLaunchAgentInSplit ? (
                     <button
                       type="button"
@@ -803,7 +825,7 @@ export const WorkspaceNewTabPopover = memo(function WorkspaceNewTabPopover(
                         onLaunchAgentInSplit(activeSubmenuAgent, paneId);
                         closePopover();
                       }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.1]"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.1]"
                     >
                       <Columns2Icon
                         className="size-3.5 shrink-0 text-muted-foreground"
@@ -831,7 +853,7 @@ export const WorkspaceNewTabPopover = memo(function WorkspaceNewTabPopover(
                         onOpenHistoryThread(thread, paneId);
                         closePopover();
                       }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.1]"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.1]"
                     >
                       <MessageSquareIcon
                         className="size-3.5 shrink-0 text-muted-foreground"

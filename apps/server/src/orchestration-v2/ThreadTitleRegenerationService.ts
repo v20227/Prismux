@@ -7,8 +7,10 @@ import {
   type MessageId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
+  parseTextGenerationBlockReason,
   type RunId,
   type ServerSettingsError,
+  type TextGenerationBlockReason,
   TextGenerationError,
   type ThreadId,
 } from "@prismux/core-contracts";
@@ -23,7 +25,6 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { ANTIGRAVITY_WAIVER_REQUIRED_DETAIL } from "../textGeneration/AntigravityTextGeneration.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -54,12 +55,29 @@ export class ThreadTitleRegenerationService extends Context.Service<
 
 type Outcome =
   | { readonly status: "renamed"; readonly title: string }
-  | { readonly status: "unchanged" }
-  | { readonly status: "failed"; readonly message: string };
+  | { readonly status: "unchanged"; readonly blockedReason?: TextGenerationBlockReason | undefined }
+  | {
+      readonly status: "failed";
+      readonly message: string;
+      readonly blockedReason?: TextGenerationBlockReason | undefined;
+    };
 
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
 const isTextGenerationError = Schema.is(TextGenerationError);
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
+
+function extractBlockedReasonFromError(error: unknown): TextGenerationBlockReason | undefined {
+  if (!isTextGenerationError(error)) return undefined;
+  return parseTextGenerationBlockReason(error.detail) ?? undefined;
+}
+
+function isDeterministicTitleBlockError(error: unknown): boolean {
+  return extractBlockedReasonFromError(error) !== undefined;
+}
+
+function failureBlockedReason(cause: Cause.Cause<unknown>): TextGenerationBlockReason | undefined {
+  return extractBlockedReasonFromError(Cause.squash(cause));
+}
 
 function failureMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
@@ -101,9 +119,19 @@ const make = Effect.gen(function* () {
               outcome: {
                 status: input.outcome.status,
                 ...(input.outcome.status === "failed" ? { message: input.outcome.message } : {}),
+                ...(input.outcome.status !== "renamed" && input.outcome.blockedReason !== undefined
+                  ? { blockedReason: input.outcome.blockedReason }
+                  : {}),
               },
             }
-          : {}),
+          : input.outcome.status === "unchanged" && input.outcome.blockedReason !== undefined
+            ? {
+                outcome: {
+                  status: "unchanged" as const,
+                  blockedReason: input.outcome.blockedReason,
+                },
+              }
+            : {}),
       })
       .pipe(Effect.asVoid);
 
@@ -236,36 +264,56 @@ const make = Effect.gen(function* () {
           projectId: projection.thread.projectId,
         })
         .pipe(
+          Effect.map((generated) => ({
+            title: generated.title,
+            blockedReason: undefined as TextGenerationBlockReason | undefined,
+          })),
           Effect.catchIf(
             (error) =>
               input.kind.type === "initial" &&
               standaloneModelSelection === null &&
-              isTextGenerationError(error) &&
-              error.detail.includes(ANTIGRAVITY_WAIVER_REQUIRED_DETAIL),
-            // 未配置独立文本生成器且当前会话为未签署 Switch A 的 Antigravity 时：
-            // 初始标题安静保留种子标题（不阻塞聊天、不跨代理偷调 Codex）。
-            () => Effect.succeed({ title: "New thread" }),
+              isDeterministicTitleBlockError(error),
+            // 未配置独立文本生成器且当前会话模型命中确定性拦截（如未签 Switch A / AGY 全局 hooks & MCP /
+            // Google 个人订阅 / Pi 扩展模型）：初始标题静默保留种子标题并透传结构化 blockedReason 供前端温和引导。
+            (error) =>
+              Effect.succeed({
+                title: "New thread",
+                blockedReason: extractBlockedReasonFromError(error),
+              }),
           ),
         );
       const generatedTitle = result.title.trim();
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
-        ? { status: "unchanged" as const }
+        ? {
+            status: "unchanged" as const,
+            ...(result.blockedReason !== undefined ? { blockedReason: result.blockedReason } : {}),
+          }
         : { status: "renamed" as const, title: result.title };
     }).pipe(
       Effect.retry({
         times: input.kind.type === "initial" ? 2 : 0,
         schedule: Schedule.exponential("2 seconds"),
+        while: (error) => !isDeterministicTitleBlockError(error),
       }),
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.interrupt
-          : Effect.logWarning("Thread title generation failed", {
-              threadId: input.threadId,
-              requestId: input.requestId,
-              cause,
-            }).pipe(Effect.as({ status: "failed" as const, message: failureMessage(cause) })),
-      ),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.interrupt;
+        }
+        const blockedReason = failureBlockedReason(cause);
+        return Effect.logWarning("Thread title generation failed", {
+          threadId: input.threadId,
+          requestId: input.requestId,
+          ...(blockedReason ? { blockedReason } : {}),
+          cause,
+        }).pipe(
+          Effect.as({
+            status: "failed" as const,
+            message: failureMessage(cause),
+            ...(blockedReason !== undefined ? { blockedReason } : {}),
+          }),
+        );
+      }),
     );
 
     if (outcome.status === "stale") {

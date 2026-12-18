@@ -301,3 +301,38 @@ it.effect("inherited history stops at a missing fork ancestor", () =>
     assert.deepEqual(items, []);
   }),
 );
+
+it.effect("embeds thread workspace & Git checkpoint context into provider handoff", () =>
+  Effect.gen(function* () {
+    const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const now = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+    const handoff = yield* service.prepareProviderHandoff({
+      threadId: ThreadId.make("thread:git-handoff"),
+      targetRunId: RunId.make("run:switch"),
+      transferId: ContextTransferId.make("transfer:git-handoff"),
+      fromProviderThreadIds: [ProviderThreadId.make("pt:agy")],
+      toProviderThreadId: ProviderThreadId.make("pt:codex"),
+      fromProviderInstanceId: ProviderInstanceId.make("antigravity"),
+      toProviderInstanceId: ProviderInstanceId.make("codex"),
+      coveredRunOrdinals: { from: 1, to: 4 },
+      strategy: "full_thread_summary",
+      items: [importedItem({ role: "user", id: "git-1", text: "Continue work on PR", ordinal: 1 })],
+      workspaceGitContext: ContextHandoffService.summarizeHandoffWorkspaceGitContext({
+        branch: "feat/multi-agent",
+        worktreePath: "/repo/wt-1",
+        checkpoints: [
+          {
+            files: [{ path: "src/app.ts", kind: "modified", additions: 400, deletions: 50 }],
+            filesTotal: { count: 14, additions: 10_500, deletions: 420 },
+          },
+        ],
+        turnItems: [],
+      }),
+      createdAt: now,
+    });
+    assert.include(handoff.history?.coverage ?? "", "branch=feat/multi-agent");
+    assert.include(handoff.history?.coverage ?? "", "worktree=/repo/wt-1");
+    assert.include(handoff.history?.coverage ?? "", "+10500 / -420");
+    assert.include(handoff.summaryText, "branch=feat/multi-agent");
+  }).pipe(Effect.provide(layerTest)),
+);

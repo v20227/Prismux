@@ -124,6 +124,27 @@ function describeRuntimeIsolation(
       dataLocation: `WSL2 内 ${neronetLinuxDir}/data（QQbot 隔离运行态）；Prismux 插件配置/表情包/扩展在宿主机 ${baseDataDir}`,
     };
   }
+  if (activeMode === "linux-native") {
+    const linuxNativeDir = "~/.prismux-qq-linux/neronet";
+    return {
+      modeLabel: "原生 Linux 无头托管运行（Xvfb + NeroNet）",
+      isWsl: false,
+      wslDistro: "",
+      wsUrl,
+      neronetLocation: linuxNativeDir,
+      dataLocation: `${linuxNativeDir}/data（Linux 无头隔离运行态）；Prismux 插件扩展目录：${baseDataDir}`,
+    };
+  }
+  if (activeMode === "external-onebot") {
+    return {
+      modeLabel: "外部 OneBot v11 直连模式（全平台通用）",
+      isWsl: false,
+      wslDistro: "",
+      wsUrl,
+      neronetLocation: "外部 NapCatQQ / Lagrange.Core 服务",
+      dataLocation: `外部 OneBot v11 端点 ${wsUrl}；Prismux 插件扩展目录：${baseDataDir}`,
+    };
+  }
   if (activeMode === "win-isolated") {
     return {
       modeLabel: "Windows 便携隔离模式（独立运行数据目录，不污染日常 QQ）",

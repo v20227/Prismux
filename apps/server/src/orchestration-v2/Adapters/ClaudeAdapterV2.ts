@@ -70,6 +70,10 @@ import {
 import { isWorkspaceImagePreviewPath } from "@prismux/core-shared/filePreview";
 import { pastedUrl } from "@prismux/core-shared/oauthCallback";
 import {
+  parseLeadingPlanCommand,
+  stripLeadingPlanCommandForProvider,
+} from "@prismux/provider-core/server/proposedPlanExtraction";
+import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
   claudeModelLedger,
@@ -149,6 +153,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
+  type ThreadTokenUsageSnapshot,
   OrchestrationV2ProviderGoal,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PlanStep,
@@ -4961,6 +4966,7 @@ interface ActiveClaudeTurnContext {
   readonly cumulativeStepUsageByMessageId: Map<string, ClaudeCumulativeTurnTotals>;
   readonly stepTiming: TurnStepTimingTracker;
   compactionTokens: number | undefined;
+  latestContextUsage: ThreadTokenUsageSnapshot | null | undefined;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
   // A successful status can precede the boundary that supplies its token counts.
   compaction: Extract<OrchestrationV2TurnItem, { type: "compaction" }> | null;
@@ -6363,6 +6369,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   context.stepTiming.summarize(),
                   cumulativeTotals,
                 );
+          context.latestContextUsage = {
+            usedTokens: tokenUsage.usedTokens,
+            ...(tokenUsage.maxTokens == null ? {} : { maxTokens: tokenUsage.maxTokens }),
+            ...(tokenUsage.autoCompactThreshold == null
+              ? {}
+              : { autoCompactThreshold: tokenUsage.autoCompactThreshold }),
+          };
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver: CLAUDE_PROVIDER,
@@ -9853,6 +9866,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 const providerThread: OrchestrationV2ProviderThread = {
                   ...input.context.input.providerThread,
                   providerSessionId: session.id,
+                  ...(input.context.latestContextUsage === undefined
+                    ? {}
+                    : { contextUsage: input.context.latestContextUsage }),
                   ...(clearConversationHead ? { nativeConversationHeadRef: null } : {}),
                   ...(nativeThreadId !== null && goalsByNativeThread.has(nativeThreadId)
                     ? { goal: goalsByNativeThread.get(nativeThreadId) ?? null }
@@ -11397,7 +11413,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? Math.round(postTokens)
                 : undefined;
             context.compactionTokens = afterTokenCount;
-            if (afterTokenCount !== undefined) yield* emitContextUsage(context, afterTokenCount);
+            if (afterTokenCount !== undefined) {
+              yield* emitContextUsage(context, afterTokenCount);
+            } else {
+              context.latestContextUsage = null;
+              const clearedProviderThread: OrchestrationV2ProviderThread = {
+                ...context.input.providerThread,
+                providerSessionId: session.id,
+                contextUsage: null,
+                updatedAt: now,
+              };
+              yield* rememberProviderThread(clearedProviderThread);
+              yield* emitProviderEvent({
+                type: "provider_thread.updated",
+                driver: CLAUDE_PROVIDER,
+                providerThread: clearedProviderThread,
+              });
+            }
             yield* emitProviderEvent({
               type: "turn_item.updated",
               driver: CLAUDE_PROVIDER,
@@ -13784,8 +13816,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               pdfBudgets.get(nativeThreadId)!,
               persistAttachmentBudget(nativeThreadId),
             );
+            const effectiveMessageText =
+              turnInput.runtimePolicy.interactionMode === "plan" &&
+              turnInput.inlineContextLength === undefined &&
+              parseLeadingPlanCommand(turnInput.message.text).matched
+                ? stripLeadingPlanCommandForProvider(turnInput.message.text)
+                : turnInput.message.text;
             const promptText = applyClaudePromptEffortPrefix(
-              turnInput.message.text,
+              effectiveMessageText,
               compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
             );
             const appContext = turnInput.appContext ?? [];
@@ -13876,6 +13914,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               cumulativeStepUsageByMessageId: new Map(),
               stepTiming: createTurnStepTimingTracker(),
               compactionTokens: undefined,
+              latestContextUsage: undefined,
               toolCalls: new Map(),
               compaction: null,
               ignoredTaskIds: new Set(),
@@ -14378,9 +14417,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 existing.openedPermissionMode === currentTurn.queryPolicy.permissionMode)
                 ? steerSelection
                 : undefined;
+            const effectiveSteerText =
+              currentTurn.input.runtimePolicy.interactionMode === "plan" &&
+              parseLeadingPlanCommand(turnInput.message.text).matched
+                ? stripLeadingPlanCommandForProvider(turnInput.message.text)
+                : turnInput.message.text;
             const steerMessage = yield* makeClaudeUserMessageWithAttachments({
               text: applyClaudePromptEffortPrefix(
-                turnInput.message.text,
+                effectiveSteerText,
                 (
                   liveSteerSelection ??
                   compileClaudeModelSelection(currentTurn.input.modelSelection, modelCatalog)

@@ -64,3 +64,22 @@ describe("toOpenCodeFileParts", () => {
     NodeAssert.deepEqual(parts, []);
   });
 });
+
+describe("matchOpenCodeSlashCommand", () => {
+  it("matches advertised commands case-insensitively while forwarding canonical command name", () => {
+    const commands = [
+      { name: "review", description: "Review changes" },
+      { name: "SyncDocs", description: "Sync docs" },
+    ];
+    NodeAssert.deepEqual(
+      OpenCodeRuntime.matchOpenCodeSlashCommand("/REVIEW --base main", commands),
+      { name: "review", arguments: "--base main" },
+    );
+    NodeAssert.deepEqual(
+      OpenCodeRuntime.matchOpenCodeSlashCommand("/syncdocs   README.md", commands),
+      { name: "SyncDocs", arguments: "README.md" },
+    );
+    NodeAssert.equal(OpenCodeRuntime.matchOpenCodeSlashCommand("/unknown arg", commands), null);
+    NodeAssert.equal(OpenCodeRuntime.matchOpenCodeSlashCommand("hello /review", commands), null);
+  });
+});

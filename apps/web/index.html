@@ -957,6 +957,11 @@
         }
       }
 
+      .pmx-sig-svg[data-pmx-sig-ink-state="paused"] path {
+        opacity: 0;
+        animation-play-state: paused !important;
+      }
+
       #pmx-boot-splash[data-splash-mode="minimal"] .pmx-sig-smoke,
       html:not([data-pmx-cinematic-boot-splash="1"])
         #pmx-boot-splash:not([data-pmx-boot-preview="true"]):not([data-splash-mode="cinematic"])
@@ -2726,9 +2731,6 @@
           window.__pmxCinematicBootSplash = false;
           window.__pmxSkipBootSplash = true;
           window.__pmxBootSplashMode = "minimal";
-          const coldStartTs = nowMs();
-          window.__pmxBootSplashStartedAt = coldStartTs;
-          window.__pmxSigBootStartedAt = coldStartTs;
           if (splash.dataset) splash.dataset.splashMode = "minimal";
           if (document.documentElement?.dataset) {
             document.documentElement.dataset.pmxSplashMode = "minimal";
@@ -2761,13 +2763,16 @@
             }
           }
 
-          // 冷启动 0ms 即刻启动轻量钢笔落笔器，待 React 挂载后由 prismuxSignatureIntro 无缝接管烟雾与左上角汇聚
+          // 冷启动准备 94 段钢笔笔画并在窗口可见后的首个绘制帧正式起笔，杜绝 Electron ready-to-show 前前半段文字缺失
           const reducedInit =
             typeof window.matchMedia === "function" &&
             window.matchMedia("(prefers-reduced-motion: reduce)").matches;
           const sigSvg = splash.querySelector('[data-pmx-sig-svg="true"]');
           let coldStopped = false;
           let coldSkipTimer = 0;
+          let coldStartRaf1 = 0;
+          let coldStartRaf2 = 0;
+          let coldStartVisListener = null;
 
           if (sigSvg) {
             const evalC = (p0, c1, c2, p1, t) => {
@@ -3093,12 +3098,15 @@
                 slices: 4,
               },
             ];
-            const writeScale = 1.62 / 2.75;
+            const writeScale = 1.35 / 2.75;
             const coldGeoFrames = [];
             const coldFrag =
               typeof document.createDocumentFragment === "function"
                 ? document.createDocumentFragment()
                 : null;
+            if (!reducedInit && sigSvg.dataset) {
+              sigSvg.dataset.pmxSigInkState = "paused";
+            }
             for (const sp of SPECS) {
               const pts = sampleS(sp.segs);
               for (let k = 0; k < sp.slices; k++) {
@@ -3132,11 +3140,65 @@
             if (coldFrag) {
               sigSvg.appendChild(coldFrag);
             }
+            const beginColdInkPlayback = () => {
+              if (coldStopped) return;
+              if (sigSvg.dataset) {
+                sigSvg.dataset.pmxSigInkState = "playing";
+              }
+              const startedAt = nowMs();
+              window.__pmxBootSplashStartedAt = startedAt;
+              window.__pmxSigBootStartedAt = startedAt;
+            };
+            const scheduleColdInkStart = () => {
+              if (coldStopped) return;
+              if (typeof requestAnimationFrame === "function") {
+                coldStartRaf1 = requestAnimationFrame(() => {
+                  coldStartRaf1 = 0;
+                  if (coldStopped) return;
+                  coldStartRaf2 = requestAnimationFrame(() => {
+                    coldStartRaf2 = 0;
+                    beginColdInkPlayback();
+                  });
+                });
+              } else {
+                beginColdInkPlayback();
+              }
+            };
+            if (reducedInit) {
+              const startedAt = nowMs();
+              window.__pmxBootSplashStartedAt = startedAt;
+              window.__pmxSigBootStartedAt = startedAt;
+            } else if (
+              document.visibilityState === "hidden" &&
+              typeof document.addEventListener === "function"
+            ) {
+              coldStartVisListener = () => {
+                if (document.visibilityState === "hidden") return;
+                document.removeEventListener("visibilitychange", coldStartVisListener);
+                coldStartVisListener = null;
+                scheduleColdInkStart();
+              };
+              document.addEventListener("visibilitychange", coldStartVisListener);
+            } else {
+              scheduleColdInkStart();
+            }
           }
 
           const stopColdWriter = () => {
             if (coldStopped) return;
             coldStopped = true;
+            if (coldStartRaf1 && typeof cancelAnimationFrame === "function") {
+              cancelAnimationFrame(coldStartRaf1);
+              coldStartRaf1 = 0;
+            }
+            if (coldStartRaf2 && typeof cancelAnimationFrame === "function") {
+              cancelAnimationFrame(coldStartRaf2);
+              coldStartRaf2 = 0;
+            }
+            if (coldStartVisListener && typeof document.removeEventListener === "function") {
+              document.removeEventListener("visibilitychange", coldStartVisListener);
+              coldStartVisListener = null;
+            }
             if (coldSkipTimer && typeof clearTimeout === "function") {
               clearTimeout(coldSkipTimer);
               coldSkipTimer = 0;

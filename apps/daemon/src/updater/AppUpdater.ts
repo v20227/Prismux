@@ -28,6 +28,7 @@ import {
   NETWORK_ROUTE_PREFERENCES,
   PLUGIN_REGISTRY_IDS,
   UPDATE_ENDPOINTS,
+  UPDATE_POLICY_SCHEMA_VERSION,
   type NetworkRoutePreference,
   type SourceEndpointProbe,
   type SourceProbeReport,
@@ -394,6 +395,10 @@ export interface AppUpdaterOptions {
   autoCheckIntervalMs?: number;
   /** Injectable timers for deterministic tests. */
   timers?: AppUpdaterTimerApi;
+  /** Optional target OS override for cross-platform tests (defaults to `process.platform`). */
+  platform?: NodeJS.Platform;
+  /** Optional target CPU arch override for cross-platform tests (defaults to `process.arch`). */
+  arch?: string;
   /**
    * Test-only opt-in allowing `http://127.0.0.1` / `http://localhost` updater endpoints
    * and loopback `customGhProxyPrefix`. Must NEVER be enabled in production.
@@ -821,34 +826,101 @@ function extractAssetName(asset: RawReleaseAsset, downloadUrl: string): string {
   return "";
 }
 
-function classifyPackageAssetKind(
+function assetMatchesTargetArch(lowerName: string, targetArch: string): boolean {
+  const normalizedArch = targetArch.trim().toLowerCase();
+  const isArm64 = normalizedArch === "arm64" || normalizedArch === "aarch64";
+  const isX64 =
+    normalizedArch === "x64" || normalizedArch === "amd64" || normalizedArch === "x86_64";
+  if (lowerName.includes("universal")) {
+    return true;
+  }
+  const hasArmTag = /(?:^|[-_.])(arm64|aarch64)(?:[-_.]|$)/.test(lowerName);
+  const hasX64Tag = /(?:^|[-_.])(x64|amd64|x86_64)(?:[-_.]|$)/.test(lowerName);
+  if (!hasArmTag && !hasX64Tag) {
+    return true;
+  }
+  if (isArm64) return hasArmTag;
+  if (isX64) return hasX64Tag;
+  return true;
+}
+
+export function classifyPackageAssetKind(
   assetName: string,
   version: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+  targetArch: string = process.arch,
 ): Exclude<UpdatePackageKind, "split-7z-exe"> | null {
   const lower = assetName.toLowerCase();
   if (
     lower.endsWith(".sha256") ||
     lower.endsWith(".sig") ||
     lower.endsWith(".asc") ||
+    lower.endsWith(".blockmap") ||
+    lower.endsWith(".wb-plugin") ||
     SPLIT_7Z_EXE_RE.test(assetName)
   ) {
     return null;
   }
-  const portableExact = `prismux-portable-${version.toLowerCase()}-win-x64.zip`;
-  const setupExact = `prismux-setup-${version.toLowerCase()}.exe`;
+
+  if (targetPlatform === "darwin") {
+    if (lower.includes("-win-") || lower.includes("-linux-")) {
+      return null;
+    }
+    if (lower.endsWith(".dmg") && assetMatchesTargetArch(lower, targetArch)) {
+      return "mac-dmg";
+    }
+    if (
+      lower.endsWith(".zip") &&
+      (lower.includes("mac") ||
+        lower.includes("darwin") ||
+        lower.includes("arm64") ||
+        lower.includes("universal")) &&
+      !lower.includes("portable") &&
+      assetMatchesTargetArch(lower, targetArch)
+    ) {
+      return "mac-zip";
+    }
+    return null;
+  }
+
+  if (targetPlatform === "linux") {
+    if (lower.includes("-win-") || lower.includes("-mac-") || lower.includes("-darwin-")) {
+      return null;
+    }
+    if (lower.endsWith(".appimage") && assetMatchesTargetArch(lower, targetArch)) {
+      return "linux-appimage";
+    }
+    if (lower.endsWith(".deb") && assetMatchesTargetArch(lower, targetArch)) {
+      return "linux-deb";
+    }
+    return null;
+  }
+
+  if (lower.includes("-mac-") || lower.includes("-darwin-") || lower.includes("-linux-")) {
+    return null;
+  }
+
+  const lowerVersion = version.toLowerCase();
+  const portableExact = `prismux-portable-${lowerVersion}-win-x64.zip`;
+  const unifiedWinPrefix = `prismux-${lowerVersion}-win-`;
+  const legacySetupExact = `prismux-setup-${lowerVersion}.exe`;
 
   if (
     lower === portableExact ||
     (lower.startsWith("prismux-portable-") && lower.endsWith("-win-x64.zip")) ||
     (lower.includes("portable") && lower.endsWith(".zip"))
   ) {
-    return "portable-zip";
+    return assetMatchesTargetArch(lower, targetArch) ? "portable-zip" : null;
   }
 
   if (
-    lower === setupExact ||
-    (lower.startsWith("prismux-setup-") && lower.endsWith(".exe")) ||
-    (lower.includes("setup") && lower.endsWith(".exe"))
+    lower.endsWith(".exe") &&
+    assetMatchesTargetArch(lower, targetArch) &&
+    (lower.startsWith(unifiedWinPrefix) ||
+      (lower.startsWith("prismux-") && lower.includes("-win-")) ||
+      lower === legacySetupExact ||
+      lower.startsWith("prismux-setup-") ||
+      lower.includes("setup"))
   ) {
     return "setup-exe";
   }
@@ -2126,6 +2198,8 @@ export class AppUpdater {
   private readonly autoCheckIntervalMs: number;
   private readonly timers: AppUpdaterTimerApi;
   private readonly allowInsecureLoopbackForTesting: boolean;
+  private readonly targetPlatform: NodeJS.Platform;
+  private readonly targetArch: string;
 
   private policy: UpdatePolicyConfig;
   private checking = false;
@@ -2179,6 +2253,8 @@ export class AppUpdater {
       clearInterval,
     };
     this.allowInsecureLoopbackForTesting = options.allowInsecureLoopbackForTesting === true;
+    this.targetPlatform = options.platform ?? process.platform;
+    this.targetArch = options.arch ?? process.arch;
 
     this.endpoints = {
       githubOwner: options.endpoints?.githubOwner ?? UPDATE_ENDPOINTS.githubOwner,
@@ -2200,11 +2276,32 @@ export class AppUpdater {
     };
 
     const persisted = this.loadPersistedPolicy();
+    const shouldMigrateLegacyPrereleaseDefault =
+      persisted !== null &&
+      (typeof persisted.policySchemaVersion !== "number" ||
+        persisted.policySchemaVersion < UPDATE_POLICY_SCHEMA_VERSION);
+    const migratedPersisted: UpdatePolicyPatch =
+      persisted === null
+        ? {}
+        : shouldMigrateLegacyPrereleaseDefault
+          ? {
+              ...persisted,
+              includePrerelease: false,
+              policySchemaVersion: UPDATE_POLICY_SCHEMA_VERSION,
+            }
+          : persisted;
     this.policy = this.validatePolicy({
       ...DEFAULT_UPDATE_POLICY,
-      ...(persisted ?? {}),
+      ...migratedPersisted,
       ...(options.initialPolicy ?? {}),
+      policySchemaVersion: UPDATE_POLICY_SCHEMA_VERSION,
     });
+    if (
+      shouldMigrateLegacyPrereleaseDefault &&
+      options.initialPolicy?.includePrerelease === undefined
+    ) {
+      this.savePersistedPolicy(this.policy);
+    }
   }
 
   getDownloadsDir(): string {
@@ -3296,6 +3393,7 @@ export class AppUpdater {
       timeoutMs: Math.round(raw.timeoutMs),
       autoCheckEnabled,
       pluginAutoUpgradeEnabled,
+      policySchemaVersion: UPDATE_POLICY_SCHEMA_VERSION,
     };
   }
 
@@ -3544,7 +3642,7 @@ export class AppUpdater {
     this.appendProgressLog(
       "info",
       "check",
-      `正在从 ${source === "gitee" ? "Gitee" : "GitHub"} 检查新版本（通道：${includePrerelease ? "Preview/RC" : "Stable"}）…`,
+      `正在从 ${source === "gitee" ? "Gitee" : "GitHub"} 检查新版本（通道：${includePrerelease ? "先行版" : "正式版"}）…`,
       { emit: true },
     );
     try {
@@ -3913,9 +4011,14 @@ export class AppUpdater {
 
     const resolvedAssets: UpdateAssetInfo[] = [];
 
-    // 1. Standard single-file assets (.exe / portable .zip)
+    // 1. Standard single-file assets (platform + arch matched)
     for (const rawAsset of release.rawAssets) {
-      const kind = classifyPackageAssetKind(rawAsset.name, release.version);
+      const kind = classifyPackageAssetKind(
+        rawAsset.name,
+        release.version,
+        this.targetPlatform,
+        this.targetArch,
+      );
       if (kind === null) {
         continue;
       }
@@ -3941,7 +4044,7 @@ export class AppUpdater {
       });
     }
 
-    // 2. Gitee split-7z multi-volume archives: `<name>.exe.7z.001..N`
+    // 2. Gitee split-7z multi-volume archives: `<name>.exe.7z.001..N` (Windows only)
     const splitGroups = new Map<
       string,
       {
@@ -3955,28 +4058,30 @@ export class AppUpdater {
       }
     >();
 
-    for (const rawAsset of release.rawAssets) {
-      const match = SPLIT_7Z_EXE_RE.exec(rawAsset.name);
-      if (match === null) {
-        continue;
+    if (this.targetPlatform === "win32") {
+      for (const rawAsset of release.rawAssets) {
+        const match = SPLIT_7Z_EXE_RE.exec(rawAsset.name);
+        if (match === null) {
+          continue;
+        }
+        const expectedExeName = match[1]!;
+        const partIndex = Number.parseInt(match[2]!, 10);
+        if (!Number.isInteger(partIndex) || partIndex < 1) {
+          continue;
+        }
+        const key = expectedExeName.toLowerCase();
+        let group = splitGroups.get(key);
+        if (group === undefined) {
+          group = { expectedExeName, entries: [] };
+          splitGroups.set(key, group);
+        }
+        group.entries.push({
+          index: partIndex,
+          name: rawAsset.name,
+          downloadUrl: rawAsset.downloadUrl,
+          sizeBytes: rawAsset.sizeBytes,
+        });
       }
-      const expectedExeName = match[1]!;
-      const partIndex = Number.parseInt(match[2]!, 10);
-      if (!Number.isInteger(partIndex) || partIndex < 1) {
-        continue;
-      }
-      const key = expectedExeName.toLowerCase();
-      let group = splitGroups.get(key);
-      if (group === undefined) {
-        group = { expectedExeName, entries: [] };
-        splitGroups.set(key, group);
-      }
-      group.entries.push({
-        index: partIndex,
-        name: rawAsset.name,
-        downloadUrl: rawAsset.downloadUrl,
-        sizeBytes: rawAsset.sizeBytes,
-      });
     }
 
     for (const group of splitGroups.values()) {
@@ -4055,9 +4160,14 @@ export class AppUpdater {
     if (assets.length === 0) {
       return null;
     }
-    const order: UpdatePackageKind[] = this.portableMode
-      ? ["portable-zip", "setup-exe", "split-7z-exe"]
-      : ["setup-exe", "split-7z-exe", "portable-zip"];
+    const order: UpdatePackageKind[] =
+      this.targetPlatform === "darwin"
+        ? ["mac-dmg", "mac-zip"]
+        : this.targetPlatform === "linux"
+          ? ["linux-appimage", "linux-deb"]
+          : this.portableMode
+            ? ["portable-zip", "setup-exe", "split-7z-exe"]
+            : ["setup-exe", "split-7z-exe", "portable-zip"];
 
     for (const kind of order) {
       const matched = assets.find((item) => item.kind === kind);

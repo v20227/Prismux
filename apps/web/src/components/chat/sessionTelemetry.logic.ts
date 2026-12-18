@@ -235,6 +235,8 @@ export interface SessionTelemetryDetailSnapshot {
   readonly latestSampledModelId: string | null;
   readonly latestSampledModelDisplayName: string | null;
   readonly compactionCount: number;
+  readonly latestCompletedCompactionKey?: string | null | undefined;
+  readonly hasPostCompactionContextReset?: boolean | undefined;
   readonly contextBreakdown: SessionContextBreakdown;
   readonly updatedAt: number;
 }
@@ -284,6 +286,7 @@ export interface ResolvedTelemetryDisplay {
   readonly distinctSampledModelCount: number;
   readonly hasMultipleSampledModels: boolean;
   readonly compactionCount: number;
+  readonly latestCompletedCompactionKey: string | null;
   readonly contextBreakdown: SessionContextBreakdown;
 }
 
@@ -3514,6 +3517,35 @@ export function deriveSessionTelemetryDetail(
     providerCategories: input.contextBreakdownCategories,
   });
 
+  const activeProviderThreadId = serverProjection?.thread?.activeProviderThreadId ?? null;
+  const projectionTurnItems =
+    serverProjection?.turnItems ??
+    serverProjection?.visibleTurnItems?.map((entry) => entry.item) ??
+    [];
+  let latestCompletedCompactionId: string | null = null;
+  for (let index = projectionTurnItems.length - 1; index >= 0; index -= 1) {
+    const item = projectionTurnItems[index];
+    if (
+      item &&
+      item.type === "compaction" &&
+      item.status === "completed" &&
+      (activeProviderThreadId === null ||
+        item.providerThreadId == null ||
+        item.providerThreadId === activeProviderThreadId)
+    ) {
+      latestCompletedCompactionId = String(item.id);
+      break;
+    }
+  }
+  const latestCompletedCompactionKey =
+    latestCompletedCompactionId !== null
+      ? `${threadId}:${latestCompletedCompactionId}`
+      : contextBreakdown.compactionCount > 0
+        ? `${threadId}:count:${contextBreakdown.compactionCount}`
+        : null;
+  const hasPostCompactionContextReset =
+    latestCompletedCompactionKey !== null && activeContextWindow === null;
+
   return {
     threadId,
     rounds,
@@ -3552,6 +3584,8 @@ export function deriveSessionTelemetryDetail(
     latestSampledModelId,
     latestSampledModelDisplayName,
     compactionCount: contextBreakdown.compactionCount,
+    latestCompletedCompactionKey,
+    hasPostCompactionContextReset,
     contextBreakdown,
     updatedAt: now,
   };
@@ -3790,7 +3824,11 @@ export function resolveSessionTelemetryDisplay(
     typeof live?.contextPercent === "number" && Number.isFinite(live.contextPercent)
       ? Math.max(0, Math.min(100, live.contextPercent))
       : null;
-  const contextPercent = resolvedWindow.usedPercent ?? clampedLiveContextPercent;
+  // After a completed compaction without post-compaction token counts (`activeContextWindow === null`),
+  // never resurrect stale pre-compaction `live.contextPercent` from the telemetry store.
+  const contextPercent =
+    resolvedWindow.usedPercent ??
+    (detail?.hasPostCompactionContextReset === true ? null : clampedLiveContextPercent);
 
   // Choose authoritative current-session token source (detail > threadLogs > live > contextWindow).
   // Authoritative `detail` (derived from `serverProjection.providerTurns`) MUST NOT be overridden
@@ -4046,6 +4084,7 @@ export function resolveSessionTelemetryDisplay(
     distinctSampledModelCount: distinctSampledModelSet.size,
     hasMultipleSampledModels: distinctSampledModelSet.size >= 2,
     compactionCount: contextBreakdown.compactionCount,
+    latestCompletedCompactionKey: detail?.latestCompletedCompactionKey ?? null,
     contextBreakdown,
   };
 }

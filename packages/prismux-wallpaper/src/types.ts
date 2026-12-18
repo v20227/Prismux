@@ -23,7 +23,7 @@ export type BuiltinScenePresetId =
   | "midnight-abyss"
   | "liquid-silk"
   | "cyber-twilight";
-export type QuickPanelTabId = "wallpaper" | "appearance" | "playback";
+export type QuickPanelTabId = "wallpaper" | "appearance" | "playback" | "extensions";
 export type QuickPanelViewMode = "cards" | "list";
 export type WallpaperSettingsTabId = "library" | "appearance" | "playback" | "rotation" | "system";
 export type RenderSurface = "sidebar" | "settings";
@@ -327,10 +327,6 @@ export interface GlassPresetsRenderContext {
 }
 
 export interface InlineAppearanceRenderContext {
-  /** Returns to the wallpaper library / playback view inside the right sidebar without route navigation. */
-  onBack: () => void;
-  /** Optional secondary shortcut to open the full /settings/appearance page. */
-  onOpenFullSettings?: () => void;
   /** True when mounted inside the compact right-sidebar panel (320-420px). */
   compact: boolean;
 }
@@ -345,6 +341,8 @@ export interface AppearanceBridge {
   renderGlassPresets?: (ctx: GlassPresetsRenderContext) => ReactNode;
   /** Renders the live in-place Appearance & Liquid Glass studio inside WallpaperQuickPanel. */
   renderInlineAppearance?: (ctx: InlineAppearanceRenderContext) => ReactNode;
+  /** Renders the compact Extensions panel (Seasonal, Pet, Thinking GIF) inside WallpaperQuickPanel. */
+  renderInlineExtensions?: (ctx: InlineAppearanceRenderContext) => ReactNode;
 }
 
 export interface WallpaperHostAdapter {
@@ -357,7 +355,7 @@ export interface WallpaperHostAdapter {
   pickLocalFiles?: () => Promise<WallpaperItem[]>;
   refreshSteamLibrary?: (steamRootOverride?: string) => Promise<WallpaperInventoryResult>;
   selectDirectory?: (kind: "steam" | "custom", currentPath?: string) => Promise<string | null>;
-  openSettingsSection?: (section: WallpaperSettingsTabId | "") => void;
+  openSettingsSection?: (section: WallpaperSettingsTabId | "extensions" | "") => void;
   querySystemFonts?: (forceRefresh?: boolean) => Promise<SystemFontsResult>;
   loadUserProperties?: (wallpaper: WallpaperItem) => Promise<UserPropDef[]>;
   saveSettings?: (settings: WallpaperSettingsState) => Promise<void> | void;

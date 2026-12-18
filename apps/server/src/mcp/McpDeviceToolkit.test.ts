@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DeviceControlInterruptedError,
   DeviceHostUnavailableError,
   DeviceId,
   EnvironmentId,
@@ -160,7 +161,21 @@ it.effect("registers the device tools and returns the screenshot as image conten
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const names = server.tools.map(({ tool }) => tool.name).toSorted();
-      expect(names).toEqual(["device_close", "device_list", "device_open", "device_screenshot"]);
+      expect(names).toEqual([
+        "device_act",
+        "device_app",
+        "device_close",
+        "device_file",
+        "device_inspect",
+        "device_list",
+        "device_manage",
+        "device_open",
+        "device_record",
+        "device_screenshot",
+        "device_shell",
+        "device_status",
+        "device_system",
+      ]);
 
       const callWith = (capabilities: ReadonlyArray<McpInvocationContext.McpCapability>) =>
         Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities));
@@ -691,5 +706,426 @@ describe("device targeting across hosts", () => {
         ]);
       }),
     ),
+  );
+});
+
+describe("structured server-side mobile debugging MCP tools", () => {
+  it.effect(
+    "runs device_inspect (snapshot/logs/apps), device_act with takeover lock, and device_record",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let controlMode: "ai" | "user" = "ai";
+          const recordedCommands: Array<ReadonlyArray<string>> = [];
+          const reportedActivities: Array<{
+            readonly aiActive: boolean;
+            readonly lastAction?: string | undefined;
+            readonly lastTouch?: { readonly x: number; readonly y: number } | undefined;
+          }> = [];
+          const customMock = Layer.mock(DeviceService.DeviceService)({
+            state: Effect.succeed(state),
+            list: Effect.succeed(state),
+            agentReadinessIfSupported: () => Effect.succeed(readiness),
+            sessionsForThread: (id) => Effect.succeed(id === threadId ? [openSession] : []),
+            locateSession: (input) =>
+              Effect.succeed(
+                input.threadId === threadId && input.deviceId === openSession.deviceId
+                  ? Option.some(openSession)
+                  : Option.none(),
+              ),
+            detail: () =>
+              Effect.succeed({
+                hostId: "local",
+                deviceId: DeviceId.make("UDID-1"),
+                settings: { appearance: "dark" as const },
+                foregroundApp: { id: "com.example.demo", name: "Demo" },
+                readAt: "2026-12-17T00:00:00.000Z",
+              }),
+            recordAgentSnapshot: () => Effect.succeed(1),
+            appendAudit: () => Effect.void,
+            getControlState: (input) =>
+              Effect.succeed({
+                hostId: input.hostId,
+                deviceId: input.deviceId,
+                owner: "unclaimed" as const,
+                generation: 0,
+                updatedAt: "2026-12-17T00:00:00.000Z",
+              }),
+            getPrivilegedConfig: Effect.succeed({
+              allowRemoteDevicePrivilegedControl: false,
+              preferredDeviceLocale: null,
+            }),
+            logs: (input) =>
+              Effect.succeed({
+                hostId: "local",
+                deviceId: input.deviceId,
+                platform: input.platform,
+                entries: [
+                  {
+                    timestamp: "12-17 18:00:00.000",
+                    level: "I",
+                    tag: "GmsCore",
+                    message: "background ping",
+                  },
+                  {
+                    timestamp: "12-17 18:00:00.000",
+                    level: "D",
+                    tag: "DemoApp",
+                    message: "debug trace",
+                  },
+                  {
+                    timestamp: "12-17 18:00:00.001",
+                    level: "E",
+                    tag: "DemoApp",
+                    message: "NullPointerException",
+                  },
+                ],
+                raw: "12-17 18:00:00.001 E/DemoApp: NullPointerException",
+                readAt: "2026-12-17T00:00:00.000Z",
+              }),
+            getSessionControlMode: () => Effect.succeed(controlMode),
+            assertAgentControl: (input) =>
+              controlMode === "user"
+                ? Effect.fail(
+                    new DeviceControlInterruptedError({
+                      hostId: input.hostId,
+                      deviceId: input.deviceId,
+                      reason: "humanControl",
+                    }),
+                  )
+                : Effect.succeed(1),
+            reportAgentActivity: (input) => {
+              reportedActivities.push({
+                aiActive: input.aiActive,
+                lastAction: input.lastAction,
+                lastTouch: input.lastTouch,
+              });
+              return Effect.succeed({
+                threadId: input.threadId,
+                hostId: input.hostId,
+                deviceId: input.deviceId,
+                controlMode,
+                aiActive: input.aiActive,
+                ...(input.lastAction ? { lastAction: input.lastAction } : {}),
+                ...(input.lastTouch ? { lastTouch: input.lastTouch } : {}),
+                updatedAt: "2026-12-17T00:00:00.000Z",
+              });
+            },
+            runAgentDeviceCommand: (input) => {
+              recordedCommands.push(input.args);
+              if (input.args[0] === "snapshot") {
+                return Effect.succeed({ code: 0, stdout: "@e1 Button 'Login'\n", stderr: "" });
+              }
+              if (input.args[0] === "apps") {
+                return Effect.succeed({
+                  code: 0,
+                  stdout: "com.example.demo\ncom.apple.Preferences\n",
+                  stderr: "",
+                });
+              }
+              if (
+                (input.args[0] === "press" || input.args[0] === "click") &&
+                input.args[1] === "@missing"
+              ) {
+                return Effect.succeed({
+                  code: 1,
+                  stdout: "",
+                  stderr: "Element @missing not found in accessibility tree",
+                });
+              }
+              if (input.args[0] === "press" && input.args.includes("--settle")) {
+                return Effect.succeed({
+                  code: 1,
+                  stdout: "",
+                  stderr: "Command failed: page not settled after 10252ms",
+                });
+              }
+              return Effect.succeed({ code: 0, stdout: "ok", stderr: "" });
+            },
+            action: (input) =>
+              Effect.succeed({
+                hostId: "local",
+                deviceId: input.deviceId,
+                settings: { appearance: "dark" as const },
+                foregroundApp: { id: "com.example.demo" },
+                readAt: "2026-12-17T00:00:00.000Z",
+              }),
+            screenshot: () => Effect.succeed({ device, png }),
+          });
+
+          const layer = McpHttpServer.layerDeviceToolkit.pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+            Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+            Layer.provideMerge(customMock),
+            Layer.provide(layerProjectsMock),
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-structured-test-" }),
+            ),
+            Layer.provide(NodeServices.layer),
+          );
+
+          return yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            const call = (name: string, args: Record<string, unknown>) =>
+              server
+                .callTool({ name, arguments: args })
+                .pipe(
+                  Effect.provideService(
+                    McpInvocationContext.McpInvocationContext,
+                    invocation(["device"]),
+                  ),
+                  Effect.provideService(McpSchema.McpServerClient, client),
+                );
+
+            const shot = yield* call("device_screenshot", {});
+            expect(shot.isError).toBe(false);
+            const shotMeta = shot.structuredContent as {
+              screenshot?: { filePath?: string; width?: number; height?: number };
+            };
+            expect(shotMeta.screenshot?.width).toBe(1206);
+            expect(shotMeta.screenshot?.filePath).toMatch(/\.png$/u);
+            expect(shot.content.some((part) => part.type === "image")).toBe(true);
+
+            const snap = yield* call("device_inspect", {
+              mode: "snapshot",
+              includeScreenshot: true,
+            });
+            expect(snap.isError).toBe(false);
+            expect(snap.structuredContent).toMatchObject({
+              mode: "snapshot",
+              snapshot: "@e1 Button 'Login'",
+              foregroundApp: { id: "com.example.demo" },
+              screenshot: { mimeType: "image/png", width: 1206, height: 2622 },
+            });
+            expect(
+              (snap.structuredContent as { screenshot?: { filePath?: string } }).screenshot
+                ?.filePath,
+            ).toMatch(/\.png$/u);
+
+            const logs = yield* call("device_inspect", {
+              mode: "logs",
+              filter: "DemoApp",
+              level: "W",
+            });
+            expect(logs.isError).toBe(false);
+            expect(logs.structuredContent).toMatchObject({
+              mode: "logs",
+              logs: [{ tag: "DemoApp", level: "E" }],
+            });
+            // Duplicate logsRaw is omitted by default unless raw: true is explicitly requested
+            expect((logs.structuredContent as { logsRaw?: string }).logsRaw).toBeUndefined();
+
+            const rawLogs = yield* call("device_inspect", {
+              mode: "logs",
+              raw: true,
+              hideSystemNoise: false,
+            });
+            expect(rawLogs.isError).toBe(false);
+            expect(
+              (rawLogs.structuredContent as { logs?: ReadonlyArray<unknown>; logsRaw?: string })
+                .logs,
+            ).toHaveLength(3);
+            expect((rawLogs.structuredContent as { logsRaw?: string }).logsRaw).toContain(
+              "NullPointerException",
+            );
+
+            const apps = yield* call("device_inspect", { mode: "apps" });
+            expect(apps.isError).toBe(false);
+            expect(apps.structuredContent).toMatchObject({
+              mode: "apps",
+              apps: ["com.example.demo", "com.apple.Preferences"],
+            });
+
+            // Tap with coordinates defaults to settle: false (no --settle flag) so animated pages never stall
+            const tap = yield* call("device_act", { action: "tap", x: 120, y: 340 });
+            expect(tap.isError).toBe(false);
+            expect(tap.structuredContent).toMatchObject({ action: "tap", ok: true });
+            expect(recordedCommands.at(-1)).toEqual(["press", "120", "340"]);
+            expect(
+              reportedActivities.some((a) => a.lastTouch?.x === 120 && a.lastTouch?.y === 340),
+            ).toBe(true);
+
+            // Explicit settle: true degrades gracefully on continuously animated pages instead of hard-failing
+            const animatedTap = yield* call("device_act", {
+              action: "tap",
+              x: 120,
+              y: 340,
+              settle: true,
+            });
+            expect(animatedTap.isError).toBe(false);
+            expect(animatedTap.structuredContent).toMatchObject({
+              action: "tap",
+              ok: true,
+              settled: false,
+            });
+
+            // Non-zero agent-device command exit MUST fail with isError: true so AI detects it
+            const failedTap = yield* call("device_act", { action: "tap", ref: "@missing" });
+            expect(failedTap.isError).toBe(true);
+            expect(JSON.stringify(failedTap)).toContain("Element @missing not found");
+
+            // Mutual-exclusion lock: user takeover blocks AI device_act
+            controlMode = "user";
+            const blocked = yield* call("device_act", { action: "tap", ref: "@e1" });
+            expect(blocked.isError).toBe(true);
+            expect((blocked.content[0] as { text?: string })?.text ?? "").toContain(
+              "A human controls this device",
+            );
+
+            // device_status reports ownership and capability flags cleanly
+            const statusRes = yield* call("device_status", {});
+            expect(statusRes.isError).toBe(false);
+            expect(statusRes.structuredContent).toMatchObject({
+              control: { owner: "unclaimed", ownedByCaller: false },
+              capabilities: { isLocalHost: true, privilegedControlAllowed: true },
+            });
+
+            // Hand back to AI -> succeeds again
+            controlMode = "ai";
+            const rec = yield* call("device_record", {
+              action: "start",
+              outputPath: "/tmp/demo.mp4",
+            });
+            expect(rec.isError).toBe(false);
+            expect(rec.structuredContent).toMatchObject({
+              action: "start",
+              recording: true,
+              outputPath: "/tmp/demo.mp4",
+            });
+            expect(
+              recordedCommands.some((args) => args[0] === "record" && args[1] === "start"),
+            ).toBe(true);
+          }).pipe(Effect.provide(layer));
+        }),
+      ),
+  );
+
+  it.effect(
+    "reuses an already-booted free emulator instead of booting a second AVD, and avoids hijacking another workspace's AI-occupied emulator",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const otherThreadId = ThreadId.make("thread-other-workspace");
+          const openedIds: Array<string> = [];
+          const stoppedDefault = {
+            hostId: "local",
+            id: "prismux_pixel",
+            avdName: "prismux_pixel",
+            platform: "android" as const,
+            name: "prismux_pixel",
+            version: "Android 15",
+            booted: false,
+            physical: false,
+            isDefault: true,
+            supportsRoot: true,
+            hasPlayStore: false,
+          };
+          const bootedOther = {
+            hostId: "local",
+            id: "emulator-5554",
+            avdName: "Prismux_Pixel_API35",
+            platform: "android" as const,
+            name: "Prismux_Pixel_API35",
+            version: "Android 15",
+            booted: true,
+            physical: false,
+            isDefault: false,
+            supportsRoot: true,
+            hasPlayStore: false,
+          };
+          let occupiedByOther = false;
+          const currentState = () => ({
+            ...state,
+            hosts: [
+              {
+                ...state.hosts[0]!,
+                platforms: [{ platform: "android" as const, available: true }],
+              },
+            ],
+            devices: [stoppedDefault, bootedOther],
+            controlStates: occupiedByOther
+              ? [
+                  {
+                    hostId: "local",
+                    deviceId: DeviceId.make("emulator-5554"),
+                    owner: "agent" as const,
+                    controllerThreadId: otherThreadId,
+                    generation: 1,
+                    updatedAt: "2026-12-18T00:00:00.000Z",
+                  },
+                ]
+              : [],
+            sessionActivities: occupiedByOther
+              ? [
+                  {
+                    threadId: otherThreadId,
+                    hostId: "local",
+                    deviceId: DeviceId.make("emulator-5554"),
+                    controlMode: "ai" as const,
+                    aiActive: true,
+                    owner: "agent" as const,
+                    updatedAt: "2026-12-18T00:00:00.000Z",
+                  },
+                ]
+              : [],
+          });
+          const mockDevices = Layer.mock(DeviceService.DeviceService)({
+            state: Effect.sync(currentState),
+            list: Effect.sync(currentState),
+            agentReadinessIfSupported: () => Effect.succeed(readiness),
+            open: (input) => {
+              openedIds.push(input.deviceId ?? "");
+              return Effect.succeed({
+                threadId: input.threadId,
+                hostId: input.hostId ?? "local",
+                deviceId: input.deviceId ?? DeviceId.make("emulator-5554"),
+                platform: "android" as const,
+                openedAt: "2026-12-18T00:00:00.000Z",
+              });
+            },
+            agentTarget: (input) =>
+              Effect.succeed({
+                agentDeviceId: input.deviceId,
+                args: [],
+                session: "s-reuse",
+              }),
+            agentLauncher: () => Effect.succeedSome("/bin/agent-device"),
+          });
+          const layer = McpHttpServer.layerDeviceToolkit.pipe(
+            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+            Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+            Layer.provideMerge(mockDevices),
+            Layer.provide(layerProjectsMock),
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-reuse-test-" }),
+            ),
+            Layer.provide(NodeServices.layer),
+          );
+          return yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            const callOpen = () =>
+              server
+                .callTool({ name: "device_open", arguments: {} })
+                .pipe(
+                  Effect.provideService(
+                    McpInvocationContext.McpInvocationContext,
+                    invocation(["device"]),
+                  ),
+                  Effect.provideService(McpSchema.McpServerClient, client),
+                );
+
+            // Free booted emulator is reused instead of booting stopped default `prismux_pixel`.
+            const first = yield* callOpen();
+            expect(first.isError).toBe(false);
+            expect(openedIds.at(-1)).toBe("emulator-5554");
+
+            // When another workspace's AI actively occupies the booted emulator, pick the stopped AVD instead of hijacking.
+            occupiedByOther = true;
+            const second = yield* callOpen();
+            expect(second.isError).toBe(false);
+            expect(openedIds.at(-1)).toBe("prismux_pixel");
+          }).pipe(Effect.provide(layer));
+        }),
+      ),
   );
 });

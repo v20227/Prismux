@@ -26,10 +26,6 @@ function createMemoryStorage(): ActivityOrderStorageLike {
 
 beforeEach(() => {
   useRightPanelStore.getState().resetActivityBarOrder();
-  useRightPanelStore.setState({
-    pendingMobileSimulatorPresetId: null,
-    mobileSimulatorLaunchSeq: 0,
-  });
 });
 
 describe("RightPanel Activity Bar drag-reorder persistence & overflow", () => {
@@ -266,14 +262,6 @@ describe("RightPanel Activity Bar drag-reorder persistence & overflow", () => {
     // (210 - 30) / 68 = 2 visible items, rest overflow into More dropdown.
     expect(narrow.visible).toEqual(all.slice(0, 2));
     expect(narrow.overflow).toEqual(all.slice(2));
-  });
-
-  it("manages one-click Phone Simulator launch intent cleanly", () => {
-    expect(useRightPanelStore.getState().consumeMobileSimulatorLaunch()).toBeNull();
-    useRightPanelStore.getState().requestMobileSimulatorLaunch();
-    expect(useRightPanelStore.getState().mobileSimulatorLaunchSeq).toBe(1);
-    expect(useRightPanelStore.getState().consumeMobileSimulatorLaunch()).toBe("iphone-16-pro");
-    expect(useRightPanelStore.getState().consumeMobileSimulatorLaunch()).toBeNull();
   });
 
   it("applies Orca two-stage compact-before-overflow layout across all 8 canonical items and preserves strip slots on drag", () => {

@@ -529,14 +529,11 @@ describe("Orca Compact Sidebar UI components & Split Anything HTML5 drag bridge"
           inWorkspaceCard
           variantAction="settle"
           settlementSupported
-          snoozeSupported
           pinningSupported
           isPinned={false}
           dropVerb={null}
           dragOverPinned={false}
           sweepAction={null}
-          snoozeWakeLabelText={null}
-          wokeAt={null}
           isActive
           isRouteThread
           readOpensPullRequestsInRightPanel={() => true}
@@ -559,10 +556,7 @@ describe("Orca Compact Sidebar UI components & Split Anything HTML5 drag bridge"
           onSettle={vi.fn()}
           onActionSweepStart={vi.fn()}
           onUnsettle={vi.fn()}
-          onSnooze={vi.fn()}
-          onUnsnooze={vi.fn()}
           onUnpin={vi.fn()}
-          onAcknowledgeWoke={vi.fn()}
         />
       </ul>,
       "zh",

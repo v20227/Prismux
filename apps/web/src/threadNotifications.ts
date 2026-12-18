@@ -57,6 +57,69 @@ const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n;
 const TAG_HASH_PRIME = 0x100000001b3n;
 const TAG_HASH_MASK = 0xffffffffffffffffn;
 
+/** Default auto-dismiss lifetime for native OS notifications so Windows toasts never linger indefinitely. */
+export const DESKTOP_NOTIFICATION_AUTO_CLOSE_MS = 8_000;
+
+export interface DesktopNotificationLike {
+  close: () => void;
+  addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+  removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+}
+
+/**
+ * Attaches a deterministic auto-close lifecycle timer to a native desktop `Notification`.
+ * Automatically cleans up listeners and timers when the notification closes, errors, expires,
+ * or when the returned `cancel` function is called.
+ */
+export function attachDesktopNotificationAutoClose(
+  notification: DesktopNotificationLike,
+  options?: {
+    readonly durationMs?: number | undefined;
+    readonly onFinish?: (() => void) | undefined;
+  },
+): () => void {
+  const durationMs =
+    typeof options?.durationMs === "number" &&
+    Number.isFinite(options.durationMs) &&
+    options.durationMs > 0
+      ? options.durationMs
+      : DESKTOP_NOTIFICATION_AUTO_CLOSE_MS;
+
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    if (finished) return;
+    finished = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    notification.removeEventListener("close", onClosed);
+    notification.removeEventListener("error", onClosed);
+    options?.onFinish?.();
+  };
+
+  const onClosed = () => {
+    cleanup();
+  };
+
+  notification.addEventListener("close", onClosed);
+  notification.addEventListener("error", onClosed);
+
+  timer = setTimeout(() => {
+    timer = null;
+    cleanup();
+    try {
+      notification.close();
+    } catch {
+      // Ignore already-closed native notification handles.
+    }
+  }, durationMs);
+
+  return cleanup;
+}
+
 /** Windows drops toast notifications with the 73-character environment/thread tag. */
 export function threadNotificationTag(environmentId: EnvironmentId, threadId: ThreadId): string {
   const key = `${environmentId}:${threadId}`;

@@ -60,4 +60,45 @@ describe("explainApprovalOperation", () => {
     expect(guide.scope).toBe("mcp");
     expect(guide.whatZh).toContain("只读工具");
   });
+
+  it("classifies structured JSON read-only MCP payloads (like prismux_thread_read) as readonly MCP even when requestKind falls back to command", () => {
+    const guide = explainApprovalOperation({
+      requestKind: "command",
+      detail: JSON.stringify(
+        {
+          arguments: {
+            limit: 5,
+            threadId: "2de7491f-24c5-4aa4-8c58-b4b14754b5b2",
+          },
+          tool: "prismux_thread_read",
+        },
+        null,
+        2,
+      ),
+    });
+    expect(guide.scope).toBe("mcp");
+    expect(guide.level).toBe("info");
+    expect(guide.titleZh).toBe("只读工具查询审批 · prismux_thread_read");
+    expect(guide.whatZh).toContain("prismux_thread_read");
+    expect(guide.whatZh).toContain("只读工具");
+    expect(guide.whatZh).not.toContain("终端命令");
+    expect(guide.facts).toEqual(
+      expect.arrayContaining([{ label: "审批类型", value: "只读工具查询" }]),
+    );
+    expect(guide.facts.some((f) => f.value.includes("终端命令"))).toBe(false);
+  });
+
+  it("classifies structured JSON mutating MCP payloads as caution MCP tool calls rather than shell commands", () => {
+    const guide = explainApprovalOperation({
+      requestKind: "command",
+      detail: JSON.stringify({
+        tool: "prismux_thread_send",
+        arguments: { threadId: "t-1", text: "deploy" },
+      }),
+    });
+    expect(guide.scope).toBe("mcp");
+    expect(guide.level).toBe("caution");
+    expect(guide.titleZh).toBe("工具调用审批 · prismux_thread_send");
+    expect(guide.whatZh).toContain("prismux_thread_send");
+  });
 });

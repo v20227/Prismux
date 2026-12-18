@@ -1098,6 +1098,20 @@ const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
           ),
         );
       }),
+    sendTurn: (messageText: string) =>
+      Effect.exit(
+        runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread: { ...providerThread, contextUsage: { usedTokens: 1234 } },
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal: ++ordinal,
+            messageText,
+          }),
+        ),
+      ),
     nextPromptTexts,
   };
 });
@@ -3516,6 +3530,24 @@ describe("AcpAdapterV2", () => {
             ProviderAdapter.ProviderCompactionUnsupportedError,
           );
         }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live(
+    "rejects /compact with preservation instructions when ACP session does not advertise compact",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeAdvertisedCompactionHarness({
+          PRISMUX_ACP_AVAILABLE_COMMANDS: "plan",
+        });
+        const result = yield* harness.sendTurn("/compact keep the architecture notes");
+        assert.isTrue(Exit.isFailure(result));
+        const error = Exit.isFailure(result) ? Cause.squash(result.cause) : undefined;
+        assert.instanceOf(error, ProviderAdapter.ProviderAdapterTurnStartError);
+        assert.instanceOf(
+          (error as ProviderAdapter.ProviderAdapterTurnStartError).cause,
+          ProviderAdapter.ProviderCompactionUnsupportedError,
+        );
       }).pipe(Effect.provide(layerTest)),
   );
 

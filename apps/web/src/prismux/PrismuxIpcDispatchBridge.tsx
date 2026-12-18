@@ -12,6 +12,10 @@ import {
   type SubscriptionOrchestrationBlockedDetail,
 } from "./SubscriptionOrchestrationBlockedDialog";
 import { SUBSCRIPTION_WAIVER_ANCHOR_ID } from "./SubscriptionRiskWaiverSection";
+import {
+  PRISMUX_NAVIGATE_SETTINGS_EVENT,
+  type PrismuxNavigateSettingsDetail,
+} from "../components/threadTitleRegenerationToast";
 
 const ANTIGRAVITY_PROVIDER_RE =
   /^(?:antigravity(?:[-_:\s].*)?|agy(?:[-_:\s].*)?|google[-_\s]?antigravity|personal[-_\s]?(?:antigravity|agy))$/i;
@@ -47,11 +51,22 @@ export function PrismuxIpcDispatchBridge() {
         setBlockedDetail(extracted);
       }
     };
+    const handleNavigateSettings = (event: Event) => {
+      const detail = (event as CustomEvent<PrismuxNavigateSettingsDetail | undefined>).detail;
+      if (!detail?.to) return;
+      void router.navigate({
+        to: detail.to,
+        search: {},
+        ...(detail.hash ? { hash: detail.hash } : {}),
+      });
+    };
     window.addEventListener(PRISMUX_SUBSCRIPTION_BLOCKED_EVENT, handleBlockedEvent);
+    window.addEventListener(PRISMUX_NAVIGATE_SETTINGS_EVENT, handleNavigateSettings);
     return () => {
       window.removeEventListener(PRISMUX_SUBSCRIPTION_BLOCKED_EVENT, handleBlockedEvent);
+      window.removeEventListener(PRISMUX_NAVIGATE_SETTINGS_EVENT, handleNavigateSettings);
     };
-  }, []);
+  }, [router]);
 
   const handleConfigureApiMode = useStableCallback(
     (detail: SubscriptionOrchestrationBlockedDetail) => {

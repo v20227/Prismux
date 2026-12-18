@@ -50,6 +50,18 @@ import {
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
 const HEALTH_CHECK_TIMEOUT_MS = 90_000;
+
+function normalizeWorkspaceCwd(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (process.platform === "win32") {
+    return trimmed.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+function isSameWorkspaceCwd(left: string, right: string): boolean {
+  return left === right || normalizeWorkspaceCwd(left) === normalizeWorkspaceCwd(right);
+}
 const SIGN_IN_MESSAGE =
   "Local agy CLI is not signed in. Run 'agy' or 'agy acp --login' in a terminal, then sync models.";
 const AUTH_UNCHECKED_MESSAGE =
@@ -182,6 +194,8 @@ interface AntigravityProviderOptions {
   readonly hydrateCatalog?: Effect.Effect<void>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
+  /** Discovers machine-level user, plugin, and built-in AGY skills during startup & health checks. */
+  readonly discoverMachineSkills?: Effect.Effect<ServerProvider["skills"]>;
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
@@ -336,6 +350,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               : `Antigravity did not respond to its local health check within ${timeoutMs / 1_000} seconds.`;
     const supportsTextGeneration =
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
+    const machineSkills =
+      !missingInstallation && options.discoverMachineSkills
+        ? yield* options.discoverMachineSkills.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const applyCheck = (state: AntigravityProviderState) => {
       if (state.authRevision !== before.authRevision) return state;
@@ -366,7 +384,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                 workspaceSnapshots: [],
                 supportsTextGeneration: false,
               }
-            : {}),
+            : machineSkills && machineSkills.length > 0
+              ? { skills: machineSkills }
+              : {}),
           ...(initialized !== undefined
             ? {
                 supportsTextGeneration:
@@ -443,7 +463,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       }
       const { message: _previousMessage, ...draft } = state.draft;
       const workspaces = draft.workspaceSnapshots ?? [];
-      const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
+      const workspace = cwd
+        ? workspaces.find((entry) => isSameWorkspaceCwd(entry.cwd, cwd))
+        : undefined;
       const tierName = antigravitySessionTierName(started.sessionSetupResult);
       const authLabel = tierName ? `${baseAuthLabel} · ${tierName}` : baseAuthLabel;
       const next = {
@@ -466,12 +488,18 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           ...(cwd
             ? {
                 workspaceSnapshots: [
-                  ...workspaces.filter((entry) => entry.cwd !== cwd),
+                  ...workspaces.filter((entry) => !isSameWorkspaceCwd(entry.cwd, cwd)),
                   {
                     cwd,
                     checkedAt: updatedAt,
                     slashCommands: workspace?.slashCommands ?? draft.slashCommands,
-                    skills: workspace?.skills ?? discoveredSkills.get(cwd) ?? [],
+                    ...(workspace?.slashCommands?.length || draft.slashCommands.length
+                      ? {}
+                      : { slashCommandsPending: true }),
+                    skills:
+                      (workspace?.skills?.length ?? 0) > 0
+                        ? workspace!.skills
+                        : (discoveredSkills.get(cwd) ?? draft.skills),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
               }
@@ -508,27 +536,45 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(metadata, (state) => {
       if (state.draft.auth.status === "unauthenticated") return state;
+      const existingWorkspaces = state.draft.workspaceSnapshots ?? [];
+      const nextWorkspaceSnapshots = cwd
+        ? [
+            ...existingWorkspaces.filter((entry) => !isSameWorkspaceCwd(entry.cwd, cwd)),
+            {
+              cwd,
+              checkedAt: updatedAt,
+              slashCommands,
+              skills:
+                (existingWorkspaces.find((entry) => isSameWorkspaceCwd(entry.cwd, cwd))?.skills
+                  ?.length ?? 0) > 0
+                  ? existingWorkspaces.find((entry) => isSameWorkspaceCwd(entry.cwd, cwd))!.skills
+                  : (discoveredSkills.get(cwd) ?? state.draft.skills),
+            },
+          ].slice(-MAX_WORKSPACE_SNAPSHOTS)
+        : existingWorkspaces.length > 0 && slashCommands.length > 0
+          ? existingWorkspaces.map((entry) =>
+              entry.slashCommands.length === 0 || entry.slashCommandsPending
+                ? {
+                    cwd: entry.cwd,
+                    checkedAt: updatedAt,
+                    slashCommands,
+                    skills: entry.skills,
+                    ...(entry.optionDescriptors === undefined
+                      ? {}
+                      : { optionDescriptors: entry.optionDescriptors }),
+                    ...(entry.models === undefined ? {} : { models: entry.models }),
+                    ...(entry.modelsPending ? { modelsPending: true } : {}),
+                  }
+                : entry,
+            )
+          : undefined;
       return {
         ...state,
         draft: {
           ...state.draft,
           slashCommands,
-          ...(cwd
-            ? {
-                workspaceSnapshots: [
-                  ...(state.draft.workspaceSnapshots ?? []).filter((entry) => entry.cwd !== cwd),
-                  {
-                    cwd,
-                    checkedAt: updatedAt,
-                    slashCommands,
-                    skills:
-                      state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)?.skills ??
-                      discoveredSkills.get(cwd) ??
-                      [],
-                  },
-                ].slice(-MAX_WORKSPACE_SNAPSHOTS),
-              }
-            : {}),
+          workspaceRescannedAt: updatedAt,
+          ...(nextWorkspaceSnapshots ? { workspaceSnapshots: nextWorkspaceSnapshots } : {}),
         },
       };
     });
@@ -577,13 +623,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     if (skills) {
       discoveredSkills.set(cwd, skills);
       yield* SubscriptionRef.update(metadata, (state) =>
-        state.draft.workspaceSnapshots?.some((entry) => entry.cwd === cwd)
+        state.draft.workspaceSnapshots?.some((entry) => isSameWorkspaceCwd(entry.cwd, cwd))
           ? {
               ...state,
               draft: {
                 ...state.draft,
                 workspaceSnapshots: state.draft.workspaceSnapshots.map((entry) =>
-                  entry.cwd === cwd ? { ...entry, skills } : entry,
+                  isSameWorkspaceCwd(entry.cwd, cwd) ? { ...entry, skills } : entry,
                 ),
               },
             }
@@ -591,11 +637,38 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       );
     }
     const snapshot = yield* getSnapshot;
-    const workspace = snapshot.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
+    const workspace = snapshot.workspaceSnapshots?.find((entry) =>
+      isSameWorkspaceCwd(entry.cwd, cwd),
+    );
     const resolvedSkills = skills ?? workspace?.skills ?? discoveredSkills.get(cwd) ?? [];
-    return workspace
-      ? { ...snapshot, slashCommands: workspace.slashCommands, skills: resolvedSkills }
-      : { ...snapshot, skills: resolvedSkills };
+    if (workspace) {
+      const pending =
+        workspace.slashCommandsPending === true ||
+        (workspace.slashCommands.length === 0 &&
+          snapshot.enabled &&
+          snapshot.installed &&
+          snapshot.auth.status !== "unauthenticated");
+      return {
+        ...snapshot,
+        slashCommands:
+          workspace.slashCommands.length > 0 ? workspace.slashCommands : snapshot.slashCommands,
+        ...(pending ? { slashCommandsPending: true } : {}),
+        skills: resolvedSkills,
+      };
+    }
+    // Cold startup before any live ACP session in this cwd has emitted `available_commands_update`:
+    // mark slash commands pending when empty so ProviderRegistry preserves hydrated machine commands
+    // instead of poisoning workspaceSnapshots with an authoritative `[]`.
+    const slashCommandsPending =
+      snapshot.slashCommands.length === 0 &&
+      snapshot.enabled &&
+      snapshot.installed &&
+      snapshot.auth.status !== "unauthenticated";
+    return {
+      ...snapshot,
+      ...(slashCommandsPending ? { slashCommandsPending: true } : {}),
+      skills: resolvedSkills,
+    };
   });
 
   return {

@@ -155,9 +155,3 @@ export function parseSideChatCommand(text: string): { prompt: string } | null {
   const match = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   return match ? { prompt: match[1]?.trim() ?? "" } : null;
 }
-
-/** `/arena [prompt]`, or its alias `/vs [prompt]`, launches a Split Arena dual-model duel. */
-export function parseArenaCommand(text: string): { prompt: string } | null {
-  const match = /^\/(?:arena|vs)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-  return match ? { prompt: match[1]?.trim() ?? "" } : null;
-}

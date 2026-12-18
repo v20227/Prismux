@@ -58,7 +58,7 @@ export function startSlowRpcRequestToasts(): () => void {
         expandableLabels: { collapse: m(msg("Hide requests")), expand: m(msg("Show requests")) },
       },
       description: describeSlowRequests(slowRequests),
-      timeout: 0,
+      timeout: 8_000,
       title: m(msg("Some requests are slow")),
       type: "warning" as const,
     };

@@ -1,8 +1,12 @@
 import {
+  DEFAULT_REASONING_SLIDER_CONFIG,
   PrismuxReasoningEffortSlider,
   formatEffortLabel,
+  normalizeReasoningSliderConfig,
+  preloadReasoningRunnerSprites,
   type ReasoningEffortLocale,
   type ReasoningEffortOption,
+  type ReasoningRunnerPreference,
 } from "@prismux/appearance";
 import {
   buildTraitsTriggerDisplay,
@@ -22,11 +26,23 @@ import {
 } from "@prismux/core-shared/model";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon, ZapIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  use,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import { useOptionalPrismuxReasoningSlider } from "~/prismux/PrismuxRuntimeProvider";
+import { AgentBrandLogo } from "~/prismux/agentBrand";
+import {
+  useOptionalPrismuxActions,
+  useOptionalPrismuxReasoningSlider,
+} from "~/prismux/PrismuxRuntimeProvider";
 import {
   Menu,
   MenuPopup,
@@ -41,11 +57,26 @@ import type { ComposerControlSize } from "./ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
-import { DockedPickerContext } from "./ProviderModelPicker";
+import { DockedPickerContext, type DockedPickerContextValue } from "./ProviderModelPicker";
 import {
+  countConfiguredCustomEffortTiers,
+  CUSTOM_EFFORT_TIER_META,
+  CUSTOM_EFFORT_TIERS,
+  useCustomEffortGroupConfig,
+  type CustomEffortTierId,
+} from "./customEffortGroupStore";
+import {
+  SHORT_EFFORT_TICK_LABELS,
   filterConcreteReasoningChoices,
+  formatEffortTickLabel,
+  formatPickerBadgeModelCodeName,
   resolveConcreteReasoningValue,
+  resolveEffortSemanticColors,
+  resolveModelRowBrandId,
+  resolveTelemetryLabelSizeClass,
 } from "./ProviderModelPicker.logic";
+
+export { SHORT_EFFORT_TICK_LABELS, formatEffortTickLabel };
 import {
   getTraitsSectionVisibility,
   type TraitsSelectionInput,
@@ -867,92 +898,13 @@ export function ComposerPickerFooter(props: {
   );
 }
 
-const KNOWN_CANONICAL_EFFORT_IDS = new Set([
-  "default",
-  "off",
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "extra_high",
-  "extra-high",
-  "max",
-  "ultra",
-  "persistent",
-  "ultracode",
-  "ultrathink",
-  "extreme",
-  "auto",
-]);
-
-/**
- * Compact English tick labels for the discrete reasoning-effort slider stops
- * so all 7 Codex/GPT levels (`Mini` / `Low` / `Med` / `High` / `XHigh` / `Max` / `Ultra`)
- * fit on one row with zero ellipsis truncation while full names stay in the tooltip.
- */
-export const SHORT_EFFORT_TICK_LABELS: Readonly<Record<string, string>> = {
-  default: "Default",
-  off: "Off",
-  none: "None",
-  minimal: "Mini",
-  low: "Low",
-  medium: "Med",
-  high: "High",
-  xhigh: "XHigh",
-  extra_high: "XHigh",
-  "extra-high": "XHigh",
-  "extra high": "XHigh",
-  max: "Max",
-  ultra: "Ultra",
-  persistent: "∞",
-  ultracode: "Ultracode",
-  ultrathink: "Ultrathink",
-  extreme: "Extreme",
-  auto: "Auto",
-};
-
-const FULL_EFFORT_LABELS: Readonly<Record<string, string>> = {
-  default: "Default",
-  off: "Off",
-  none: "None",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra High",
-  extra_high: "Extra High",
-  "extra-high": "Extra High",
-  "extra high": "Extra High",
-  max: "Max",
-  ultra: "Ultra",
-  persistent: "Persistent",
-  ultracode: "Ultracode",
-  ultrathink: "Ultrathink",
-  extreme: "Extreme",
-  auto: "Auto",
-};
-
-export function formatEffortTickLabel(
-  id: string,
-  fallbackLabel?: string,
-): { readonly tickLabel: string; readonly fullLabel: string } {
-  const key = id.trim().toLowerCase();
-  const isCanonical = KNOWN_CANONICAL_EFFORT_IDS.has(key);
-  const fullLabel =
-    FULL_EFFORT_LABELS[key] ??
-    (isCanonical ? formatEffortLabel(id) : fallbackLabel?.trim() || formatEffortLabel(id));
-  const tickLabel = SHORT_EFFORT_TICK_LABELS[key] ?? fullLabel;
-  return { tickLabel, fullLabel };
-}
-
 export function formatChoiceForSlider(choice: {
   readonly id: string;
   readonly label: string;
   readonly description?: string | undefined;
 }): ReasoningEffortOption {
   const { tickLabel, fullLabel } = formatEffortTickLabel(choice.id, choice.label);
+  const semantic = resolveEffortSemanticColors(choice.id);
   const tooltipDescription = choice.description?.trim()
     ? `${fullLabel}: ${choice.description.trim()}`
     : fullLabel;
@@ -961,6 +913,8 @@ export function formatChoiceForSlider(choice: {
     label: tickLabel,
     shortLabel: tickLabel,
     description: tooltipDescription,
+    accentColorDark: semantic.dark,
+    accentColorLight: semantic.light,
   };
 }
 
@@ -1134,7 +1088,7 @@ export function ComposerUnifiedOptionsFooter(props: { traits: TraitsSelectionInp
   return (
     <ComposerUnifiedOptionsFooterBody
       traitsInput={props.traits}
-      modelLabel={picker.modelLabel}
+      picker={picker}
       locale={locale}
       gt={gt}
       messages={messages}
@@ -1142,19 +1096,79 @@ export function ComposerUnifiedOptionsFooter(props: { traits: TraitsSelectionInp
   );
 }
 
+const PRESET_SLIDER_OPTIONS: ReadonlyArray<ReasoningEffortOption> = CUSTOM_EFFORT_TIERS.map(
+  (tierId) => {
+    const semantic = resolveEffortSemanticColors(tierId);
+    return {
+      value: tierId,
+      label: CUSTOM_EFFORT_TIER_META[tierId].label,
+      shortLabel: CUSTOM_EFFORT_TIER_META[tierId].label,
+      description: CUSTOM_EFFORT_TIER_META[tierId].label,
+      accentColorDark: semantic.dark,
+      accentColorLight: semantic.light,
+    };
+  },
+);
+
+const LAST_RUNNER_PREFERENCE_SESSION_KEY = "prismux.reasoningSlider.lastRunnerPref.v1";
+
+function readRememberedRunnerPreference(): Exclude<ReasoningRunnerPreference, "off"> {
+  if (typeof window === "undefined") return "auto";
+  try {
+    const raw = window.sessionStorage.getItem(LAST_RUNNER_PREFERENCE_SESSION_KEY);
+    if (!raw || raw === "off") return "auto";
+    return raw as Exclude<ReasoningRunnerPreference, "off">;
+  } catch {
+    return "auto";
+  }
+}
+
+function writeRememberedRunnerPreference(pref: Exclude<ReasoningRunnerPreference, "off">): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(LAST_RUNNER_PREFERENCE_SESSION_KEY, pref);
+  } catch {
+    // Ignore storage quota or private browsing restrictions.
+  }
+}
+
+/** Computes the next reasoning slider preference when toggling between runner & minimal orb styles. */
+export function resolveToggledReasoningSliderPreference(
+  current: ReasoningRunnerPreference | undefined,
+  rememberedRunner: Exclude<ReasoningRunnerPreference, "off"> = "auto",
+): ReasoningRunnerPreference {
+  if (current === "off") {
+    return rememberedRunner;
+  }
+  return "off";
+}
+
 function ComposerUnifiedOptionsFooterBody(props: {
   traitsInput: TraitsSelectionInput;
-  modelLabel: string;
+  picker: DockedPickerContextValue;
   locale: string;
   gt: ReturnType<typeof useGT>;
   messages: ReturnType<typeof useMessages>;
 }) {
-  const { traitsInput, modelLabel, locale, gt, messages } = props;
+  const { traitsInput, picker, locale, gt, messages } = props;
+  const modelLabel = picker.modelLabel;
+  const isZh = (locale ?? "zh").toLowerCase().startsWith("zh");
+  const prismuxActions = useOptionalPrismuxActions();
   const reasoningSliderConfig = useOptionalPrismuxReasoningSlider();
+  const [fallbackMinimalSlider, setFallbackMinimalSlider] = useState(false);
+  const customEffortConfig = useCustomEffortGroupConfig();
+  const hasConfiguredCustomTiers = countConfiguredCustomEffortTiers(customEffortConfig) > 0;
+  const isPresetMode = picker.sliderMode === "preset" && hasConfiguredCustomTiers;
+  const [livePreviewValue, setLivePreviewValue] = useState<string | null>(null);
   const traits = useTraitsSelection(traitsInput);
-  const sliderLocale: ReasoningEffortLocale = (locale ?? "en").toLowerCase().startsWith("zh")
-    ? "zh"
-    : "en";
+  const sliderLocale: ReasoningEffortLocale = isZh ? "zh" : "en";
+  const persistedPreference = reasoningSliderConfig?.preference;
+  const effectiveRunnerPreference: ReasoningRunnerPreference | undefined = prismuxActions
+    ? persistedPreference
+    : fallbackMinimalSlider
+      ? "off"
+      : persistedPreference;
+  const isMinimalSlider = effectiveRunnerPreference === "off";
   const { effort } = columnControls(traits.selectDescriptors, traits.booleanDescriptors);
   const { speedSelect, fastToggle, ultracodeToggle } = splitSpeed(
     traits.selectDescriptors,
@@ -1162,7 +1176,32 @@ function ComposerUnifiedOptionsFooterBody(props: {
   );
   const fastModeControl = getFastModeDescriptor(traits.caps, traitsInput.modelOptions);
 
-  if (traits.modelIsUnavailable) {
+  // Preload runner sprites for all 5 configured preset tiers so cross-role slider drags never flash.
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- prewarms lazy WebP runner sprite cache for configured 5-tier presets
+  useEffect(() => {
+    if (!hasConfiguredCustomTiers) return;
+    const targets = CUSTOM_EFFORT_TIERS.flatMap((tierId) => {
+      const slot = customEffortConfig.tiers[tierId];
+      if (!slot) return [];
+      const entry = picker.instanceEntries?.find((item) => item.instanceId === slot.instanceId);
+      return [
+        {
+          modelId: slot.model,
+          provider: entry?.driverKind ?? null,
+        },
+      ];
+    });
+    if (targets.length > 0) {
+      void preloadReasoningRunnerSprites(targets, reasoningSliderConfig?.deepseekDefaultRunner);
+    }
+  }, [
+    customEffortConfig.tiers,
+    hasConfiguredCustomTiers,
+    picker.instanceEntries,
+    reasoningSliderConfig?.deepseekDefaultRunner,
+  ]);
+
+  if (traits.modelIsUnavailable && !isPresetMode) {
     const readOnlyRows = traits.descriptors
       .map((descriptor) => ({ descriptor, value: traits.currentLabel(descriptor) }))
       .filter((entry): entry is { descriptor: ProviderOptionDescriptor; value: string } =>
@@ -1188,18 +1227,58 @@ function ComposerUnifiedOptionsFooterBody(props: {
       speedSelect !== null &&
       fastModeControl?.kind === "serviceTier" &&
       (fastModeControl.fastChoice !== null || fastModeControl.ultrafastChoice !== null));
-  if (!hasEffort && !hasCuratedSpeedRow) {
+  if (!isPresetMode && !hasEffort && !hasCuratedSpeedRow) {
     return null;
   }
 
   const locked =
-    effort?.descriptor.id === traits.primarySelectDescriptor?.id && traits.ultrathinkInBodyText;
+    !isPresetMode &&
+    effort?.descriptor.id === traits.primarySelectDescriptor?.id &&
+    traits.ultrathinkInBodyText;
 
   let sliderOptions: ReadonlyArray<ReasoningEffortOption> | null = null;
   let sliderValue: string | null = null;
   let handleSliderChange: ((nextValue: string) => void) | undefined;
+  let sliderModelId: string | null | undefined = traitsInput.model;
+  let sliderModelName: string | null | undefined = modelLabel;
+  let sliderProvider: string | null | undefined = traitsInput.provider;
 
-  if (effort?.kind === "select") {
+  if (isPresetMode) {
+    sliderOptions = PRESET_SLIDER_OPTIONS;
+    sliderValue = customEffortConfig.activeTier;
+    const previewTier: CustomEffortTierId =
+      livePreviewValue &&
+      (livePreviewValue === "low" ||
+        livePreviewValue === "med" ||
+        livePreviewValue === "high" ||
+        livePreviewValue === "max" ||
+        livePreviewValue === "ultra")
+        ? livePreviewValue
+        : customEffortConfig.activeTier;
+    const visualSlot = customEffortConfig.tiers[previewTier];
+    if (visualSlot) {
+      const slotEntry = picker.instanceEntries?.find(
+        (item) => item.instanceId === visualSlot.instanceId,
+      );
+      const slotModelMeta = picker.modelOptionsByInstance
+        ?.get(visualSlot.instanceId)
+        ?.find((item) => item.slug === visualSlot.model);
+      sliderModelId = visualSlot.model;
+      sliderModelName = slotModelMeta?.name ?? visualSlot.model;
+      sliderProvider = slotEntry?.driverKind ?? traitsInput.provider;
+    }
+    handleSliderChange = (nextValue: string) => {
+      if (
+        nextValue === "low" ||
+        nextValue === "med" ||
+        nextValue === "high" ||
+        nextValue === "max" ||
+        nextValue === "ultra"
+      ) {
+        picker.onActivateCustomTier?.(nextValue);
+      }
+    };
+  } else if (effort?.kind === "select") {
     const rawChoices = selectableProviderOptionChoices(effort.descriptor);
     const choices = filterConcreteReasoningChoices(rawChoices);
     if (choices.length > 0) {
@@ -1213,16 +1292,22 @@ function ComposerUnifiedOptionsFooterBody(props: {
     }
   } else if (effort?.kind === "boolean") {
     const on = effort.descriptor.currentValue === true;
+    const offColors = resolveEffortSemanticColors("off");
+    const onColors = resolveEffortSemanticColors("on");
     sliderOptions = [
       {
         value: "off",
         label: ENGLISH_MODE_LABELS.off,
         shortLabel: ENGLISH_MODE_LABELS.off,
+        accentColorDark: offColors.dark,
+        accentColorLight: offColors.light,
       },
       {
         value: "on",
         label: ENGLISH_MODE_LABELS.on,
         shortLabel: ENGLISH_MODE_LABELS.on,
+        accentColorDark: onColors.dark,
+        accentColorLight: onColors.light,
       },
     ];
     sliderValue = on ? "on" : "off";
@@ -1230,33 +1315,227 @@ function ComposerUnifiedOptionsFooterBody(props: {
       traits.changeBoolean(effort.descriptor.id, nextValue === "on");
   }
 
+  const displayedEffortValue = livePreviewValue ?? sliderValue;
+  const brainEffortLabel = (() => {
+    if (!displayedEffortValue) return "-";
+    if (isPresetMode) {
+      const meta =
+        CUSTOM_EFFORT_TIER_META[displayedEffortValue as CustomEffortTierId] ??
+        CUSTOM_EFFORT_TIER_META[customEffortConfig.activeTier];
+      return meta.label;
+    }
+    const matchedOption = sliderOptions?.find((opt) => opt.value === displayedEffortValue);
+    if (matchedOption?.shortLabel) return matchedOption.shortLabel;
+    return formatEffortTickLabel(displayedEffortValue).tickLabel;
+  })();
+
+  const badgeBrandId = resolveModelRowBrandId({
+    slug: sliderModelId ?? "",
+    name: sliderModelName,
+  });
+  const badgeModelCodeName = formatPickerBadgeModelCodeName(sliderModelName, sliderModelId);
+  const badgeEffortSemantic = resolveEffortSemanticColors(displayedEffortValue ?? brainEffortLabel);
+  const badgeTelemetryStyle = {
+    "--pmx-effort-color-dark": badgeEffortSemantic.dark,
+    "--pmx-effort-color-light": badgeEffortSemantic.light,
+    "--pmx-effort-glow-dark": badgeEffortSemantic.glowDark,
+    "--pmx-effort-glow-light": badgeEffortSemantic.glowLight,
+  } as CSSProperties;
+
+  const handleBrainClick = () => {
+    if (prismuxActions) {
+      prismuxActions.setAppearance((prev) => {
+        const current = normalizeReasoningSliderConfig(
+          prev.reasoningSlider,
+          DEFAULT_REASONING_SLIDER_CONFIG,
+        );
+        if (current.preference !== "off") {
+          writeRememberedRunnerPreference(current.preference);
+        }
+        const remembered = readRememberedRunnerPreference();
+        return {
+          ...prev,
+          reasoningSlider: normalizeReasoningSliderConfig({
+            ...current,
+            preference: resolveToggledReasoningSliderPreference(current.preference, remembered),
+          }),
+        };
+      });
+      return;
+    }
+    const nextPreference = resolveToggledReasoningSliderPreference(
+      effectiveRunnerPreference,
+      readRememberedRunnerPreference(),
+    );
+    setFallbackMinimalSlider(nextPreference === "off");
+  };
+
+  const brainTooltip = isMinimalSlider
+    ? isZh
+      ? `${badgeModelCodeName} · ${brainEffortLabel} · 极简滑块（点击切回奔跑小人滑块）`
+      : `${badgeModelCodeName} · ${brainEffortLabel} · Minimal slider (click for animated runner)`
+    : isZh
+      ? `${badgeModelCodeName} · ${brainEffortLabel}（点击切换极简滑块）`
+      : `${badgeModelCodeName} · ${brainEffortLabel} (click to switch to minimal slider)`;
+
+  const badgeModelSizeClass = resolveTelemetryLabelSizeClass(badgeModelCodeName);
+  const badgeEffortSizeClass = resolveTelemetryLabelSizeClass(brainEffortLabel);
+  const isUnifiedTelemetryTile = Boolean(picker.isUnifiedLayout);
+
+  const telemetryBadgeButton = (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-model-picker-brain-badge="true"
+            data-model-picker-brain-effort={brainEffortLabel}
+            data-model-picker-badge-model-code={badgeModelCodeName}
+            data-model-picker-slider-style={isMinimalSlider ? "minimal" : "runner"}
+            data-pmx-effort-badge-tile="true"
+            aria-pressed={isMinimalSlider}
+            onClick={handleBrainClick}
+            aria-label={brainTooltip}
+            style={badgeTelemetryStyle}
+            className={cn(
+              "relative flex cursor-pointer flex-col items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              isUnifiedTelemetryTile
+                ? cn(
+                    "w-15 shrink-0 self-stretch gap-0 border-r border-border bg-[var(--pmx-picker-rail-surface)] px-1 py-1",
+                    isMinimalSlider
+                      ? "min-h-[46px] bg-foreground/[0.055] hover:bg-foreground/[0.09]"
+                      : "min-h-[52px] hover:bg-foreground/[0.045]",
+                  )
+                : cn(
+                    "w-15 shrink-0 min-h-[48px] gap-0 rounded-lg border px-1 py-1",
+                    isMinimalSlider
+                      ? "border-foreground/[0.18] bg-foreground/[0.06] hover:bg-foreground/[0.1]"
+                      : "border-transparent hover:border-foreground/[0.1] hover:bg-foreground/[0.05]",
+                  ),
+            )}
+          >
+            {isMinimalSlider ? (
+              <span
+                aria-hidden="true"
+                data-model-picker-minimal-indicator="true"
+                className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-foreground/55"
+              />
+            ) : null}
+            <AgentBrandLogo
+              provider={badgeBrandId ?? sliderProvider ?? "custom"}
+              size={isMinimalSlider ? 14 : 15}
+              className="mb-0.5 shrink-0"
+              iconClassName="text-foreground"
+            />
+            <span
+              data-model-picker-badge-model="true"
+              className={cn(
+                "max-w-full truncate font-semibold leading-tight tracking-tight text-foreground/92",
+                badgeModelSizeClass,
+              )}
+            >
+              {badgeModelCodeName}
+            </span>
+            <span
+              data-model-picker-brain-label="true"
+              data-pmx-effort-badge-color="true"
+              className={cn(
+                "max-w-full truncate pb-px font-bold leading-snug tracking-tight tabular-nums",
+                badgeEffortSizeClass,
+              )}
+            >
+              {brainEffortLabel}
+            </span>
+          </button>
+        }
+      />
+      <TooltipPopup side="left" sideOffset={8} align="center">
+        {brainTooltip}
+      </TooltipPopup>
+    </Tooltip>
+  );
+
+  const sliderNode =
+    sliderOptions && sliderOptions.length > 0 ? (
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <PrismuxReasoningEffortSlider
+          modelId={sliderModelId}
+          modelName={sliderModelName}
+          provider={sliderProvider}
+          options={sliderOptions}
+          value={sliderValue}
+          disabled={locked}
+          locale={sliderLocale}
+          label={null}
+          showStops={false}
+          showScaleTicks
+          showRunner
+          runnerPreference={effectiveRunnerPreference}
+          runnerSizePercent={reasoningSliderConfig?.runnerSizePercent}
+          deepseekDefaultRunner={reasoningSliderConfig?.deepseekDefaultRunner}
+          compact
+          ariaLabel={gt("Reasoning effort")}
+          onPreviewChange={(previewVal) => {
+            setLivePreviewValue(previewVal);
+            if (
+              isPresetMode &&
+              (previewVal === null ||
+                previewVal === "low" ||
+                previewVal === "med" ||
+                previewVal === "high" ||
+                previewVal === "max" ||
+                previewVal === "ultra")
+            ) {
+              picker.setPreviewTierId?.(previewVal);
+            }
+          }}
+          onChange={handleSliderChange}
+        />
+        {locked ? (
+          <div className="text-xs text-muted-foreground/85">
+            {messages(ULTRATHINK_IN_BODY_NOTE)}
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+
+  if (picker.isUnifiedLayout) {
+    return (
+      <div
+        data-composer-unified-options="true"
+        data-composer-effort-mode={isPresetMode ? "preset" : "model"}
+        data-composer-slider-style={isMinimalSlider ? "minimal" : "runner"}
+        className="flex flex-col"
+      >
+        {sliderNode ? (
+          <div className="flex items-stretch">
+            {/* Full-bleed bottom-left live telemetry tile (brand logo + model codename + semantic effort) aligned flush under w-15 rail */}
+            {telemetryBadgeButton}
+
+            {/* Bottom-right compact animated reasoning slider with equidistant non-interactive scale labels */}
+            <div className="flex min-w-0 flex-1 items-center px-3.5 py-1">{sliderNode}</div>
+          </div>
+        ) : null}
+
+        {hasCuratedSpeedRow ? (
+          <div className={cn("px-3 pb-2", sliderNode && "border-t border-border pt-1.5")}>
+            <UnifiedSpeedRow traitsInput={traitsInput} traits={traits} />
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
-    <div data-composer-unified-options="true" className="flex flex-col gap-2 px-3 py-2.5">
-      {sliderOptions && sliderOptions.length > 0 ? (
-        <div className="flex flex-col gap-1">
-          <PrismuxReasoningEffortSlider
-            modelId={traitsInput.model}
-            modelName={modelLabel}
-            provider={traitsInput.provider}
-            options={sliderOptions}
-            value={sliderValue}
-            disabled={locked}
-            locale={sliderLocale}
-            label={gt("Reasoning effort")}
-            showStops={false}
-            showRunner
-            runnerPreference={reasoningSliderConfig?.preference}
-            runnerSizePercent={reasoningSliderConfig?.runnerSizePercent}
-            deepseekDefaultRunner={reasoningSliderConfig?.deepseekDefaultRunner}
-            compact
-            ariaLabel={gt("Reasoning effort")}
-            onChange={handleSliderChange}
-          />
-          {locked ? (
-            <div className="text-xs text-muted-foreground/85">
-              {messages(ULTRATHINK_IN_BODY_NOTE)}
-            </div>
-          ) : null}
+    <div
+      data-composer-unified-options="true"
+      data-composer-slider-style={isMinimalSlider ? "minimal" : "runner"}
+      className="flex flex-col gap-2 px-3 py-2.5"
+    >
+      {sliderNode ? (
+        <div className="flex items-center gap-2.5">
+          {telemetryBadgeButton}
+          {sliderNode}
         </div>
       ) : null}
 

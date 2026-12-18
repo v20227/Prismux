@@ -61,6 +61,12 @@ export interface PluginRuntimeLogEntry {
   readonly message: string;
 }
 
+export interface PluginPlatformSupportInfo {
+  readonly os: readonly ("win32" | "darwin" | "linux")[];
+  readonly summaryZh?: string;
+  readonly summaryEn?: string;
+}
+
 export interface PluginCenterItem {
   readonly id: string;
   readonly title: string;
@@ -90,6 +96,7 @@ export interface PluginCenterItem {
   readonly contributions: PluginCapabilityContributions;
   readonly declarativeUi?: DeclarativeUiPanelSpec;
   readonly iconUrl?: string;
+  readonly platformSupport?: PluginPlatformSupportInfo;
 }
 
 export interface OfficialCatalogPluginRaw {
@@ -116,6 +123,7 @@ export interface OfficialCatalogPluginRaw {
   readonly contributions?: Partial<PluginCapabilityContributions>;
   readonly declarativeUi?: DeclarativeUiPanelSpec;
   readonly iconUrl?: string;
+  readonly platformSupport?: PluginPlatformSupportInfo;
 }
 
 export interface InstalledPluginRaw {
@@ -139,6 +147,7 @@ export interface InstalledPluginRaw {
   readonly contributions?: Partial<PluginCapabilityContributions>;
   readonly declarativeUi?: DeclarativeUiPanelSpec;
   readonly iconUrl?: string;
+  readonly platformSupport?: PluginPlatformSupportInfo;
 }
 
 export interface EvaluatedPermissionItem {
@@ -840,6 +849,50 @@ export function evaluatePluginTrustAudit(
   };
 }
 
+const OFFICIAL_PLATFORM_SUPPORT_MAP: Readonly<Record<string, PluginPlatformSupportInfo>> = {
+  qq: {
+    os: ["win32", "darwin", "linux"],
+    summaryZh: "全平台外部 OneBot · 一键托管限 Win",
+    summaryEn: "All OS External OneBot · Managed on Win",
+  },
+  "composer-mascots": {
+    os: ["win32", "darwin", "linux"],
+    summaryZh: "全平台（Win / macOS / Linux）",
+    summaryEn: "All OS (Win / macOS / Linux)",
+  },
+};
+
+function parsePlatformSupport(raw: unknown): PluginPlatformSupportInfo | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const rawOs = Array.isArray(rec.os) ? rec.os : [];
+  const os = rawOs.filter(
+    (entry): entry is "win32" | "darwin" | "linux" =>
+      entry === "win32" || entry === "darwin" || entry === "linux",
+  );
+  if (os.length === 0) return undefined;
+  const summaryZh =
+    typeof rec.summaryZh === "string" && rec.summaryZh.trim() ? rec.summaryZh.trim() : undefined;
+  const summaryEn =
+    typeof rec.summaryEn === "string" && rec.summaryEn.trim() ? rec.summaryEn.trim() : undefined;
+  return {
+    os,
+    ...(summaryZh ? { summaryZh } : {}),
+    ...(summaryEn ? { summaryEn } : {}),
+  };
+}
+
+export function formatPluginPlatformBadge(
+  support: PluginPlatformSupportInfo | undefined,
+): string | null {
+  if (!support) return null;
+  if (support.summaryZh) return support.summaryZh;
+  const labels = support.os.map((os) =>
+    os === "win32" ? "Win" : os === "darwin" ? "macOS" : "Linux",
+  );
+  return labels.length === 3 ? "全平台（Win / macOS / Linux）" : labels.join(" / ");
+}
+
 export function parseCatalogPluginsPayload(payload: unknown): OfficialCatalogPluginRaw[] {
   const root = asRecord(payload);
   const list = Array.isArray(root?.plugins) ? root.plugins : [];
@@ -855,6 +908,7 @@ export function parseCatalogPluginsPayload(payload: unknown): OfficialCatalogPlu
     const permissions = asStringArray(rec.permissions);
     const parsedContributions = parseContributions(rec.contributions ?? rec.contributes);
     const parsedDeclarativeUi = parseDeclarativeUiField(rec.declarativeUi ?? rec.declarativePanel);
+    const parsedPlatformSupport = parsePlatformSupport(rec.platformSupport);
     result.push({
       id,
       packageName: asString(rec.packageName, `@prismux/plugin-${id}`),
@@ -885,6 +939,7 @@ export function parseCatalogPluginsPayload(payload: unknown): OfficialCatalogPlu
       ...(typeof rec.iconUrl === "string" && rec.iconUrl.trim().length > 0
         ? { iconUrl: rec.iconUrl.trim() }
         : {}),
+      ...(parsedPlatformSupport ? { platformSupport: parsedPlatformSupport } : {}),
     });
   }
   return result;
@@ -936,6 +991,9 @@ export function parseInstalledPluginsPayload(payload: unknown): InstalledPluginR
     const parsedDeclarativeUi = parseDeclarativeUiField(
       manifest?.declarativeUi ?? rec.declarativeUi ?? rec.declarativePanel,
     );
+    const parsedPlatformSupport = parsePlatformSupport(
+      manifest?.platformSupport ?? rec.platformSupport,
+    );
     result.push({
       id,
       packageName: asString(rec.packageName, asString(manifest?.packageName, id)),
@@ -965,6 +1023,7 @@ export function parseInstalledPluginsPayload(payload: unknown): InstalledPluginR
       ...(typeof rec.iconUrl === "string" && rec.iconUrl.trim().length > 0
         ? { iconUrl: rec.iconUrl.trim() }
         : {}),
+      ...(parsedPlatformSupport ? { platformSupport: parsedPlatformSupport } : {}),
     });
   }
   return result;
@@ -1039,6 +1098,12 @@ export function mergePluginCenterItems(
       ),
       ...(declarativeUi ? { declarativeUi } : {}),
       ...((inst?.iconUrl ?? cat.iconUrl) ? { iconUrl: inst?.iconUrl ?? cat.iconUrl } : {}),
+      ...((cat.platformSupport ?? inst?.platformSupport ?? OFFICIAL_PLATFORM_SUPPORT_MAP[cat.id])
+        ? {
+            platformSupport:
+              cat.platformSupport ?? inst?.platformSupport ?? OFFICIAL_PLATFORM_SUPPORT_MAP[cat.id],
+          }
+        : {}),
     });
   }
 

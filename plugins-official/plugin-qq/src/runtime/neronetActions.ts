@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { writeFileAtomicSync } from "../version.js";
 import { NERONET_VERSION, type QqRuntimeMode } from "./types.js";
 import { buildWslWorkdirGuardLines, execWslBashScript } from "./wslExec.js";
+import { resolveLinuxNativeWorkdirPath } from "./linuxHostExec.js";
 
 export type NeroNetActionCategoryKey =
   | "group-notice"
@@ -164,6 +165,9 @@ export function resolveNeroNetConfigDir(options: {
   neronetWinDir?: string;
   isolatedDataDir?: string;
 }): string | null {
+  if (options.mode === "linux-native") {
+    return join(resolveLinuxNativeWorkdirPath(".prismux-qq-linux"), "neronet", "data", "config");
+  }
   if (options.mode === "win-isolated") {
     if (options.isolatedDataDir?.trim()) {
       const base = resolve(options.isolatedDataDir.trim());

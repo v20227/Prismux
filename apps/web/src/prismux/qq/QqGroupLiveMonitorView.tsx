@@ -577,10 +577,9 @@ export const QqGroupLiveMonitorView = memo(function QqGroupLiveMonitorView({
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setPluginUnavailableReason(msg);
-      } finally {
-        groupsInFlightRef.current = false;
-        if (!silent) setLoadingGroups(false);
       }
+      groupsInFlightRef.current = false;
+      if (!silent) setLoadingGroups(false);
     },
     [initialGroupId, requestJson],
   );
@@ -625,10 +624,9 @@ export const QqGroupLiveMonitorView = memo(function QqGroupLiveMonitorView({
             description: err instanceof Error ? err.message : String(err),
           });
         }
-      } finally {
-        messagesInFlightRef.current = false;
-        if (!silent) setLoadingMessages(false);
       }
+      messagesInFlightRef.current = false;
+      if (!silent) setLoadingMessages(false);
     },
     [requestJson],
   );
@@ -843,9 +841,8 @@ export const QqGroupLiveMonitorView = memo(function QqGroupLiveMonitorView({
         title: "发送到群聊失败",
         description: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setSending(false);
     }
+    setSending(false);
   };
 
   const handleClearCurrentGroup = async () => {
@@ -868,9 +865,8 @@ export const QqGroupLiveMonitorView = memo(function QqGroupLiveMonitorView({
         title: "清空群聊实况失败",
         description: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setClearing(false);
     }
+    setClearing(false);
   };
 
   const openQqGovernanceSettings = () => {

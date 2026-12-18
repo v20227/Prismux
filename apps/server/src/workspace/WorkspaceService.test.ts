@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Real git check-ref-format validation for worktree branch derivation tests.
+import * as NodeChildProcess from "node:child_process";
 import {
   CommandId,
   EventId,
@@ -799,6 +801,207 @@ it.live(
       });
       assert.equal(resetWs.branch, "main");
       assert.equal(headBranch, "main");
+    }).pipe(Effect.provide(testLayer));
+  },
+);
+
+it.effect(
+  "derives git-valid worktree branch names for prefixed ws: IDs, non-ASCII titles, ref edge cases, and D/F conflicts",
+  () => {
+    const localBranches = ["main", "prismux/foo", "prismux/nested/child", "prismux/MixedCase"];
+    const requestedNewRefs: Array<string> = [];
+    let forceCreateFailure: Error | null = null;
+
+    const layerDb = NodeSqliteClient.layer({ filename: ":memory:" });
+    const layerInfra = Layer.mergeAll(
+      OrchestrationEventStore.layer,
+      OrchestrationCommandReceipts.layer,
+    );
+    const layerBaseStores = Layer.mergeAll(
+      EventStore.layerFromOrchestrationEventStore,
+      ProjectionStore.layer,
+      ProjectStore.layer,
+      WorkspaceStore.layer,
+    ).pipe(Layer.provideMerge(layerInfra));
+    const layerSink = EventSink.layer.pipe(Layer.provideMerge(layerBaseStores));
+    const layerGitMock = Layer.mock(GitWorkflowService.GitWorkflowService)({
+      repositoryRoot: (cwd) => Effect.succeed(cwd),
+      currentBranch: () => Effect.succeed("main"),
+      listLocalBranchNames: () => Effect.succeed([...localBranches]),
+      createWorktree: (input) => {
+        if (forceCreateFailure !== null) {
+          return Effect.fail(forceCreateFailure as never);
+        }
+        const refName = input.newRefName ?? "worktree-branch";
+        requestedNewRefs.push(refName);
+        NodeChildProcess.execFileSync("git", ["check-ref-format", "--branch", refName], {
+          stdio: "pipe",
+        });
+        localBranches.push(refName);
+        return Effect.succeed({
+          worktree: {
+            path: `${input.cwd}/.worktrees/${refName.replaceAll("/", "-")}`,
+            refName,
+          },
+        } as never);
+      },
+      removeWorktree: () => Effect.void,
+    });
+    const layerThreadsMock = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      dispatch: () => Effect.succeed({ storedEvents: [], receipt: {} } as never),
+    });
+    const testLayer = WorkspaceService.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          layerBaseStores,
+          layerSink,
+          IdAllocator.layer,
+          layerGitMock,
+          layerThreadsMock,
+        ),
+      ),
+      Layer.provideMerge(layerDb),
+    );
+
+    return Effect.gen(function* () {
+      yield* runMigrations();
+      const sink = yield* EventSink.EventSinkV2;
+      const service = yield* WorkspaceService.WorkspaceService;
+
+      const now = "2026-12-16T10:55:00.000Z";
+      const projectId = ProjectId.make("proj:branch-sanitize");
+      yield* sink.commitProjectCommand({
+        commandId: CommandId.make("cmd:proj-branch-sanitize"),
+        projectId,
+        commandType: "project.create",
+        acceptedAt: DateTime.makeUnsafe(now),
+        event: {
+          eventId: EventId.make("ev:proj-branch-sanitize"),
+          aggregateKind: "project",
+          aggregateId: projectId,
+          type: "project.created",
+          occurredAt: now,
+          commandId: CommandId.make("cmd:proj-branch-sanitize"),
+          causationEventId: null,
+          correlationId: CommandId.make("cmd:proj-branch-sanitize"),
+          metadata: {},
+          payload: {
+            projectId,
+            title: "dsh-wallpaper-engine",
+            workspaceRoot: "D:\\Harbor\\02_Forks\\dsh-wallpaper-engine",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      });
+
+      // 1. Empty title with `ws:<uuid>` ID must strip the illegal `:` prefix.
+      const untitled = yield* service.create({
+        commandId: CommandId.make("cmd:ws-untitled"),
+        workspaceId: WorkspaceId.make("ws:28b1c9b3-1887-4c0e-9b30-afed46a5ecff"),
+        projectId,
+        kind: "worktree",
+      });
+      assert.equal(untitled.branch, "prismux/ws-28b1c9b3");
+
+      // 2. Pure CJK title must fall back to a valid sanitized `ws-<token>` branch.
+      const chineseTitle = yield* service.create({
+        commandId: CommandId.make("cmd:ws-cjk"),
+        workspaceId: WorkspaceId.make("ws:abcdef12-3456-4789-9abc-def012345678"),
+        projectId,
+        kind: "worktree",
+        title: "新建工作区",
+      });
+      assert.equal(chineseTitle.branch, "prismux/ws-abcdef12");
+
+      // 3. Git-illegal sequences (`..`, leading `.`, `.lock`, long title sliced at `.`) are sanitized.
+      const trickyTitle = yield* service.create({
+        commandId: CommandId.make("cmd:ws-tricky"),
+        workspaceId: WorkspaceId.make("ws:11111111-1111-4111-8111-111111111111"),
+        projectId,
+        kind: "worktree",
+        title: "v1..v2/.hidden/bar.lock",
+      });
+      assert.equal(trickyTitle.branch, "prismux/v1.v2/hidden/bar");
+
+      const longDottedTitle = yield* service.create({
+        commandId: CommandId.make("cmd:ws-long-dot"),
+        workspaceId: WorkspaceId.make("ws:22222222-2222-4222-8222-222222222222"),
+        projectId,
+        kind: "worktree",
+        title: `${"a".repeat(59)}.tail`,
+      });
+      assert.equal(longDottedTitle.branch, `prismux/${"a".repeat(59)}`);
+
+      // 4. D/F ref hierarchy conflicts (`prismux/foo` vs `prismux/foo/bar` and `prismux/nested/child` vs `prismux/nested`).
+      const childOfExisting = yield* service.create({
+        commandId: CommandId.make("cmd:ws-df-child"),
+        workspaceId: WorkspaceId.make("ws:33333333-3333-4333-8333-333333333333"),
+        projectId,
+        kind: "worktree",
+        title: "foo/bar",
+      });
+      assert.equal(childOfExisting.branch, "prismux/foo-2/bar");
+
+      const parentOfExisting = yield* service.create({
+        commandId: CommandId.make("cmd:ws-df-parent"),
+        workspaceId: WorkspaceId.make("ws:44444444-4444-4444-8444-444444444444"),
+        projectId,
+        kind: "worktree",
+        title: "nested",
+      });
+      assert.equal(parentOfExisting.branch, "prismux/nested-2");
+
+      // 5. Case-insensitive collision (Windows/macOS refs) avoids colliding with `prismux/MixedCase`.
+      const caseCollision = yield* service.create({
+        commandId: CommandId.make("cmd:ws-case"),
+        workspaceId: WorkspaceId.make("ws:55555555-5555-4555-8555-555555555555"),
+        projectId,
+        kind: "worktree",
+        title: "mixedcase",
+      });
+      assert.equal(caseCollision.branch, "prismux/mixedcase-2");
+
+      // 6. Explicit requested branch with illegal characters is sanitized cleanly.
+      const explicitSanitized = yield* service.create({
+        commandId: CommandId.make("cmd:ws-explicit-dirty"),
+        workspaceId: WorkspaceId.make("ws:66666666-6666-4666-8666-666666666666"),
+        projectId,
+        kind: "worktree",
+        branch: "ws:custom..branch.lock",
+      });
+      assert.equal(explicitSanitized.branch, "ws-custom.branch");
+
+      // 7. Existing top-level `prismux` branch must not block `prismux/...` worktree creation.
+      localBranches.push("prismux");
+      const topLevelConflict = yield* service.create({
+        commandId: CommandId.make("cmd:ws-top-conflict"),
+        workspaceId: WorkspaceId.make("ws:77777777-7777-4777-8777-777777777777"),
+        projectId,
+        kind: "worktree",
+      });
+      assert.equal(topLevelConflict.branch, "prismux-2/ws-77777777");
+
+      // 8. Underlying provision-worktree error detail is surfaced in WorkspaceMutationError.message.
+      forceCreateFailure = new Error("fatal: simulated git worktree failure");
+      const failedExit = yield* Effect.exit(
+        service.mutate({
+          type: "workspace.create",
+          commandId: CommandId.make("cmd:ws-fail-detail"),
+          workspaceId: WorkspaceId.make("ws:88888888-8888-4888-8888-888888888888"),
+          projectId,
+          kind: "worktree",
+          title: "will-fail",
+        }),
+      );
+      assert.equal(failedExit._tag, "Failure");
+      if (failedExit._tag === "Failure") {
+        assert.include(String(failedExit.cause), "fatal: simulated git worktree failure");
+      }
+
+      assert.equal(requestedNewRefs.length, 9);
     }).pipe(Effect.provide(testLayer));
   },
 );

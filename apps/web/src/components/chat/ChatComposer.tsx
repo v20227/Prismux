@@ -123,6 +123,7 @@ import {
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
+import { resolveBtwRuntimeMode } from "./btwMode";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
@@ -265,7 +266,6 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import { parseArenaCommand } from "@prismux/core-shared/composerTrigger";
 import {
   ArrowRightIcon,
   BuildingIcon,
@@ -473,10 +473,11 @@ export interface ChatComposerProps {
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
+  onOpenExtensionsSidebar?: (() => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatOffered?: boolean;
   sideChatDisabledReason?: string | null;
-  /** Enables Split Arena dual-model duel button and `/arena` (`/vs`) slash command. */
+  /** Enables Split Arena multi-model comparison button in the composer toolbar. */
   splitArenaContext?: {
     readonly projectId: ProjectId;
     readonly projectCwd: string;
@@ -503,7 +504,11 @@ export interface ChatComposerProps {
 
   runtimeMode: RuntimeMode;
   defaultRuntimeMode?: RuntimeMode;
-  /** Locks permission switcher to a read-only BTW lock badge inside side-question tabs. */
+  /** Dedicated simplified composer layout for BTW side-question drawers. */
+  btwMode?: boolean | undefined;
+  /** Parent thread permission ceiling for BTW side-question tabs (inherits parent mode without escalating). */
+  btwParentRuntimeModeCeiling?: RuntimeMode | undefined;
+  /** Legacy read-only lock badge override (prefer `btwMode` + `btwParentRuntimeModeCeiling`). */
   readOnlyBtwLock?: boolean | undefined;
 
   lockedProvider: ProviderDriverKind | null;
@@ -548,7 +553,7 @@ export interface ChatComposerProps {
   /** True while the pinned message queue dock sits directly above the composer. */
   hasPinnedQueueAbove?: boolean;
 
-  onCompactContext: () => void;
+  onCompactContext: (instructions?: string) => void;
   onSend: (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -1161,10 +1166,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const arenaSessionsById = useSplitArenaStore((state) => state.sessionsById);
   const activeArenaMembership = findActiveArenaForThread(arenaSessionsById, activeArenaThreadRef);
   const { busyKey: arenaBusyKey, adoptCompetitor: adoptArenaCompetitor } = useSplitArenaActions();
+  const isBtwComposer = props.btwMode === true || props.readOnlyBtwLock === true;
   const splitArenaAvailable =
-    props.splitArenaContext !== null &&
-    props.splitArenaContext !== undefined &&
-    props.readOnlyBtwLock !== true;
+    props.splitArenaContext !== null && props.splitArenaContext !== undefined && !isBtwComposer;
   const openSplitArenaDialog = (seedPrompt?: string) => {
     if (!splitArenaAvailable) return;
     setSplitArenaInitialPrompt(seedPrompt ?? promptRef.current);
@@ -1304,10 +1308,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatOffered: props.sideChatOffered ?? props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
-    splitArenaAvailable,
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
     selectedProvider,
+    selectedProviderDisplayName: selectedProviderEntry?.displayName,
     selectedProviderSkills,
     selectedProviderSlashCommands,
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
@@ -1319,7 +1323,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const composerMenuOpen = Boolean(composerTrigger);
   const composerMenuSearchKey = composerTrigger
-    ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
+    ? `${composerSuggestionListId}:${selectedProviderEntry?.instanceId ?? selectedProvider}:${gitCwd ?? ""}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
   const activeComposerMenuItemId = resolveComposerMenuActiveItemId({
     items: composerMenuItems,
@@ -1354,11 +1358,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   ).length;
   const isChiefWorkspace = isChiefWorkspaceProp ?? isChiefWorkspaceCwd(gitCwd);
   const chiefWorkspaceMode =
-    isChiefWorkspace && props.readOnlyBtwLock !== true
+    isChiefWorkspace && !isBtwComposer
       ? { secretaryName: extractChiefSecretaryName(projectName) }
       : undefined;
   const handleEffectiveRuntimeModeChange = (mode: RuntimeMode) => {
     if (chiefWorkspaceMode) return;
+    if (props.btwParentRuntimeModeCeiling) {
+      handleRuntimeModeChange(
+        resolveBtwRuntimeMode(props.btwParentRuntimeModeCeiling, { requestedRuntimeMode: mode }),
+      );
+      return;
+    }
     handleRuntimeModeChange(mode);
   };
   const showComposerApprovalCard =
@@ -2165,15 +2175,48 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     if (item.type === "slash-command") {
-      if (item.command === "model") {
-        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
-          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
-          focusEditorAfterReplace: false,
-        });
-        if (applied) {
-          setComposerHighlightedItemId(null);
-          setIsComposerModelPickerOpen(true);
+      if (item.command === "compact") {
+        if (!compactSlashCommandAvailable) {
+          const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          });
+          if (applied) setComposerHighlightedItemId(null);
+          toastManager.add({
+            type: "warning",
+            title: gt("Nothing to compact yet"),
+            description: gt("Send a message first before compacting context with /compact."),
+          });
+          return;
         }
+        const replacement = "/compact ";
+        const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+          snapshot.value,
+          trigger.rangeEnd,
+          replacement,
+        );
+        const applied = applyPromptReplacement(
+          trigger.rangeStart,
+          replacementRangeEnd,
+          replacement,
+          { expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd) },
+        );
+        if (applied) setComposerHighlightedItemId(null);
+        return;
+      }
+      if (item.command === "plan") {
+        const replacement = "/plan ";
+        const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+          snapshot.value,
+          trigger.rangeEnd,
+          replacement,
+        );
+        const applied = applyPromptReplacement(
+          trigger.rangeStart,
+          replacementRangeEnd,
+          replacement,
+          { expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd) },
+        );
+        if (applied) setComposerHighlightedItemId(null);
         return;
       }
       if (item.command === "clear") {
@@ -2189,39 +2232,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (item.command === "side" || item.command === "btw") {
         if (props.sideChatDisabledReason) return;
         const replacement = `/${item.command} `;
-        const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
-          snapshot.value,
-          trigger.rangeEnd,
-          replacement,
-        );
-        const applied = applyPromptReplacement(
-          trigger.rangeStart,
-          replacementRangeEnd,
-          replacement,
-          { expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd) },
-        );
-        if (applied) setComposerHighlightedItemId(null);
-        return;
-      }
-      if (item.command === "arena" || item.command === "vs") {
-        if (!splitArenaAvailable) return;
-        const replacement = `/${item.command} `;
-        const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
-          snapshot.value,
-          trigger.rangeEnd,
-          replacement,
-        );
-        const applied = applyPromptReplacement(
-          trigger.rangeStart,
-          replacementRangeEnd,
-          replacement,
-          { expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd) },
-        );
-        if (applied) setComposerHighlightedItemId(null);
-        return;
-      }
-      if (item.command === "compact") {
-        const replacement = "/compact ";
         const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
           snapshot.value,
           trigger.rangeEnd,
@@ -2562,12 +2572,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event?.preventDefault();
       if (isSendBusy || environmentUnavailable !== null) return false;
       onResume();
-      return true;
-    }
-    const arenaCommand = splitArenaAvailable ? parseArenaCommand(promptRef.current) : null;
-    if (arenaCommand !== null) {
-      event?.preventDefault();
-      openSplitArenaDialog(arenaCommand.prompt);
       return true;
     }
     const submission = submitComposerDraft({
@@ -2976,6 +2980,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       defaultRuntimeMode={props.defaultRuntimeMode}
       compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
       readOnlyBtwLock={props.readOnlyBtwLock}
+      btwModeCeiling={props.btwParentRuntimeModeCeiling}
       chiefWorkspaceMode={chiefWorkspaceMode}
       handleRuntimeModeChange={handleEffectiveRuntimeModeChange}
       composerControlsCollapsed={composerControlsCollapsed}
@@ -2991,7 +2996,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onOpenProviderSetup={onOpenProviderSetup}
       providerCatalogPending={providerCatalogPending}
       isSendBusy={isSendBusy}
-      multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
+      multipleModelsEnabled={!isBtwComposer && routeKind === "draft" && supportsMultipleModels}
       multipleModelSelections={multipleModelSelections}
       onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
       selectedModelSelection={selectedModelSelection}
@@ -3376,7 +3381,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const loadingToast = toastManager.add({
         type: "loading",
         title: gt("Loading thread context…"),
-        timeout: 0,
         data: { threadRef: routeThreadRef, hideCopyButton: true },
       });
       const importResult = await settlePromise(() =>
@@ -4183,41 +4187,51 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             latestRunStatus={latestMascotThreadRun?.status ?? null}
             promptLength={prompt.length}
             promptActive={prompt.trim().length > 0}
-            hidden={shouldHideComposerMascot({
-              hiddenThread,
-              backgroundThread,
-              isComposerCollapsedMobile,
-              inVisibleSplitPane,
-            })}
+            onOpenExtensionsSidebar={props.onOpenExtensionsSidebar}
+            hidden={
+              isBtwComposer ||
+              shouldHideComposerMascot({
+                hiddenThread,
+                backgroundThread,
+                isComposerCollapsedMobile,
+                inVisibleSplitPane,
+              })
+            }
           />
           <ComposerSeasonalPropStage
             hasTopDrawerOverlap={
               showComposerTopDrawer || shelfItems.length > 0 || Boolean(props.hasPinnedQueueAbove)
             }
-            hidden={shouldHideComposerMascot({
-              hiddenThread,
-              backgroundThread,
-              isComposerCollapsedMobile,
-              inVisibleSplitPane,
-            })}
+            hidden={
+              isBtwComposer ||
+              shouldHideComposerMascot({
+                hiddenThread,
+                backgroundThread,
+                isComposerCollapsedMobile,
+                inVisibleSplitPane,
+              })
+            }
           />
           <ComposerSurface.Main
             ref={composerMainSurfaceRef}
             data-inline-resting-controls="true"
-            data-pmx-composer-layout="agy"
+            data-pmx-composer-layout={isBtwComposer ? "btw" : "agy"}
+            data-pmx-btw-composer={isBtwComposer ? "1" : undefined}
             data-pmx-composer-active={isTurnRunningForComposer || isSendBusy ? "1" : "0"}
-            className={cn("rounded-[20px] p-1", composerProviderState.composerFrameClassName)}
+            className={cn(
+              isBtwComposer ? "rounded-2xl p-1" : "rounded-3xl p-1",
+              composerProviderState.composerFrameClassName,
+            )}
           >
+            {/* 上方存在排队消息 / 抽屉 / 货架等叠层时，隐藏 Pet 与季节吉祥物以兼容排版，但保留季节/节气上下文堆条 */}
             <ComposerSeasonalFrameOverlay
               layer="roof"
-              hideRoofBuildup={
-                showComposerTopDrawer ||
-                shelfItems.length > 0 ||
-                Boolean(props.hasPinnedQueueAbove) ||
-                isComposerCollapsedMobile
+              hideRoofBuildup={isBtwComposer || isComposerCollapsedMobile}
+              compactOverlap={
+                showComposerTopDrawer || shelfItems.length > 0 || Boolean(props.hasPinnedQueueAbove)
               }
             />
-            {!isComposerCollapsedMobile ? (
+            {!isComposerCollapsedMobile && !isBtwComposer ? (
               <div
                 data-pmx-composer-top-tray="1"
                 className="relative z-[1] flex min-w-0 flex-wrap items-center justify-between gap-1 px-2 pb-1.5 pt-0.5 text-xs"
@@ -4288,7 +4302,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         }
                       />
                       <TooltipPopup side="top">
-                        {gt("Compare 2–4 models side by side in isolated Git worktrees (/arena)")}
+                        {gt("Compare 2–4 models side by side in isolated Git worktrees")}
                       </TooltipPopup>
                     </Tooltip>
                   ) : null}
@@ -4550,7 +4564,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                   ? gt("Enable a provider in Settings to send a message")
                                   : (runningIdlePlaceholder ??
                                     offeredPromptSuggestion ??
-                                    m(ORCA_COMPOSER_PLACEHOLDER))
+                                    (isBtwComposer
+                                      ? gt("Ask a side question, @ mention files, / commands")
+                                      : m(ORCA_COMPOSER_PLACEHOLDER)))
                         }
                         placeholderSuffix={
                           offeredPromptSuggestion !== null ? (
@@ -4685,6 +4701,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             accessDisplay="icon"
                             emphasized={compatibleRuntimeMode !== props.defaultRuntimeMode}
                             readOnlyBtwLock={props.readOnlyBtwLock === true}
+                            btwModeCeiling={props.btwParentRuntimeModeCeiling}
                             chiefWorkspaceMode={chiefWorkspaceMode}
                             onRuntimeModeChange={handleEffectiveRuntimeModeChange}
                           />

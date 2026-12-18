@@ -1,4 +1,9 @@
-import { ThreadId, type EnvironmentId, type ProviderInstanceId } from "@prismux/core-contracts";
+import {
+  PlanId,
+  ThreadId,
+  type EnvironmentId,
+  type ProviderInstanceId,
+} from "@prismux/core-contracts";
 
 import type { LinkedThreadSurface } from "./linkedThreadSurface";
 import type { AgentBrandId } from "./prismux/agentBrand";
@@ -7,6 +12,7 @@ import type { ChatFileAttachment } from "./types";
 
 export const RIGHT_PANEL_KINDS = [
   "session-assets",
+  "plan",
   "diff",
   "files",
   "file",
@@ -75,10 +81,27 @@ export interface OpenAgentSessionInput {
   readonly providerEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
 }
 
+export interface PlanSurface {
+  readonly id: "plan";
+  readonly kind: "plan";
+  readonly planId?: PlanId | undefined;
+  readonly title?: string | undefined;
+  readonly artifactKind?: "plan" | "walkthrough" | undefined;
+  readonly walkthroughMarkdown?: string | undefined;
+}
+
+export interface OpenPlanInput {
+  readonly planId?: PlanId | undefined;
+  readonly title?: string | undefined;
+  readonly artifactKind?: "plan" | "walkthrough" | undefined;
+  readonly walkthroughMarkdown?: string | undefined;
+}
+
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
 export type RightPanelSurface =
   | { id: "session-assets"; kind: "session-assets" }
+  | PlanSurface
   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
   | { id: "browser:new"; kind: "preview"; resourceId: null }
   | { id: "device" | `device:${string}`; kind: "device"; target?: DeviceTabTarget; title?: string }

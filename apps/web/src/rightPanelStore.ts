@@ -5,19 +5,11 @@ import {
 } from "@prismux/client-runtime/environment";
 import {
   EnvironmentId,
+  PlanId,
   RunId,
   ThreadId,
-  type DesktopPreviewColorScheme,
-  type PreviewViewportPresetId,
-  type PreviewViewportSetting,
-  type ProviderInstanceId,
   type ScopedThreadRef,
 } from "@prismux/core-contracts";
-import {
-  DEFAULT_MOBILE_SIMULATOR_PRESET_ID,
-  findPreviewViewportPreset,
-  resolvePreviewViewport,
-} from "@prismux/core-shared/previewViewport";
 import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -26,14 +18,9 @@ import { useClosedViewStore } from "./closedViewStore";
 import { m } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@prismux/client-runtime/linked-thread";
-import {
-  decodeLinkedThreadSurface,
-  linkedThreadSurface,
-  type LinkedThreadSurface,
-} from "./linkedThreadSurface";
+import { decodeLinkedThreadSurface, linkedThreadSurface } from "./linkedThreadSurface";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
-import { resolveConfiguredProviderLabel, type ProviderInstanceEntry } from "./providerInstances";
-import type { AgentBrandId } from "./prismux/agentBrand";
+import { resolveConfiguredProviderLabel } from "./providerInstances";
 import type { ChatFileAttachment } from "./types";
 
 import {
@@ -45,6 +32,8 @@ import {
   type DeviceTabTarget,
   type OpenAgentAuxInput,
   type OpenAgentSessionInput,
+  type OpenPlanInput,
+  type PlanSurface,
   type PullRequestDetailTab,
   type RightPanelKind,
   type RightPanelSurface,
@@ -59,6 +48,8 @@ export {
   type DeviceTabTarget,
   type OpenAgentAuxInput,
   type OpenAgentSessionInput,
+  type OpenPlanInput,
+  type PlanSurface,
   type PullRequestDetailTab,
   type RightPanelKind,
   type RightPanelSurface,
@@ -276,12 +267,8 @@ function estimateActivityLabelWidth(label: string): number {
 }
 
 /**
- * Two-stage compact-before-overflow Activity Bar layout modeled after Orca
- * `right-sidebar/activity-bar/activity-bar-overflow.ts`:
- * 1. If every item fits with its label, show all labeled (`compactIds` empty).
- * 2. Else collapse non-active items to icon-only (`compactIds`), keeping the active item's label;
- *    if all items fit now, show all with zero overflow.
- * 3. Else pin the active item + reserve the `More` trigger width and pack remaining items in order.
+ * Two-stage compact-before-overflow Activity Bar layout: show all labels when
+ * space permits, then collapse inactive items to icons before overflowing into `More`.
  */
 export function resolveRightPanelActivityBarLayout<T extends ActivityBarLayoutItem>(
   items: readonly T[],
@@ -427,6 +414,10 @@ export interface ThreadRightPanelState {
   dismissedAgentAuxEntityIds?: string[];
   /** True when the user explicitly closed, collapsed, or switched away from the `agent-aux` panel in this thread. */
   agentAuxUserClosed?: boolean;
+  /** Plan IDs that have already auto-opened the right-sidebar Plan panel once. */
+  autoOpenedPlanIds?: string[];
+  /** Plan IDs explicitly closed/dismissed by the user so they never re-pop automatically. */
+  dismissedPlanIds?: string[];
   maximized?: true;
   proactiveDiffTurnId?: RunId;
 }
@@ -487,6 +478,8 @@ interface RightPanelStoreState {
   ) => void;
   /** Opens or focuses the thread-scoped Session Assets panel (documents, videos, images). */
   openSessionAssets: (ref: ScopedThreadRef) => void;
+  /** Opens or focuses the AGY-style Plan review panel in the right sidebar. */
+  openPlan: (ref: ScopedThreadRef, input?: OpenPlanInput, automatic?: boolean) => boolean;
   /** Opens a quick-launched multi-agent conversation smoothly inside the right sidebar. */
   openAgentSession: (ref: ScopedThreadRef, input: OpenAgentSessionInput) => string;
   /** Updates metadata or binds a created server thread to an open right-sidebar agent session tab. */
@@ -508,6 +501,7 @@ interface RightPanelStoreState {
   /** Records the title the linked environment gave, so the tab and a reopened one show it. */
   setLinkedThreadTitle: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
+  openDevicePicker: (ref: ScopedThreadRef, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
@@ -594,25 +588,6 @@ interface RightPanelStoreState {
   activityBarOrder: RightPanelActivityItemId[];
   reorderActivityBar: (fromId: RightPanelActivityItemId, toId: RightPanelActivityItemId) => void;
   resetActivityBarOrder: () => void;
-  /** Transient launch intent & blank-stage state for one-click Phone Simulator mode (iPhone 16 Pro + bezel). */
-  pendingMobileSimulatorPresetId: PreviewViewportPresetId | null;
-  pendingMobileSimulatorSetting: Exclude<PreviewViewportSetting, { readonly _tag: "fill" }> | null;
-  mobileSimulatorLaunchSeq: number;
-  mobileSimulatorIdleActive: boolean;
-  mobileSimulatorBezelEnabled: boolean;
-  mobileSimulatorColorScheme: DesktopPreviewColorScheme;
-  requestMobileSimulatorLaunch: (presetId?: PreviewViewportPresetId) => void;
-  consumeMobileSimulatorLaunch: () => PreviewViewportPresetId | null;
-  consumeMobileSimulatorSetting: () => Exclude<
-    PreviewViewportSetting,
-    { readonly _tag: "fill" }
-  > | null;
-  setMobileSimulatorIdleActive: (active: boolean) => void;
-  setPendingMobileSimulatorSetting: (
-    setting: Exclude<PreviewViewportSetting, { readonly _tag: "fill" }> | null,
-  ) => void;
-  setMobileSimulatorBezelEnabled: (enabled: boolean) => void;
-  setMobileSimulatorColorScheme: (scheme: DesktopPreviewColorScheme) => void;
 }
 
 const EMPTY_THREAD_STATE: ThreadRightPanelState = {
@@ -635,6 +610,8 @@ const singletonSurface = (
   switch (kind) {
     case "session-assets":
       return { id: "session-assets", kind };
+    case "plan":
+      return { id: "plan", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -660,7 +637,7 @@ const singletonSurface = (
       return {
         id: "agent-aux",
         kind: "agent-aux",
-        title: "智能体协同",
+        title: m(msg("Agent collaboration")),
         auxKind: "provider-subagents",
       };
   }
@@ -804,6 +781,8 @@ const updateThreadStateMap = (
     !next.dismissedDeviceSurfaceIds?.length &&
     !next.dismissedAgentAuxEntityIds?.length &&
     !next.agentAuxUserClosed &&
+    !next.autoOpenedPlanIds?.length &&
+    !next.dismissedPlanIds?.length &&
     next.proactiveDiffTurnId === undefined
   ) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
@@ -959,6 +938,24 @@ const userActionOnThread = (
     ) {
       const { agentAuxUserClosed: _cleared, ...rest } = resolved;
       resolved = rest;
+    }
+
+    const beforePlanSurface = current.surfaces.find(
+      (surface): surface is PlanSurface => surface.kind === "plan",
+    );
+    const afterHasPlan = resolved.surfaces.some((surface) => surface.kind === "plan");
+    const userDismissedPlan =
+      beforePlanSurface !== undefined &&
+      (!afterHasPlan || (current.isOpen && current.activeSurfaceId === "plan" && !resolved.isOpen));
+    if (userDismissedPlan && beforePlanSurface.planId !== undefined) {
+      const planIdStr = String(beforePlanSurface.planId);
+      const nextDismissed = [...new Set([...(resolved.dismissedPlanIds ?? []), planIdStr])].slice(
+        -50,
+      );
+      resolved = {
+        ...resolved,
+        dismissedPlanIds: nextDismissed,
+      };
     }
 
     return resolved;
@@ -1134,6 +1131,23 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       }
                       return [surface];
                     }
+                    if (surface.kind === "plan") {
+                      if (surface.id !== "plan") return [];
+                      const rawPlanId = (surface as { planId?: unknown }).planId;
+                      const rawTitle = (surface as { title?: unknown }).title;
+                      return [
+                        {
+                          id: "plan",
+                          kind: "plan",
+                          ...(typeof rawPlanId === "string" && rawPlanId.length > 0
+                            ? { planId: PlanId.make(rawPlanId) }
+                            : {}),
+                          ...(typeof rawTitle === "string" && rawTitle.trim().length > 0
+                            ? { title: rawTitle.trim() }
+                            : {}),
+                        },
+                      ];
+                    }
                     if (surface.kind !== "terminal") return [surface];
                     if (
                       !("resourceId" in surface) ||
@@ -1217,6 +1231,20 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   ...(dismissedAgentAuxEntityIds.length > 0 ? { dismissedAgentAuxEntityIds } : {}),
                   ...(validThreadState?.agentAuxUserClosed === true
                     ? { agentAuxUserClosed: true }
+                    : {}),
+                  ...(Array.isArray(validThreadState?.autoOpenedPlanIds)
+                    ? {
+                        autoOpenedPlanIds: validThreadState.autoOpenedPlanIds
+                          .filter((id): id is string => typeof id === "string" && id.length > 0)
+                          .slice(-50),
+                      }
+                    : {}),
+                  ...(Array.isArray(validThreadState?.dismissedPlanIds)
+                    ? {
+                        dismissedPlanIds: validThreadState.dismissedPlanIds
+                          .filter((id): id is string => typeof id === "string" && id.length > 0)
+                          .slice(-50),
+                      }
                     : {}),
                   ...(validThreadState?.maximized === true ? { maximized: true as const } : {}),
                 },
@@ -1442,6 +1470,58 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             upsertSurface(current, singletonSurface("session-assets")),
           ),
         ),
+      openPlan: (ref, input, automatic = false) => {
+        let opened = false;
+        set((state) =>
+          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {
+            const planIdStr = input?.planId !== undefined ? String(input.planId) : undefined;
+            if (automatic && planIdStr !== undefined) {
+              if (
+                current.dismissedPlanIds?.includes(planIdStr) ||
+                current.autoOpenedPlanIds?.includes(planIdStr)
+              ) {
+                return current;
+              }
+            }
+            opened = true;
+            const nextSurface: PlanSurface = {
+              id: "plan",
+              kind: "plan",
+              ...(input?.planId !== undefined ? { planId: input.planId } : {}),
+              ...(input?.title?.trim() ? { title: input.title.trim() } : {}),
+              ...(input?.artifactKind !== undefined ? { artifactKind: input.artifactKind } : {}),
+              ...(input?.walkthroughMarkdown !== undefined
+                ? { walkthroughMarkdown: input.walkthroughMarkdown }
+                : {}),
+            };
+            const exists = current.surfaces.some((entry) => entry.id === "plan");
+            const nextAutoOpened =
+              automatic && planIdStr !== undefined
+                ? [...new Set([...(current.autoOpenedPlanIds ?? []), planIdStr])].slice(-50)
+                : current.autoOpenedPlanIds;
+            const nextDismissed =
+              !automatic && planIdStr !== undefined && current.dismissedPlanIds
+                ? current.dismissedPlanIds.filter((id) => id !== planIdStr)
+                : current.dismissedPlanIds;
+            const { dismissedPlanIds: _prevDismissed, ...baseCurrent } = current;
+            return {
+              ...baseCurrent,
+              isOpen: true,
+              activeSurfaceId: "plan",
+              surfaces: exists
+                ? current.surfaces.map((entry) => (entry.id === "plan" ? nextSurface : entry))
+                : [...current.surfaces, nextSurface],
+              ...(nextAutoOpened && nextAutoOpened.length > 0
+                ? { autoOpenedPlanIds: nextAutoOpened }
+                : {}),
+              ...(nextDismissed && nextDismissed.length > 0
+                ? { dismissedPlanIds: nextDismissed }
+                : {}),
+            };
+          }),
+        );
+        return opened;
+      },
       openAgentSession: (ref, input) => {
         const surfaceId: `agent-session:${string}` =
           input.id ??
@@ -1528,7 +1608,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const nextSurface: AgentAuxSurface = {
               id: "agent-aux",
               kind: "agent-aux",
-              title: input.title.trim() || "智能体协同",
+              title: input.title.trim() || m(msg("Agent collaboration")),
               auxKind: input.auxKind,
               ...(input.provider !== undefined ? { provider: input.provider } : {}),
               ...(input.providerBrand !== undefined ? { providerBrand: input.providerBrand } : {}),
@@ -1610,6 +1690,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               },
               existing ?? surface,
             );
+          }),
+        ),
+      openDevicePicker: (ref, automatic = false) =>
+        set((state) =>
+          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find((entry) => entry.kind === "device");
+            return upsertSurface(current, existing ?? singletonSurface("device"));
           }),
         ),
       openThread: (ref, threadId) =>
@@ -2149,69 +2236,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           saveRightPanelActivityOrder(next);
           return { activityBarOrder: next };
         }),
-      pendingMobileSimulatorPresetId: null,
-      pendingMobileSimulatorSetting: null,
-      mobileSimulatorLaunchSeq: 0,
-      mobileSimulatorIdleActive: false,
-      mobileSimulatorBezelEnabled: true,
-      mobileSimulatorColorScheme: "system",
-      requestMobileSimulatorLaunch: (presetId = DEFAULT_MOBILE_SIMULATOR_PRESET_ID) =>
-        set((state) => {
-          let resolvedSetting: Exclude<PreviewViewportSetting, { readonly _tag: "fill" }> | null =
-            null;
-          try {
-            const candidate = resolvePreviewViewport({ mode: "preset", preset: presetId });
-            if (candidate._tag !== "fill") {
-              resolvedSetting = candidate;
-            }
-          } catch {
-            resolvedSetting = null;
-          }
-          return {
-            pendingMobileSimulatorPresetId: presetId,
-            pendingMobileSimulatorSetting: resolvedSetting,
-            mobileSimulatorIdleActive: true,
-            mobileSimulatorBezelEnabled: true,
-            mobileSimulatorLaunchSeq: state.mobileSimulatorLaunchSeq + 1,
-          };
-        }),
-      consumeMobileSimulatorLaunch: () => {
-        const preset = get().pendingMobileSimulatorPresetId;
-        if (preset === null) return null;
-        set({ pendingMobileSimulatorPresetId: null });
-        return preset;
-      },
-      consumeMobileSimulatorSetting: () => {
-        const state = get();
-        const setting = state.pendingMobileSimulatorSetting;
-        if (setting !== null) {
-          set({
-            pendingMobileSimulatorSetting: null,
-            pendingMobileSimulatorPresetId: null,
-          });
-          return setting;
-        }
-        const preset = state.pendingMobileSimulatorPresetId;
-        if (preset === null) return null;
-        set({ pendingMobileSimulatorPresetId: null });
-        try {
-          const candidate = resolvePreviewViewport({ mode: "preset", preset });
-          return candidate._tag !== "fill" ? candidate : null;
-        } catch {
-          return null;
-        }
-      },
-      setMobileSimulatorIdleActive: (active) => set({ mobileSimulatorIdleActive: active }),
-      setPendingMobileSimulatorSetting: (setting) =>
-        set({
-          pendingMobileSimulatorSetting: setting,
-          pendingMobileSimulatorPresetId:
-            setting?._tag === "preset"
-              ? (findPreviewViewportPreset(setting.presetId)?.id ?? null)
-              : null,
-        }),
-      setMobileSimulatorBezelEnabled: (enabled) => set({ mobileSimulatorBezelEnabled: enabled }),
-      setMobileSimulatorColorScheme: (scheme) => set({ mobileSimulatorColorScheme: scheme }),
     }),
     {
       name: RIGHT_PANEL_STORAGE_KEY,

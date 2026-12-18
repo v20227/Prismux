@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { readdir as readdirAsync, stat as statAsync } from "node:fs/promises";
 import * as http from "node:http";
 import * as https from "node:https";
@@ -409,6 +409,19 @@ export function defaultDetectAndroidSdk(
   const adbBin = platform === "win32" ? "adb.exe" : "adb";
 
   const envCandidates: string[] = [];
+  const bootstrapCfgCandidates = [join(homeDir, ".prismux", "device", "bootstrap-config.json")];
+  for (const cfgPath of bootstrapCfgCandidates) {
+    try {
+      if (existsSync(cfgPath)) {
+        const parsed = JSON.parse(readFileSync(cfgPath, "utf8")) as { sdkRoot?: unknown };
+        if (typeof parsed.sdkRoot === "string" && parsed.sdkRoot.trim().length > 0) {
+          envCandidates.push(resolve(parsed.sdkRoot.trim()));
+        }
+      }
+    } catch {
+      // Ignore invalid or unreadable bootstrap-config.json
+    }
+  }
   const envHome = env["ANDROID_HOME"]?.trim();
   const envSdkRoot = env["ANDROID_SDK_ROOT"]?.trim();
   if (envHome) envCandidates.push(resolve(envHome));
@@ -554,6 +567,19 @@ export async function defaultDetectAndroidSdkAsync(
   const adbBin = platform === "win32" ? "adb.exe" : "adb";
 
   const envCandidates: string[] = [];
+  const bootstrapCfgCandidates = [join(homeDir, ".prismux", "device", "bootstrap-config.json")];
+  for (const cfgPath of bootstrapCfgCandidates) {
+    try {
+      if (existsSync(cfgPath)) {
+        const parsed = JSON.parse(readFileSync(cfgPath, "utf8")) as { sdkRoot?: unknown };
+        if (typeof parsed.sdkRoot === "string" && parsed.sdkRoot.trim().length > 0) {
+          envCandidates.push(resolve(parsed.sdkRoot.trim()));
+        }
+      }
+    } catch {
+      // Ignore invalid or unreadable bootstrap-config.json
+    }
+  }
   const envHome = env["ANDROID_HOME"]?.trim();
   const envSdkRoot = env["ANDROID_SDK_ROOT"]?.trim();
   if (envHome) envCandidates.push(resolve(envHome));
@@ -668,13 +694,39 @@ async function detectLocalToolchainPackageAsync(
 
   const binExt = process.platform === "win32" ? ".cmd" : "";
   const home = homedir();
-  const roots = [
-    join(dataDir, "device-toolchain"),
-    join(home, ".prismux", "device-toolchain"),
-    join(home, ".prismux", "device-toolchain"),
-  ];
 
-  for (const root of roots) {
+  // Check real DeviceToolchain installation layout: <baseDir>/tools/<pkg>/<version>/node_modules/<pkg>
+  const toolBaseDirs = Array.from(
+    new Set([
+      join(dataDir, "tools", packageBinary),
+      join(home, ".prismux", "tools", packageBinary),
+    ]),
+  );
+  for (const pkgRoot of toolBaseDirs) {
+    try {
+      const entries = await readdirAsync(pkgRoot);
+      for (const versionDir of entries) {
+        const versionPath = join(pkgRoot, versionDir);
+        const candidates = [
+          join(versionPath, "node_modules", ".bin", `${packageBinary}${binExt}`),
+          join(versionPath, "node_modules", packageBinary, "package.json"),
+        ];
+        for (const candidate of candidates) {
+          if (await pathExistsAsync(candidate)) {
+            return candidate;
+          }
+        }
+      }
+    } catch {
+      // Directory does not exist yet
+    }
+  }
+
+  const legacyRoots = Array.from(
+    new Set([join(dataDir, "device-toolchain"), join(home, ".prismux", "device-toolchain")]),
+  );
+
+  for (const root of legacyRoots) {
     const candidates = [
       join(root, "node_modules", ".bin", `${packageBinary}${binExt}`),
       join(root, "node_modules", packageBinary, "package.json"),
@@ -1050,14 +1102,24 @@ export class ServiceDiagnosticsService {
       {
         id: "tool.android_sdk",
         category: "simulators_media",
-        name: "Android SDK / adb",
+        name: "Android SDK / 模拟器",
+        settingsRoute: "/settings/devices",
         timeoutMs: cliPerCheckTimeout,
         run: () => this.checkAndroidSdk(cliPerCheckTimeout, ctx.force, ctx.deepScan),
+      },
+      {
+        id: "tool.ffmpeg",
+        category: "simulators_media",
+        name: "ffmpeg (libx264)",
+        settingsRoute: "/settings/devices",
+        timeoutMs: cliPerCheckTimeout,
+        run: () => this.checkFfmpegLibx264(cliPerCheckTimeout),
       },
       {
         id: "tool.expo_device_hub",
         category: "simulators_media",
         name: "expo-device-hub",
+        settingsRoute: "/settings/devices",
         run: () =>
           this.checkDeviceToolchainBinary(
             "tool.expo_device_hub",
@@ -1069,6 +1131,7 @@ export class ServiceDiagnosticsService {
         id: "tool.agent_device",
         category: "simulators_media",
         name: "agent-device",
+        settingsRoute: "/settings/devices",
         run: () =>
           this.checkDeviceToolchainBinary("tool.agent_device", "agent-device", "agent-device"),
       },
@@ -1730,31 +1793,195 @@ export class ServiceDiagnosticsService {
       } catch {
         // adb exists even if version failed
       }
+      const isWin = process.platform === "win32";
+      const emulatorPath = detected.sdkRoot
+        ? join(detected.sdkRoot, "emulator", isWin ? "emulator.exe" : "emulator")
+        : null;
+      const avdmanagerPath = detected.sdkRoot
+        ? join(
+            detected.sdkRoot,
+            "cmdline-tools",
+            "latest",
+            "bin",
+            isWin ? "avdmanager.bat" : "avdmanager",
+          )
+        : null;
+      const hasEmulator = emulatorPath ? await isExistingFileAsync(emulatorPath) : false;
+      const hasAvdmanager = avdmanagerPath ? await isExistingFileAsync(avdmanagerPath) : false;
+      const missingParts: string[] = [];
+      if (!hasEmulator) missingParts.push("Android Emulator");
+      if (!hasAvdmanager) missingParts.push("cmdline-tools (latest)");
+
+      if (missingParts.length > 0) {
+        return {
+          id: "tool.android_sdk",
+          category: "simulators_media",
+          name: "Android SDK / 模拟器",
+          status: "degraded",
+          version,
+          latencyMs: Math.max(0, Math.round(performance.now() - started)),
+          summary: `仅检测到 adb（可连 USB 真机），但缺少 ${missingParts.join(" / ")}`,
+          detail: detected.sdkRoot
+            ? `SDK: ${detected.sdkRoot} · adb: ${detected.adbPath}`
+            : detected.adbPath,
+          fixAction: "前往「设置 -> 浏览器与设备」或侧边栏手机模拟器点击一键配置补齐",
+          settingsRoute: "/settings/devices",
+        };
+      }
+
       return {
         id: "tool.android_sdk",
         category: "simulators_media",
-        name: "Android SDK / adb",
+        name: "Android SDK / 模拟器",
         status: "ok",
         version,
         latencyMs: Math.max(0, Math.round(performance.now() - started)),
-        summary: version ? `adb 就绪（${version}）` : "已检测到 adb",
+        summary: version ? `SDK、adb 与模拟器均就绪（${version}）` : "SDK、adb 与模拟器均就绪",
         detail: detected.sdkRoot
           ? `SDK: ${detected.sdkRoot} · adb: ${detected.adbPath}`
           : detected.adbPath,
+        settingsRoute: "/settings/devices",
       };
     }
 
     return {
       id: "tool.android_sdk",
       category: "simulators_media",
-      name: "Android SDK / adb",
+      name: "Android SDK / 模拟器",
       status: "degraded",
       summary: detected.sdkRoot
         ? `已检测到 SDK 目录但缺少 platform-tools/adb`
-        : "未检测到 Android SDK 或 adb（仅真机/安卓模拟器需要）",
+        : "未检测到 Android SDK 或模拟器（可在手机模拟器面板一键自动配置）",
       detail: detected.sdkRoot ?? undefined,
-      fixAction: "安装 Android Platform Tools 并设置 ANDROID_HOME",
-      fixCommand: "winget install --id Google.PlatformTools -e",
+      fixAction: "前往「设置 -> 浏览器与设备」或侧边栏手机模拟器点击「一键配置手机模拟器」",
+      settingsRoute: "/settings/devices",
+    };
+  }
+
+  private discoverFfmpegCandidates(): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (candidate: string | null | undefined) => {
+      const trimmed = candidate?.trim();
+      if (!trimmed) return;
+      const key = process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(trimmed);
+    };
+
+    try {
+      const cfgPath = join(this.opts.dataDir, "device", "bootstrap-config.json");
+      if (existsSync(cfgPath)) {
+        const parsed = JSON.parse(readFileSync(cfgPath, "utf8")) as { ffmpegBinary?: unknown };
+        if (typeof parsed.ffmpegBinary === "string" && existsSync(parsed.ffmpegBinary.trim())) {
+          push(parsed.ffmpegBinary);
+        }
+      }
+    } catch {
+      // Ignore invalid config
+    }
+
+    push(process.env["SERVE_EMU_FFMPEG"]);
+
+    if (process.platform === "win32") {
+      const home = process.env["USERPROFILE"]?.trim() || homedir();
+      const localAppData = process.env["LOCALAPPDATA"]?.trim() || join(home, "AppData", "Local");
+      const wingetLink = join(localAppData, "Microsoft", "WinGet", "Links", "ffmpeg.exe");
+      if (existsSync(wingetLink)) push(wingetLink);
+      const wingetPackagesDir = join(localAppData, "Microsoft", "WinGet", "Packages");
+      try {
+        for (const pkg of readdirSync(wingetPackagesDir)) {
+          if (!/ffmpeg/i.test(pkg)) continue;
+          const pkgRoot = join(wingetPackagesDir, pkg);
+          const direct = join(pkgRoot, "bin", "ffmpeg.exe");
+          if (existsSync(direct)) push(direct);
+          try {
+            for (const sub of readdirSync(pkgRoot)) {
+              const nested = join(pkgRoot, sub, "bin", "ffmpeg.exe");
+              if (existsSync(nested)) push(nested);
+            }
+          } catch {
+            // Skip unreadable subdir
+          }
+        }
+      } catch {
+        // No WinGet packages dir
+      }
+      for (const fallback of [
+        join(home, "scoop", "shims", "ffmpeg.exe"),
+        "C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe",
+        "C:\\ffmpeg\\bin\\ffmpeg.exe",
+      ]) {
+        if (existsSync(fallback)) push(fallback);
+      }
+    } else if (process.platform === "darwin") {
+      for (const fallback of ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]) {
+        if (existsSync(fallback)) push(fallback);
+      }
+    }
+
+    push("ffmpeg");
+    return out;
+  }
+
+  private async checkFfmpegLibx264(timeoutMs: number): Promise<DiagnosticCheckItem> {
+    const started = performance.now();
+    const candidates = this.discoverFfmpegCandidates();
+    let missingX264Bin: string | null = null;
+    for (const bin of candidates) {
+      try {
+        const { stdout, stderr } = await execSafeCli(
+          bin,
+          ["-hide_banner", "-encoders"],
+          timeoutMs,
+          {
+            maxBuffer: 2 * 1024 * 1024,
+          },
+        );
+        const combined = `${stdout}\n${stderr}`;
+        const hasX264 = /^\s*V\S*[ \t]+libx264(?:[ \t]|$)/mu.test(combined);
+        if (hasX264) {
+          return {
+            id: "tool.ffmpeg",
+            category: "simulators_media",
+            name: "ffmpeg (libx264)",
+            status: "ok",
+            latencyMs: Math.max(0, Math.round(performance.now() - started)),
+            summary: "ffmpeg 已就绪且支持 libx264（Android 模拟器画面串流可用）",
+            detail: bin,
+            settingsRoute: "/settings/devices",
+          };
+        }
+        if (missingX264Bin === null) {
+          missingX264Bin = bin;
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+    if (missingX264Bin !== null) {
+      return {
+        id: "tool.ffmpeg",
+        category: "simulators_media",
+        name: "ffmpeg (libx264)",
+        status: "degraded",
+        latencyMs: Math.max(0, Math.round(performance.now() - started)),
+        summary: "已检测到 ffmpeg 但缺少 libx264 编码器，模拟器串流将失败",
+        detail: missingX264Bin,
+        fixAction: "使用「一键配置手机模拟器」自动安装含 libx264 的完整版 ffmpeg",
+        settingsRoute: "/settings/devices",
+      };
+    }
+    return {
+      id: "tool.ffmpeg",
+      category: "simulators_media",
+      name: "ffmpeg (libx264)",
+      status: "degraded",
+      latencyMs: Math.max(0, Math.round(performance.now() - started)),
+      summary: "未检测到 ffmpeg（Android 模拟器视频串流必需）",
+      fixAction: "前往「设置 -> 浏览器与设备」或侧边栏手机模拟器点击一键配置自动安装",
+      settingsRoute: "/settings/devices",
     };
   }
 
@@ -1772,6 +1999,7 @@ export class ServiceDiagnosticsService {
         status: "ok",
         summary: "已安装（移动设备联调工具就绪）",
         detail: located,
+        settingsRoute: "/settings/devices",
       };
     }
     return {
@@ -1779,9 +2007,10 @@ export class ServiceDiagnosticsService {
       category: "simulators_media",
       name,
       status: "degraded",
-      summary: "尚未安装（可在设备模拟器面板按需安装，支持国内 npmmirror 镜像）",
-      fixAction: `使用 npmmirror 安装 ${binName}`,
+      summary: "尚未安装（可在手机模拟器面板一键自动配置，支持国内镜像）",
+      fixAction: "前往「设置 -> 浏览器与设备」点击一键配置自动安装",
       fixCommand: `npm install -g ${binName} --registry=https://registry.npmmirror.com`,
+      settingsRoute: "/settings/devices",
     };
   }
 

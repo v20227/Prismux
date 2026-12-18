@@ -50,7 +50,7 @@ export interface GitActionProgressPresentation {
 }
 
 export interface GitActionResultToastTiming {
-  readonly timeout: 0;
+  readonly timeout: number;
   readonly dismissAfterVisibleMs: number | null;
 }
 
@@ -60,8 +60,8 @@ export function resolveGitActionResultToastTiming(
   type: "error" | "success",
 ): GitActionResultToastTiming {
   return {
-    timeout: 0,
-    dismissAfterVisibleMs: type === "success" ? GIT_ACTION_SUCCESS_VISIBLE_MS : null,
+    timeout: type === "success" ? 4_000 : 8_000,
+    dismissAfterVisibleMs: null,
   };
 }
 

@@ -1,4 +1,9 @@
-export type QqRuntimeMode = "win-local" | "win-isolated" | "wsl-linux";
+export type QqRuntimeMode =
+  | "win-local"
+  | "win-isolated"
+  | "wsl-linux"
+  | "linux-native"
+  | "external-onebot";
 
 export type QqLifecyclePhase =
   | "stopped"
@@ -128,6 +133,7 @@ export interface QqEnvironmentReport {
   readonly wslAvailable: boolean;
   readonly wslDistros: readonly WslDistroInfo[];
   readonly selectedWslReport: WslDependencyReport | null;
+  readonly linuxNativeReport?: WslDependencyReport | null;
   readonly modes: Readonly<Record<QqRuntimeMode, QqModeAvailability>>;
 }
 

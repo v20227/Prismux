@@ -22,6 +22,7 @@ import {
   historicalMessage,
   renderHistory,
   selectHistory,
+  type HandoffWorkspaceGitContext,
 } from "@prismux/provider-core/server/handoffBudget";
 import * as IdAllocator from "@prismux/provider-core/server/IdAllocator";
 import { createOrchestrationV2TurnItemVisibility } from "@prismux/core-shared/orchestrationV2Timeline";
@@ -52,6 +53,7 @@ export interface ContextHandoffServiceV2Shape {
     readonly toProviderThreadId: ProviderThreadId;
     readonly toProviderInstanceId: ProviderInstanceId;
     readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly workspaceGitContext?: HandoffWorkspaceGitContext | null | undefined;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   readonly prepareForkDelta: (input: {
@@ -84,6 +86,7 @@ export interface ContextHandoffServiceV2Shape {
       "delta_since_target_last_seen" | "full_thread_summary"
     >;
     readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly workspaceGitContext?: HandoffWorkspaceGitContext | null | undefined;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   /** Parent activity after the fork point, prepended to a side chat's first provider turn. */
@@ -114,6 +117,94 @@ function compactText(text: string, maxLength = 240): string {
   const end = maxLength - 3;
   const last = compacted.charCodeAt(end - 1);
   return `${compacted.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)}...`;
+}
+
+export function summarizeHandoffWorkspaceGitContext(input: {
+  readonly branch?: string | null | undefined;
+  readonly worktreePath?: string | null | undefined;
+  readonly checkpoints?:
+    | ReadonlyArray<{
+        readonly files: ReadonlyArray<{
+          readonly path: string;
+          readonly additions: number;
+          readonly deletions: number;
+        }>;
+        readonly filesTotal?:
+          | {
+              readonly count: number;
+              readonly additions: number;
+              readonly deletions: number;
+            }
+          | undefined;
+      }>
+    | undefined;
+  readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem> | undefined;
+}): HandoffWorkspaceGitContext | undefined {
+  const byPath = new Map<string, { additions: number; deletions: number }>();
+  let maxCheckpointAdditions = 0;
+  let maxCheckpointDeletions = 0;
+  let maxCheckpointFileCount = 0;
+  for (const checkpoint of input.checkpoints ?? []) {
+    if (checkpoint.filesTotal) {
+      maxCheckpointAdditions = Math.max(maxCheckpointAdditions, checkpoint.filesTotal.additions);
+      maxCheckpointDeletions = Math.max(maxCheckpointDeletions, checkpoint.filesTotal.deletions);
+      maxCheckpointFileCount = Math.max(maxCheckpointFileCount, checkpoint.filesTotal.count);
+    }
+    for (const file of checkpoint.files) {
+      const existing = byPath.get(file.path);
+      if (existing) {
+        existing.additions = Math.max(existing.additions, file.additions);
+        existing.deletions = Math.max(existing.deletions, file.deletions);
+      } else {
+        byPath.set(file.path, { additions: file.additions, deletions: file.deletions });
+      }
+    }
+  }
+  for (const item of input.turnItems ?? []) {
+    if (item.type !== "file_change") continue;
+    const paths = item.changes?.length
+      ? item.changes.map((change) => change.path)
+      : item.fileName
+        ? [item.fileName]
+        : [];
+    for (const path of paths) {
+      const existing = byPath.get(path);
+      const add = paths.length === 1 ? (item.additions ?? 0) : 0;
+      const del = paths.length === 1 ? (item.deletions ?? 0) : 0;
+      if (existing) {
+        existing.additions = Math.max(existing.additions, add);
+        existing.deletions = Math.max(existing.deletions, del);
+      } else {
+        byPath.set(path, { additions: add, deletions: del });
+      }
+    }
+  }
+  const modifiedFiles = Array.from(byPath.entries()).map(([path, counts]) => ({
+    path,
+    additions: counts.additions,
+    deletions: counts.deletions,
+  }));
+  const summed = modifiedFiles.reduce(
+    (acc, file) => ({
+      insertions: acc.insertions + file.additions,
+      deletions: acc.deletions + file.deletions,
+    }),
+    { insertions: 0, deletions: 0 },
+  );
+  const diffTotals = {
+    insertions: Math.max(summed.insertions, maxCheckpointAdditions),
+    deletions: Math.max(summed.deletions, maxCheckpointDeletions),
+    fileCount: Math.max(modifiedFiles.length, maxCheckpointFileCount),
+  };
+  const hasLocation = Boolean(input.branch?.trim() || input.worktreePath?.trim());
+  const hasDiff = diffTotals.insertions > 0 || diffTotals.deletions > 0 || diffTotals.fileCount > 0;
+  if (!hasLocation && !hasDiff) return undefined;
+  return {
+    ...(input.branch ? { branch: input.branch } : {}),
+    ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+    ...(modifiedFiles.length > 0 ? { modifiedFiles } : {}),
+    ...(hasDiff ? { diffTotals } : {}),
+  };
 }
 
 export function visibleDeltaRunOrdinals(
@@ -503,6 +594,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         "delta_since_target_last_seen" | "full_thread_summary"
       >;
       readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+      readonly workspaceGitContext?: HandoffWorkspaceGitContext | null | undefined;
       readonly createdAt: DateTime.Utc;
     }) {
       const handoffId = yield* idAllocator.allocate
@@ -527,6 +619,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       const coverage = handoffCoverage({
         ...input,
         threadId: input.sourceThreadId ?? input.threadId,
+        workspaceGitContext: input.workspaceGitContext,
       });
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {

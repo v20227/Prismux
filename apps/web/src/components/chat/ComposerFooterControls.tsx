@@ -1,5 +1,6 @@
 import type { ModelSelection, ProviderInstanceId, RuntimeMode } from "@prismux/core-contracts";
 import { createModelSelection } from "@prismux/core-shared/model";
+import { isRuntimeModeWithinCeiling } from "@prismux/core-shared/permissionPolicy";
 import { T, useGT, useMessages } from "gt-react";
 import {
   CheckCircle2Icon,
@@ -113,8 +114,10 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   accessDisplay?: "label" | "icon" | "hidden";
   /** Draw the icon in the label color, not muted (the mode differs from the user's default). */
   emphasized?: boolean;
-  /** Locks permissions to read-only inside BTW side-question tabs (hides `full-access` toggle). */
+  /** Locks permissions to read-only inside legacy locked BTW surfaces (uses theme accent, never hardcoded sky). */
   readOnlyBtwLock?: boolean;
+  /** Parent thread permission ceiling for BTW side chats (inherits parent mode and forbids escalation above it). */
+  btwModeCeiling?: RuntimeMode | undefined;
   /** Chief Secretary workspace exclusive bounded-autonomy mode (replaces generic 3-mode menu). */
   chiefWorkspaceMode?: ChiefWorkspaceExclusiveMode | undefined;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -138,9 +141,16 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
               data-btw-readonly-lock="true"
               data-permission-mode="approval-required"
               aria-label="旁路只读模式已锁定"
+              style={{
+                borderColor:
+                  "var(--pmx-accent-border, color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent))",
+                backgroundColor:
+                  "var(--pmx-accent-soft, color-mix(in srgb, var(--pmx-accent, var(--primary)) 12%, transparent))",
+                color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+              }}
               className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 text-sky-700 select-none dark:border-sky-400/25 dark:bg-sky-400/12 dark:text-sky-300",
-                size === "xs" ? "h-5.5 px-1.5 text-[10px]" : "h-6 px-2 text-[11px]",
+                "inline-flex shrink-0 items-center gap-1 rounded-full border select-none",
+                size === "xs" ? "h-5.5 px-1.5 text-3xs" : "h-6 px-2 text-2xs",
                 "font-medium leading-none",
               )}
             >
@@ -150,7 +160,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           }
         />
         <TooltipPopup side="top">
-          旁路提问（BTW）已锁定为只读安全模式（approval-required），仅允许查代码与只读命令，禁止修改工作区文件。
+          旁路提问（BTW）当前处于只读安全模式（approval-required），仅允许只读查看与检索。
         </TooltipPopup>
       </Tooltip>
     );
@@ -220,15 +230,32 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
       </Menu>
     );
   }
+  const effectiveRuntimeModeOptions: ReadonlyArray<RuntimeModeOption> = props.btwModeCeiling
+    ? props.runtimeModeOptions.map((option) =>
+        option.disabledReason !== undefined ||
+        isRuntimeModeWithinCeiling(option.mode, props.btwModeCeiling!)
+          ? option
+          : {
+              ...option,
+              disabledReason: gt("Cannot exceed the main thread's current permission ceiling."),
+            },
+      )
+    : props.runtimeModeOptions;
   const runtimeModeOption =
-    props.runtimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
+    effectiveRuntimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
     resolveRuntimeModeOption("approval-required", messages);
   const RuntimeModeIcon = runtimeModeOption.icon;
   const fullAccess = isFullAccessRuntimeMode(props.runtimeMode);
-  const permissionsTooltip = gt("Permissions: {mode}. {description}", {
-    mode: runtimeModeOption.label,
-    description: runtimeModeOption.description,
-  });
+  const isBtwMode = props.btwModeCeiling !== undefined;
+  const permissionsTooltip = isBtwMode
+    ? gt("BTW Permissions (inherited from main thread): {mode}. {description}", {
+        mode: runtimeModeOption.label,
+        description: runtimeModeOption.description,
+      })
+    : gt("Permissions: {mode}. {description}", {
+        mode: runtimeModeOption.label,
+        description: runtimeModeOption.description,
+      });
   const permissionsChip = (
     <Menu
       open={open}
@@ -247,12 +274,27 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
                   data-composer-shortcut="composer.mode"
                   data-composer-permission-shield="true"
                   data-permission-mode={props.runtimeMode}
+                  data-btw-permission-control={isBtwMode ? "true" : undefined}
+                  data-btw-permission-ceiling={props.btwModeCeiling}
                   size={size}
+                  style={
+                    isBtwMode && !fullAccess
+                      ? {
+                          borderColor:
+                            "var(--pmx-accent-border, color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent))",
+                          backgroundColor:
+                            "var(--pmx-accent-soft, color-mix(in srgb, var(--pmx-accent, var(--primary)) 12%, transparent))",
+                          color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+                        }
+                      : undefined
+                  }
                   className={cn(
                     "gap-1 px-1.5 data-popup-open:bg-accent",
                     fullAccess
                       ? "text-amber-600 hover:bg-amber-500/12 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300"
-                      : "text-muted-foreground hover:text-foreground",
+                      : isBtwMode
+                        ? "rounded-full border px-2 font-medium"
+                        : "text-muted-foreground hover:text-foreground",
                   )}
                   aria-label={gt("Permissions: {mode}", { mode: runtimeModeOption.label })}
                 />
@@ -296,7 +338,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
       >
         <ComposerPermissionsSection
           runtimeMode={props.runtimeMode}
-          runtimeModeOptions={props.runtimeModeOptions}
+          runtimeModeOptions={effectiveRuntimeModeOptions}
           onRuntimeModeChange={props.onRuntimeModeChange}
         />
       </MenuPopup>

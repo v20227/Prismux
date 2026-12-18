@@ -110,6 +110,7 @@ const PrismuxWallpaperQuickPanel = lazy(() =>
 import {
   buildQuickLaunchAgentOptions,
   resolveProviderBrandIdForEntry,
+  resolveQuickLaunchAgentCliCommand,
   resolveQuickLaunchAgentTarget,
   type QuickLaunchAgentOption,
   type QuickLaunchHistoryThread,
@@ -525,6 +526,7 @@ export async function launchPrimaryAgentDraft(input: {
   readonly onNavigateToDraft: (draftId: DraftId) => void;
   readonly onNavigateHome: () => void;
   readonly originRouteKey?: string | null | undefined;
+  readonly preferUnownedScratch?: boolean | undefined;
   readonly setPendingBinding?: (binding: PendingDraftTabBinding | null) => void;
   readonly getPendingBinding?: () => PendingDraftTabBinding | null;
 }): Promise<string | null> {
@@ -537,6 +539,7 @@ export async function launchPrimaryAgentDraft(input: {
     onNavigateToDraft,
     onNavigateHome,
     originRouteKey,
+    preferUnownedScratch = false,
     setPendingBinding,
     getPendingBinding,
   } = input;
@@ -547,8 +550,9 @@ export async function launchPrimaryAgentDraft(input: {
   const draftLookup = getLiveComposerDraftStateLookup();
   const existingUnusedTab = findPrimaryUnusedDraftTab(store, draftLookup);
 
-  // Branch 1: Primary pane already has a live unused blank draft tab -> switch Agent/Model in place!
-  if (existingUnusedTab?.kind === "draft" && existingUnusedTab.draftId) {
+  // Branch 1: Primary pane already has a live unused blank draft tab -> switch Agent/Model in place
+  // (skipped when `preferUnownedScratch` requires a fresh unowned/scratch workspace session).
+  if (!preferUnownedScratch && existingUnusedTab?.kind === "draft" && existingUnusedTab.draftId) {
     const existingDraftId = existingUnusedTab.draftId;
     const existingDraftSession = draftStore.getDraftSession(existingDraftId);
     const existingPromotedRedirect = draftStore.getPromotedDraftRedirect(existingDraftId);
@@ -596,7 +600,7 @@ export async function launchPrimaryAgentDraft(input: {
     });
     try {
       const opened = await handleNewThread(projectRef, {
-        forceNew: false,
+        forceNew: preferUnownedScratch,
         ...(fromScratch ? { envMode: "local" as const } : {}),
         ...(resolved.modelSelection ? { modelSelection: resolved.modelSelection } : {}),
       }).catch(() => null);
@@ -1006,7 +1010,7 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
   const visibleThreads = useVisibleThreadShells();
   const environmentServerConfigs = useAtomValue(environmentServerConfigsAtom);
   const { defaultProjectRef, handleNewThread } = useHandleNewThread();
-  const { scratchEnvironmentId, openScratchProject } = useScratchProject();
+  const { scratchEnvironmentId, openScratchProject, scratchWorkspaceRootFor } = useScratchProject();
   const _clientSettings = useClientSettings((s) => s.confirmThreadDelete);
   void _clientSettings;
 
@@ -1691,6 +1695,34 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
     scratchEnvironmentId,
   ]);
 
+  /**
+   * Sessions created from the top `+` quick-launcher popover start unowned (backed by the
+   * Prismux data directory scratch root) so the user explicitly chooses a workspace or starts
+   * immediately in the default data directory without silently binding to an unrelated project.
+   */
+  const resolveScratchProjectRefForQuickLaunch = useCallback(async (): Promise<{
+    readonly projectRef: ReturnType<typeof scopeProjectRef>;
+    readonly fromScratch: boolean;
+  } | null> => {
+    const scratchEnv = scratchEnvironmentId(activeEnvironmentId ?? primaryEnvironmentId);
+    if (scratchEnv) {
+      const scratchProject = await openScratchProject(scratchEnv);
+      if (scratchProject) {
+        return {
+          projectRef: scopeProjectRef(scratchProject.environmentId, scratchProject.id),
+          fromScratch: true,
+        };
+      }
+    }
+    return resolveProjectRefForMainLaunch();
+  }, [
+    activeEnvironmentId,
+    openScratchProject,
+    primaryEnvironmentId,
+    resolveProjectRefForMainLaunch,
+    scratchEnvironmentId,
+  ]);
+
   const materializingTabIdsRef = useRef<Set<string>>(new Set());
 
   const materializePrimaryConversationTab = useCallback(
@@ -2110,14 +2142,14 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
       const resolvedPaneId =
         targetPaneId && store.panes[targetPaneId] ? targetPaneId : store.primaryPaneId;
 
-      // Secondary split panes create their own isolated draft session & tab directly inside the pane
-      // without touching Pane A's route, draft, or provider/model selection.
+      // Secondary split panes create their own isolated unowned draft session & tab directly
+      // inside the pane without touching Pane A's route, draft, or provider/model selection.
       if (resolvedPaneId !== store.primaryPaneId) {
         const created = await launchSecondaryPaneAgentDraft({
           agent,
           targetPaneId: resolvedPaneId,
           instanceEntries,
-          resolveProjectRef: resolveProjectRefForMainLaunch,
+          resolveProjectRef: resolveScratchProjectRefForQuickLaunch,
         });
         if (!created) {
           openAgentInRightSidebar(agent);
@@ -2129,7 +2161,8 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
         agent,
         resolvedPaneId,
         instanceEntries,
-        resolveProjectRef: resolveProjectRefForMainLaunch,
+        resolveProjectRef: resolveScratchProjectRefForQuickLaunch,
+        preferUnownedScratch: true,
         handleNewThread,
         onNavigateToDraft: (draftId) => {
           if (!modalOpen && shownTarget?.kind === "draft" && shownTarget.draftId === draftId) {
@@ -2156,9 +2189,55 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
       modalOpen,
       navigate,
       openAgentInRightSidebar,
-      resolveProjectRefForMainLaunch,
+      resolveScratchProjectRefForQuickLaunch,
       routeKey,
       shownTarget,
+    ],
+  );
+
+  const launchAgentCliInPane = useCallback(
+    async (agent: QuickLaunchAgentOption, targetPaneId: string) => {
+      const store = useWorkspaceTabsStore.getState();
+      const resolvedPaneId =
+        targetPaneId && store.panes[targetPaneId] ? targetPaneId : store.primaryPaneId;
+      const resolved = resolveQuickLaunchAgentTarget(agent, instanceEntries);
+      const cliCommand = resolveQuickLaunchAgentCliCommand(agent, instanceEntries);
+      const scratchEnv =
+        scratchEnvironmentId(activeEnvironmentId ?? primaryEnvironmentId) ??
+        activeEnvironmentId ??
+        primaryEnvironmentId;
+      if (scratchEnv && scratchWorkspaceRootFor(scratchEnv) === null) {
+        await openScratchProject(scratchEnv).catch(() => null);
+      }
+      const cliThreadId = newThreadId();
+      const cliHostThreadRef = scratchEnv ? scopeThreadRef(scratchEnv, cliThreadId) : null;
+      store.openTab(
+        {
+          kind: "terminal",
+          title: `${agent.displayName} CLI`,
+          providerId: resolved.providerId,
+          instanceId: resolved.instanceId,
+          environmentId: scratchEnv ?? null,
+          threadId: cliThreadId,
+          hostThreadRef: cliHostThreadRef,
+          shell: cliCommand,
+          cliMode: true,
+          cliCommand,
+          cliCwd: null,
+          cliProjectTitle: null,
+          resourceId: `ws-cli-${Date.now().toString(36)}`,
+          reuseExisting: false,
+        },
+        resolvedPaneId,
+      );
+    },
+    [
+      activeEnvironmentId,
+      instanceEntries,
+      openScratchProject,
+      primaryEnvironmentId,
+      scratchEnvironmentId,
+      scratchWorkspaceRootFor,
     ],
   );
 
@@ -2223,12 +2302,10 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
             rightPanel.open(activeHostThreadRef, "diff");
             return;
           case "browser":
-            rightPanel.setMobileSimulatorIdleActive(false);
             rightPanel.openBrowser(activeHostThreadRef, null);
             return;
           case "simulator":
-            rightPanel.requestMobileSimulatorLaunch();
-            rightPanel.open(activeHostThreadRef, "preview");
+            rightPanel.open(activeHostThreadRef, "device");
             return;
         }
       }
@@ -2808,6 +2885,9 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
       onLaunchAgent: (agent: QuickLaunchAgentOption, targetPaneId: string) => {
         void launchAgentInPane(agent, targetPaneId);
       },
+      onLaunchAgentCli: (agent: QuickLaunchAgentOption, targetPaneId: string) => {
+        void launchAgentCliInPane(agent, targetPaneId);
+      },
       onLaunchAgentInSplit: handleLaunchAgentInSplit,
       onRunQuickTool: handleRunQuickTool,
       onOpenUrl: handleOpenUrl,
@@ -2823,6 +2903,7 @@ export const WorkspaceSplitContainer = memo(function WorkspaceSplitContainer(
       handleOpenUrl,
       handleRunQuickTool,
       historyThreads,
+      launchAgentCliInPane,
       launchAgentInPane,
       navigate,
       openTabsList,

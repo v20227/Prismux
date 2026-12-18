@@ -52,6 +52,7 @@ import {
   antigravityToolOutlivesPrompt,
   antigravitySubagentOutput,
   classifyAntigravitySubagentToolCall,
+  extractAntigravityProposedPlanMarkdown,
   extractAntigravityUserInputQuestion,
   makeAntigravityReadRepair,
   makeAntigravityUserInputResponse,
@@ -312,7 +313,16 @@ export function makeAntigravityAcpAdapterFlavor(
         mapError: (cause) => cause,
       });
     }),
-    sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
+    sessionModeForPolicy: (policy) =>
+      policy.interactionMode === "plan" ? "plan" : antigravityPermissionMode(policy.runtimeMode),
+    rewriteUserText: (text) =>
+      Effect.succeed(
+        // Convert inline `$skill-name` mentions into `/skill-name` so `agy acp` expands skills natively.
+        text.replace(
+          /(^|\s)\$(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))([a-zA-Z0-9][a-zA-Z0-9_-]*)(?=\s|$)/gu,
+          "$1/$2",
+        ),
+      ),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
       readTextFile: (request, cwd) =>
@@ -334,10 +344,12 @@ export function makeAntigravityAcpAdapterFlavor(
       };
     },
     normalizeToolCall: normalizeAntigravityToolCall,
+    extractProposedPlanMarkdown: extractAntigravityProposedPlanMarkdown,
     extractSubagentUpdate: extractAntigravitySubagentUpdate,
     supportsImagePrompts: true,
     compactViaAdvertisedCommand: true,
     requiresSignIn: isAntigravitySignInRequiredError,
+    preservesLeadingPlanSlashCommand: true,
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",

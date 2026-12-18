@@ -195,6 +195,29 @@ export function ElectronBrowserHost() {
             pictureInPicture={pictureInPicture}
             profileId={snapshot.profileId}
             zoomFactor={zoomFactor}
+            controlOwner={snapshot.controlOwner ?? "unclaimed"}
+            controlAgentName={snapshot.controlAgentName}
+            controlAction={snapshot.controlAction}
+            onTakeOver={() => {
+              void runAtomCommand(appAtomRegistry, previewEnvironment.adjust, {
+                environmentId: threadRef.environmentId,
+                input: {
+                  threadId: threadRef.threadId,
+                  tabId: snapshot.tabId,
+                  controlOwner: "human",
+                },
+              });
+            }}
+            onReturnToAgent={() => {
+              void runAtomCommand(appAtomRegistry, previewEnvironment.adjust, {
+                environmentId: threadRef.environmentId,
+                input: {
+                  threadId: threadRef.threadId,
+                  tabId: snapshot.tabId,
+                  controlOwner: "agent",
+                },
+              });
+            }}
             serverDriven={snapshot.runtime === "server"}
             {...(snapshot.runtime === "server"
               ? {

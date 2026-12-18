@@ -560,3 +560,127 @@ export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | 
   const output = toolCall.data.rawOutput;
   return typeof output === "string" && output.trim() ? boundText(output.trim()) : undefined;
 }
+
+const ANTIGRAVITY_PLAN_ARTIFACT_PATH_RE = /(?:^|[\\/])(?:[^\\/]+\.)?implementation_plan\.md$/i;
+const ANTIGRAVITY_WALKTHROUGH_ARTIFACT_PATH_RE = /(?:^|[\\/])(?:[^\\/]+\.)?walkthrough\.md$/i;
+const ANTIGRAVITY_EXIT_PLAN_TITLE_RE = /(?:^|\b)(?:exit_plan_mode|exit plan mode)(?:\b|$)/i;
+
+function readNonEmptyStringField(
+  record: Record<string, unknown> | undefined,
+  keys: ReadonlyArray<string>,
+): string | undefined {
+  if (!record) return undefined;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts executable plan markdown from Antigravity plan-mode tool calls:
+ * 1. `write_file` / `write_to_file` carrying `ArtifactMetadata.RequestFeedback: true`
+ * 2. Artifact writes targeting `implementation_plan.md`
+ * 3. `exit_plan_mode` calls supplying a `plan` / `markdown` payload.
+ */
+export function extractAntigravityProposedPlanMarkdown(
+  toolCall: AcpToolCallState,
+): string | undefined {
+  if (toolCall.status === "failed") return undefined;
+  const rawInput = Predicate.isObject(toolCall.data.rawInput)
+    ? (toolCall.data.rawInput as Record<string, unknown>)
+    : undefined;
+  if (!rawInput) return undefined;
+
+  const title = toolCall.title?.trim() ?? "";
+  if (ANTIGRAVITY_EXIT_PLAN_TITLE_RE.test(title)) {
+    return readNonEmptyStringField(rawInput, ["plan", "markdown", "Content", "content"]);
+  }
+
+  const rawArtifactMeta =
+    rawInput.ArtifactMetadata ?? rawInput.artifactMetadata ?? rawInput.artifact_metadata;
+  const artifactMeta = Predicate.isObject(rawArtifactMeta)
+    ? (rawArtifactMeta as Record<string, unknown>)
+    : undefined;
+  const requestsFeedback =
+    artifactMeta?.RequestFeedback === true ||
+    artifactMeta?.requestFeedback === true ||
+    artifactMeta?.request_feedback === true;
+
+  const locations = Array.isArray(toolCall.data.locations)
+    ? (toolCall.data.locations as ReadonlyArray<{ readonly path?: unknown }>)
+    : [];
+  const locationPath = locations.find(
+    (entry) => typeof entry?.path === "string" && entry.path.trim().length > 0,
+  )?.path as string | undefined;
+  const targetPath =
+    readNonEmptyStringField(rawInput, [
+      "Path",
+      "path",
+      "TargetFile",
+      "target_file",
+      "file_path",
+      "filePath",
+    ]) ?? locationPath;
+  const isImplementationPlanPath =
+    targetPath !== undefined && ANTIGRAVITY_PLAN_ARTIFACT_PATH_RE.test(targetPath.trim());
+
+  if (!requestsFeedback && !isImplementationPlanPath) {
+    return undefined;
+  }
+
+  return readNonEmptyStringField(rawInput, [
+    "Content",
+    "content",
+    "CodeContent",
+    "code_content",
+    "markdown",
+    "plan",
+  ]);
+}
+
+/**
+ * Extracts walkthrough / change-review markdown from Antigravity artifact tool calls
+ * targeting `walkthrough.md` (or `*.walkthrough.md`).
+ */
+export function extractAntigravityWalkthroughMarkdown(
+  toolCall: AcpToolCallState,
+): string | undefined {
+  if (toolCall.status === "failed") return undefined;
+  const rawInput = Predicate.isObject(toolCall.data.rawInput)
+    ? (toolCall.data.rawInput as Record<string, unknown>)
+    : undefined;
+  if (!rawInput) return undefined;
+
+  const locations = Array.isArray(toolCall.data.locations)
+    ? (toolCall.data.locations as ReadonlyArray<{ readonly path?: unknown }>)
+    : [];
+  const locationPath = locations.find(
+    (entry) => typeof entry?.path === "string" && entry.path.trim().length > 0,
+  )?.path as string | undefined;
+  const targetPath =
+    readNonEmptyStringField(rawInput, [
+      "Path",
+      "path",
+      "TargetFile",
+      "target_file",
+      "file_path",
+      "filePath",
+    ]) ?? locationPath;
+  if (
+    targetPath === undefined ||
+    !ANTIGRAVITY_WALKTHROUGH_ARTIFACT_PATH_RE.test(targetPath.trim())
+  ) {
+    return undefined;
+  }
+
+  return readNonEmptyStringField(rawInput, [
+    "Content",
+    "content",
+    "CodeContent",
+    "code_content",
+    "markdown",
+  ]);
+}

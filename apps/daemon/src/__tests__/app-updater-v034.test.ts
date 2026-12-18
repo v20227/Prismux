@@ -263,6 +263,8 @@ test("AppUpdater recovers from GitHub API HTTP 403 via Web HTML -> expanded_asse
   const dataDir = mkdtempSync(join(tmpdir(), "prismux-gh-fallback-"));
   try {
     const updater = new AppUpdater({
+      platform: "win32",
+      arch: "x64",
       currentVersion: "0.3.3-rc.2",
       dataDir,
       initialPolicy: { routePreference: "global", includePrerelease: true },

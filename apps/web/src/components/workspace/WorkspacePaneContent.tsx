@@ -15,10 +15,12 @@ import {
   ArrowRightIcon,
   ExternalLinkIcon,
   FilesIcon,
+  FolderIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   TabletSmartphoneIcon,
   TerminalIcon,
 } from "lucide-react";
@@ -59,6 +61,7 @@ import { LinkedItemsEmptySurface, SideChatEmptySurface } from "../chat/RightPane
 import type { ModelEsque } from "../chat/providerIconUtils";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { Button } from "../ui/button";
+import { isChiefWorkspaceProject } from "../sidebar/sidebarWorkspaceGrouping";
 import {
   classifyQuickLaunchUrl,
   resolveProviderBrandIdForEntry,
@@ -85,9 +88,6 @@ const ThreadPullRequestsPanel = lazy(() =>
   import("../pullRequest/ThreadPullRequestsPanel").then((module) => ({
     default: module.ThreadPullRequestsPanel,
   })),
-);
-const PhoneSimulatorBlankStage = lazy(() =>
-  import("../RightPanelTabs").then((module) => ({ default: module.PhoneSimulatorBlankStage })),
 );
 
 const GENERIC_SESSION_LABELS = new Set([
@@ -157,7 +157,12 @@ export interface WorkspacePaneContentProps {
   readonly historyThreads: ReadonlyArray<QuickLaunchHistoryThread>;
   readonly onUpdateTab: (
     tabId: string,
-    patch: Partial<Pick<WorkspaceTab, "title" | "url" | "providerId" | "instanceId" | "model">>,
+    patch: Partial<
+      Pick<
+        WorkspaceTab,
+        "title" | "url" | "providerId" | "instanceId" | "model" | "cliCwd" | "cliProjectTitle"
+      >
+    >,
   ) => void;
   readonly onOpenHistoryThreadInPane: (thread: QuickLaunchHistoryThread, paneId: string) => void;
   readonly onLaunchAgentPrompt: (input: {
@@ -390,11 +395,184 @@ function EmbeddedTerminalTabView(props: {
   );
 }
 
+function EmbeddedCliAgentTabView(props: {
+  readonly tab: WorkspaceTab;
+  readonly threadRef: ScopedThreadRef | null;
+  readonly onUpdateTab: WorkspacePaneContentProps["onUpdateTab"];
+}) {
+  const { tab, threadRef, onUpdateTab } = props;
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const projects = useProjects();
+  const primaryEnvId = usePrimaryEnvironmentId();
+  const { scratchEnvironmentId, scratchWorkspaceRootFor } = useScratchProject();
+  const targetEnvId =
+    threadRef?.environmentId ??
+    tab.environmentId ??
+    scratchEnvironmentId(primaryEnvId) ??
+    primaryEnvId;
+  const scratchRoot = scratchWorkspaceRootFor(targetEnvId);
+  const selectableProjects = projects.filter(
+    (project) =>
+      project.archivedAt == null &&
+      !isChiefWorkspaceProject(project) &&
+      (scratchRoot === null || project.workspaceRoot !== scratchRoot),
+  );
+  const [launchNonce, setLaunchNonce] = useState(0);
+  const effectiveCwd = tab.cliCwd ?? scratchRoot;
+  const effectiveThreadRef: ScopedThreadRef | null = threadRef
+    ? threadRef
+    : targetEnvId
+      ? scopeThreadRef(targetEnvId, tab.threadId ?? (`cli-${tab.id}` as ThreadId))
+      : null;
+
+  const baseTerminalId = tab.resourceId ?? `ws-cli-${tab.id}`;
+  const terminalId = launchNonce === 0 ? baseTerminalId : `${baseTerminalId}-r${launchNonce}`;
+  const [terminalIds, setTerminalIds] = useState<string[]>([terminalId]);
+  const [activeTerminalId, setActiveTerminalId] = useState<string>(terminalId);
+
+  const relaunchCliTerminal = () => {
+    const nextNonce = launchNonce + 1;
+    const nextTerminalId = `${baseTerminalId}-r${nextNonce}`;
+    setLaunchNonce(nextNonce);
+    setTerminalIds([nextTerminalId]);
+    setActiveTerminalId(nextTerminalId);
+  };
+
+  const launchContext = effectiveCwd ? { cwd: effectiveCwd, worktreePath: null } : null;
+  const cliCommand = tab.cliCommand?.trim() || null;
+
+  if (!effectiveThreadRef || !effectiveCwd) {
+    return (
+      <PrismuxStageFrame innerClassName="items-center justify-center gap-3 p-6 text-center">
+        <div className="flex size-11 items-center justify-center rounded-xl border border-border/70 bg-muted/40">
+          <TerminalIcon className="size-5 text-muted-foreground" />
+        </div>
+        <div className="space-y-1">
+          <h3 className={cn("text-sm font-medium", STAGE_TITLE_GLASS_CLASS)}>
+            {tab.title || "CLI 模式会话"}
+          </h3>
+          <p className={cn("max-w-sm text-xs", STAGE_SUBTITLE_GLASS_CLASS)}>
+            正在准备默认数据目录环境，或请先添加一个工作区项目以启动纯终端 CLI 会话。
+          </p>
+        </div>
+      </PrismuxStageFrame>
+    );
+  }
+
+  return (
+    <PrismuxStageFrame innerDataAttributes={{ "data-workspace-cli-pane": "true" }}>
+      <div
+        data-workspace-cli-header="true"
+        className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background/60 px-2.5 text-xs backdrop-blur-xs dark:border-white/10 dark:bg-white/[0.03]"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {tab.providerId ? (
+            <AgentBrandLogo provider={tab.providerId} size={14} className="shrink-0" />
+          ) : (
+            <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          )}
+          <span
+            data-workspace-cli-badge="true"
+            style={{
+              borderColor:
+                "var(--pmx-accent-border, color-mix(in srgb, var(--pmx-accent, var(--primary)) 32%, transparent))",
+              backgroundColor:
+                "var(--pmx-accent-soft, color-mix(in srgb, var(--pmx-accent, var(--primary)) 12%, transparent))",
+              color: "var(--pmx-accent-text, var(--pmx-accent, var(--primary)))",
+            }}
+            className="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-3xs leading-none font-medium"
+          >
+            CLI 模式
+          </span>
+          {cliCommand ? (
+            <code className="hidden shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-3xs text-muted-foreground sm:inline dark:bg-white/[0.08]">
+              {cliCommand}
+            </code>
+          ) : null}
+        </div>
+
+        <div className="flex min-w-0 items-center gap-1.5">
+          <label className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-2 py-0.5 text-2xs text-foreground dark:border-white/12 dark:bg-white/[0.04]">
+            <FolderIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+            <select
+              aria-label="选择 CLI 工作区"
+              data-workspace-cli-cwd-select="true"
+              value={tab.cliCwd ?? ""}
+              onChange={(event) => {
+                const nextCwd = event.target.value || null;
+                const matched = nextCwd
+                  ? selectableProjects.find((project) => project.workspaceRoot === nextCwd)
+                  : null;
+                onUpdateTab(tab.id, {
+                  cliCwd: nextCwd,
+                  cliProjectTitle: matched?.title ?? null,
+                });
+                relaunchCliTerminal();
+              }}
+              className="max-w-44 cursor-pointer truncate bg-transparent text-2xs text-foreground outline-none"
+            >
+              <option value="">未选工作区 · 默认数据目录</option>
+              {selectableProjects.map((project) => (
+                <option
+                  key={`${project.environmentId}:${project.id}`}
+                  value={project.workspaceRoot}
+                >
+                  {project.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            data-workspace-cli-relaunch="true"
+            aria-label="在当前所选工作区重启 CLI"
+            onClick={relaunchCliTerminal}
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-border/70 px-2 text-2xs text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground dark:border-white/12 dark:hover:bg-white/[0.08]"
+          >
+            <RotateCcwIcon className="size-3 shrink-0" aria-hidden />
+            <span>重启 CLI</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1">
+        <BoundTerminalSurface
+          threadRef={effectiveThreadRef}
+          terminalId={terminalId}
+          terminalIds={terminalIds}
+          activeTerminalId={activeTerminalId}
+          launchContext={launchContext}
+          providerInstanceId={tab.instanceId ?? undefined}
+          initialCommand={cliCommand ?? undefined}
+          keybindings={keybindings}
+          bareFrame
+          onNewTerminal={() => {
+            const nextId = `${terminalId}-${terminalIds.length + 1}`;
+            setTerminalIds((prev) => [...prev, nextId]);
+            setActiveTerminalId(nextId);
+          }}
+          onActiveTerminalChange={setActiveTerminalId}
+          onCloseTerminal={(closedId) => {
+            setTerminalIds((prev) => {
+              const next = prev.filter((id) => id !== closedId);
+              return next.length > 0 ? next : [terminalId];
+            });
+          }}
+        />
+      </div>
+    </PrismuxStageFrame>
+  );
+}
+
 function BoundTerminalSurface(props: {
   readonly threadRef: ScopedThreadRef;
   readonly terminalId: string;
   readonly terminalIds: string[];
   readonly activeTerminalId: string;
+  readonly launchContext?: { readonly cwd: string; readonly worktreePath: string | null } | null;
+  readonly providerInstanceId?: ProviderInstanceId | undefined;
+  readonly initialCommand?: string | undefined;
+  readonly bareFrame?: boolean | undefined;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly onNewTerminal: () => void;
   readonly onActiveTerminalChange: (id: string) => void;
@@ -426,26 +604,36 @@ function BoundTerminalSurface(props: {
     [props.threadRef],
   );
 
+  const terminalPanel = (
+    <Suspense fallback={null}>
+      <PersistentThreadTerminalPanel
+        visible
+        threadRef={props.threadRef}
+        surface={surface}
+        launchContext={props.launchContext ?? null}
+        providerInstanceId={props.providerInstanceId}
+        initialCommand={props.initialCommand}
+        keybindings={props.keybindings}
+        onAddTerminalContext={handleAddContext}
+        onSplitTerminal={props.onNewTerminal}
+        onSplitTerminalVertical={props.onNewTerminal}
+        onNewTerminal={props.onNewTerminal}
+        onActiveTerminalChange={props.onActiveTerminalChange}
+        onCloseTerminal={(id) => {
+          terminalActions.closeTerminalSession(id);
+          props.onCloseTerminal(id);
+        }}
+      />
+    </Suspense>
+  );
+
+  if (props.bareFrame) {
+    return <div className="h-full min-h-0 w-full">{terminalPanel}</div>;
+  }
+
   return (
     <PrismuxStageFrame innerDataAttributes={{ "data-workspace-terminal-pane": "true" }}>
-      <Suspense fallback={null}>
-        <PersistentThreadTerminalPanel
-          visible
-          threadRef={props.threadRef}
-          surface={surface}
-          launchContext={null}
-          keybindings={props.keybindings}
-          onAddTerminalContext={handleAddContext}
-          onSplitTerminal={props.onNewTerminal}
-          onSplitTerminalVertical={props.onNewTerminal}
-          onNewTerminal={props.onNewTerminal}
-          onActiveTerminalChange={props.onActiveTerminalChange}
-          onCloseTerminal={(id) => {
-            terminalActions.closeTerminalSession(id);
-            props.onCloseTerminal(id);
-          }}
-        />
-      </Suspense>
+      {terminalPanel}
     </PrismuxStageFrame>
   );
 }
@@ -598,16 +786,6 @@ function EmbeddedBrowserTabView(props: {
           </p>
         </div>
       )}
-    </PrismuxStageFrame>
-  );
-}
-
-function EmbeddedSimulatorTabView() {
-  return (
-    <PrismuxStageFrame innerDataAttributes={{ "data-workspace-simulator-pane": "true" }}>
-      <Suspense fallback={null}>
-        <PhoneSimulatorBlankStage />
-      </Suspense>
     </PrismuxStageFrame>
   );
 }
@@ -918,6 +1096,16 @@ export const WorkspacePaneContent = memo(function WorkspacePaneContent(
         />
       );
     case "terminal":
+      if (tab.cliMode) {
+        return (
+          <EmbeddedCliAgentTabView
+            key={tab.id}
+            tab={tab}
+            threadRef={resolvedHostRef}
+            onUpdateTab={onUpdateTab}
+          />
+        );
+      }
       return <EmbeddedTerminalTabView key={tab.id} tab={tab} threadRef={resolvedHostRef} />;
     case "diff":
       return <EmbeddedDiffTabView threadRef={resolvedHostRef} />;
@@ -931,7 +1119,7 @@ export const WorkspacePaneContent = memo(function WorkspacePaneContent(
         />
       );
     case "simulator":
-      return <EmbeddedSimulatorTabView />;
+      return <EmbeddedDeviceTabView tab={tab} threadRef={resolvedHostRef} />;
     case "files":
       return <EmbeddedFilesTabView key={tab.id} tab={tab} threadRef={resolvedHostRef} />;
     case "related":

@@ -582,7 +582,8 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
-  const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
+  const agentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
+  const agentTurns = yield* agentActivity.changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const runSyncExit = Effect.runSyncExitWith(yield* Effect.context<never>());
@@ -2527,6 +2528,42 @@ const make = Effect.gen(function* () {
     return tab;
   };
 
+  const DESKTOP_HUMAN_VIEWER_ID = "desktop-human";
+  const PREVIEW_OPERATION_LABELS: Readonly<Record<string, string>> = {
+    open: "打开网页",
+    navigate: "导航页面",
+    click: "点击元素",
+    hover: "悬停元素",
+    type: "输入文本",
+    fill: "填写表单",
+    press: "按下按键",
+    scroll: "滚动页面",
+    select: "选择选项",
+    drag: "拖拽操作",
+    waitFor: "等待页面",
+    snapshot: "分析页面",
+    screenshot: "截取画面",
+    evaluate: "执行脚本",
+    resize: "调整视口",
+    setColorScheme: "切换色彩主题",
+    dialog: "处理弹窗",
+    recordingStart: "录制页面",
+    recordingStop: "停止录制",
+  };
+  const markAgentTabControl = (tab: ServerTab, operation: string) => {
+    if (tab.control.controller !== null) return;
+    runFork(
+      manager
+        .setControl({
+          threadId: tab.threadId,
+          tabId: tab.tabId,
+          owner: "agent",
+          action: PREVIEW_OPERATION_LABELS[operation] ?? operation,
+        })
+        .pipe(Effect.ignore),
+    );
+  };
+
   const markUsed = (request: PreviewAutomationRequest) => {
     const now = Date.now();
     for (const tab of tabs.values()) {
@@ -2628,6 +2665,7 @@ const make = Effect.gen(function* () {
         return tab.control.agent(
           request.agentSessionId,
           async () => {
+            markAgentTabControl(tab, request.operation);
             if (tab.dialog)
               throw new BrowserControlInterrupted({
                 message:
@@ -2747,6 +2785,7 @@ const make = Effect.gen(function* () {
           reason: "humanControl",
         });
       await resolveDialog(tab, input as PreviewAutomationDialogInput);
+      markAgentTabControl(tab, request.operation);
       return statusWithTitle(tab, request.agentSessionId);
     }
     const agentSessionId = request.agentSessionId!;
@@ -2768,6 +2807,7 @@ const make = Effect.gen(function* () {
     return tab.control.agent(
       agentSessionId,
       async () => {
+        markAgentTabControl(tab, request.operation);
         if (tab.dialog)
           throw new BrowserControlInterrupted({
             message:
@@ -3004,6 +3044,22 @@ const make = Effect.gen(function* () {
         return;
       }
       if (event.type === "resized") {
+        // Mirror explicit desktop 「接管控制 / 交还 Agent」 clicks into SessionControl so AI pauses cleanly.
+        if (
+          event.snapshot.controlOwner === "human" &&
+          tab.control.controller !== DESKTOP_HUMAN_VIEWER_ID
+        ) {
+          await tab.control.take(DESKTOP_HUMAN_VIEWER_ID).catch(constVoid);
+          broadcastControl(tab);
+        } else if (
+          (event.snapshot.controlOwner === "agent" ||
+            event.snapshot.controlOwner === "unclaimed" ||
+            event.snapshot.controlOwner === undefined) &&
+          tab.control.controller === DESKTOP_HUMAN_VIEWER_ID
+        ) {
+          await tab.control.release(DESKTOP_HUMAN_VIEWER_ID).catch(constVoid);
+          broadcastControl(tab);
+        }
         // Desktop tabs only record the setting, so status need not wait behind an agent action.
         if (tab.desktop) tab.setting = event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT;
         await tab.control
@@ -3402,6 +3458,11 @@ const make = Effect.gen(function* () {
             if (message.type === "takeControl") {
               const taking = tab.control.take(viewer.id);
               broadcastControl(tab);
+              runFork(
+                manager
+                  .setControl({ threadId: tab.threadId, tabId: tab.tabId, owner: "human" })
+                  .pipe(Effect.ignore),
+              );
               await taking;
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
@@ -3409,6 +3470,16 @@ const make = Effect.gen(function* () {
                 releaseViewerInput(viewer, session),
               );
               broadcastControl(tab);
+              const turnActive = await runPromise(agentActivity.active(tab.threadId));
+              runFork(
+                manager
+                  .setControl({
+                    threadId: tab.threadId,
+                    tabId: tab.tabId,
+                    owner: turnActive ? "agent" : "unclaimed",
+                  })
+                  .pipe(Effect.ignore),
+              );
               await releasing;
             } else if (
               message.type === "dialog" &&
@@ -3490,8 +3561,29 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
   // The desktop keeps the tabs an agent uses focused until its turn ends, not just per command.
+  // When the turn finishes, clear the agent control overlay & release desktop human takeover holds.
   yield* Stream.fromSubscription(agentTurns).pipe(
-    Stream.runForEach((change) => desktopChannel.turn(change.threadId, change.active)),
+    Stream.runForEach((change) =>
+      Effect.gen(function* () {
+        yield* desktopChannel.turn(change.threadId, change.active);
+        if (!change.active) {
+          for (const tab of tabs.values()) {
+            if (
+              tab.threadId === change.threadId &&
+              tab.control.controller === DESKTOP_HUMAN_VIEWER_ID
+            ) {
+              yield* Effect.promise(() =>
+                tab.control.release(DESKTOP_HUMAN_VIEWER_ID).catch(constVoid),
+              );
+              broadcastControl(tab);
+            }
+          }
+          yield* manager
+            .setControl({ threadId: change.threadId, owner: "unclaimed" })
+            .pipe(Effect.ignore);
+        }
+      }),
+    ),
     Effect.forkScoped,
   );
   // Reconnect returned pages immediately so all clients keep receiving URL and title changes.

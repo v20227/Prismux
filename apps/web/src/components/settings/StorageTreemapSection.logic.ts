@@ -1,9 +1,12 @@
 import type {
   DaemonStorageCleanAction,
   DaemonStorageCleanRequest,
+  DaemonStorageInventoryResponse,
   DaemonStorageNodeDto,
   DaemonStorageSafetyTier,
 } from "../../prismux/daemonClient";
+
+export type StorageViewScope = "prismux" | "agents" | "projects" | "all";
 
 export const DEFAULT_STORAGE_WARNING_THRESHOLD_BYTES = 5 * 1024 * 1024 * 1024;
 
@@ -305,4 +308,107 @@ export function buildManagedCleanRequest(
 
 export function buildCompactDatabaseCleanRequest(): DaemonStorageCleanRequest {
   return { actions: ["compact-db"] };
+}
+
+export function resolveScopeCategories(
+  inventory: DaemonStorageInventoryResponse | null | undefined,
+  scope: StorageViewScope,
+): readonly DaemonStorageNodeDto[] {
+  if (!inventory) return [];
+  const core = inventory.categories ?? [];
+  const agents = inventory.agentCategories ?? [];
+  const projects = inventory.projectCategories ?? [];
+  if (scope === "prismux") return core;
+  if (scope === "agents") return agents;
+  if (scope === "projects") return projects;
+  return [...core, ...agents, ...projects];
+}
+
+export interface CleanableScopedItem {
+  readonly id: string;
+  readonly label: string;
+  readonly bytes: number;
+  readonly tier: DaemonStorageSafetyTier;
+  readonly cleanAction?: DaemonStorageCleanAction | undefined;
+  readonly safetyNote?: string | undefined;
+}
+
+export function collectCleanableNodesByTier(
+  nodes: readonly DaemonStorageNodeDto[],
+  tier: DaemonStorageSafetyTier,
+  parentLabel?: string,
+): readonly CleanableScopedItem[] {
+  const result: CleanableScopedItem[] = [];
+  const visit = (list: readonly DaemonStorageNodeDto[], prefix?: string): void => {
+    for (const node of list) {
+      if (node.bytes <= 0) continue;
+      if (node.tier === tier && node.cleanable) {
+        result.push({
+          id: node.id,
+          label: prefix ? `${prefix} / ${node.name}` : node.name,
+          bytes: node.bytes,
+          tier: node.tier,
+          cleanAction: node.cleanAction,
+          safetyNote: node.safetyNote,
+        });
+        continue;
+      }
+      if (node.children && node.children.length > 0) {
+        visit(node.children, prefix ? `${prefix} / ${node.name}` : node.name);
+      }
+    }
+  };
+  visit(nodes, parentLabel);
+  return result;
+}
+
+export function buildScopeDisposableCleanRequest(
+  nodes: readonly DaemonStorageNodeDto[],
+): DaemonStorageCleanRequest | null {
+  const items = collectCleanableNodesByTier(nodes, "disposable");
+  if (items.length === 0) return null;
+  const targetIds = items.map((item) => item.id);
+  const actionSet = new Set<DaemonStorageCleanAction>();
+  for (const item of items) {
+    if (item.cleanAction && item.cleanAction !== "clean-agent-cache") {
+      actionSet.add(item.cleanAction);
+    }
+  }
+  return actionSet.size > 0 ? { targetIds, actions: Array.from(actionSet) } : { targetIds };
+}
+
+export function buildScopeManagedCleanRequest(
+  nodes: readonly DaemonStorageNodeDto[],
+  selectedIds: ReadonlySet<string>,
+): DaemonStorageCleanRequest | null {
+  const items = collectCleanableNodesByTier(nodes, "managed").filter((item) =>
+    selectedIds.has(item.id),
+  );
+  if (items.length === 0) return null;
+  return { targetIds: items.map((item) => item.id) };
+}
+
+export function findDrillPathForNodeId(
+  nodes: readonly DaemonStorageNodeDto[],
+  targetId: string,
+): { readonly drillPath: readonly string[]; readonly found: boolean } {
+  const search = (
+    list: readonly DaemonStorageNodeDto[],
+    ancestors: readonly string[],
+  ): readonly string[] | null => {
+    for (const node of list) {
+      if (node.id === targetId) {
+        return node.children && node.children.length > 0 ? [...ancestors, node.id] : ancestors;
+      }
+      if (node.children && node.children.length > 0) {
+        const hit = search(node.children, [...ancestors, node.id]);
+        if (hit !== null) return hit;
+      }
+    }
+    return null;
+  };
+  const foundPath = search(nodes, []);
+  return foundPath !== null
+    ? { drillPath: foundPath, found: true }
+    : { drillPath: [], found: false };
 }

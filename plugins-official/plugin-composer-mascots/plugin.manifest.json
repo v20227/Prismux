@@ -1,6 +1,6 @@
 {
   "id": "composer-mascots",
-  "version": "0.6.0-rc.3",
+  "version": "1.0.4",
   "icon": "assets/icon.png",
   "realms": ["daemon", "ui"],
   "permissions": ["ui:panel"],
@@ -9,5 +9,10 @@
   "behaviors": {
     "autostart": true,
     "requiresConfiguration": false
+  },
+  "platformSupport": {
+    "os": ["win32", "darwin", "linux"],
+    "summaryZh": "全平台（Win / macOS / Linux）",
+    "summaryEn": "All OS (Win / macOS / Linux)"
   }
 }

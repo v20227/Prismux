@@ -22,11 +22,11 @@ import {
 } from "lucide-react";
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
-import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  attachDesktopNotificationAutoClose,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
@@ -39,7 +39,6 @@ import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
-  isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -71,17 +70,32 @@ export function startThreadNotifications(
 ): () => void {
   const pending = new Map<
     string,
-    { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
+    {
+      environmentId: EnvironmentId;
+      threadId: ThreadId;
+      notification: Notification;
+      cancelAutoClose: () => void;
+    }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
+
+  const dismissPendingEntry = (entry: {
+    notification: Notification;
+    cancelAutoClose: () => void;
+  }) => {
+    entry.cancelAutoClose();
+    entry.notification.close();
+  };
 
   const trackNotification = (
     environmentId: EnvironmentId,
     threadId: ThreadId,
     notification: Notification,
+    cancelAutoClose: () => void,
   ) => {
-    pending.get(notification.tag)?.notification.close();
-    pending.set(notification.tag, { environmentId, threadId, notification });
+    const existing = pending.get(notification.tag);
+    if (existing) dismissPendingEntry(existing);
+    pending.set(notification.tag, { environmentId, threadId, notification, cancelAutoClose });
     setNotificationBadge(pending.size);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
@@ -121,13 +135,13 @@ export function startThreadNotifications(
     const count = pending.size;
     for (const [tag, entry] of pending) {
       if (!shouldClose(threadKey(entry))) continue;
-      entry.notification.close();
+      dismissPendingEntry(entry);
       pending.delete(tag);
     }
     if (count !== pending.size) setNotificationBadge(pending.size);
   };
   const clearPending = () => {
-    for (const { notification } of pending.values()) notification.close();
+    for (const entry of pending.values()) dismissPendingEntry(entry);
     pending.clear();
     setNotificationBadge(0);
   };
@@ -229,11 +243,12 @@ export function startThreadNotifications(
         body: thread.title,
         tag: threadNotificationTag(environmentId, thread.id),
         silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
+        requireInteraction: false,
       });
-      trackNotification(environmentId, thread.id, notification);
+      const cancelAutoClose = attachDesktopNotificationAutoClose(notification);
+      trackNotification(environmentId, thread.id, notification, cancelAutoClose);
       notification.addEventListener("click", () => {
+        cancelAutoClose();
         notification.close();
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
@@ -318,12 +333,11 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
-    const now = Date.now();
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
-        snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
+        snoozed: false,
       });
     }
   };
@@ -397,7 +411,7 @@ export function startThreadNotifications(
     const count = pending.size;
     for (const [tag, entry] of pending) {
       if (activeIds.has(entry.environmentId)) continue;
-      entry.notification.close();
+      dismissPendingEntry(entry);
       pending.delete(tag);
     }
     if (count !== pending.size) setNotificationBadge(pending.size);

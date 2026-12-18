@@ -11,6 +11,7 @@ import {
   formatPortsLastUpdated,
   formatPortsTriggerLabel,
   INITIAL_PORTS_SCAN_STATE,
+  partitionPortsByWorkspace,
   PORTS_ACTIVE_POLL_INTERVAL_MS,
   PORTS_IDLE_POLL_INTERVAL_MS,
   PORTS_POPOVER_STALE_MS,
@@ -476,5 +477,63 @@ describe("PortsStatusPopover timestamp & bilingual refresh policy UI", () => {
       }),
     );
     expect(scanningHtml).toContain("正在扫描…");
+  });
+
+  it("separates Android emulator and ADB listeners into a dedicated Emulator & Device Ports section", () => {
+    const emulatorAdb = {
+      ...makePort(5555, 8100, "qemu-system-x86_64.exe"),
+      scope: "external" as const,
+      cwd: null,
+      workspace: null,
+      isDeviceToolchain: true,
+      deviceRole: "emulator-adb" as const,
+    };
+    const adbServer = {
+      ...makePort(5037, 8101, "adb.exe"),
+      scope: "external" as const,
+      cwd: null,
+      workspace: null,
+      isDeviceToolchain: true,
+      deviceRole: "adb-server" as const,
+    };
+    const systemNoise = {
+      ...makePort(135, 2208, "svchost.exe"),
+      scope: "external" as const,
+      cwd: null,
+      workspace: null,
+      protected: true,
+    };
+
+    const partitioned = partitionPortsByWorkspace(
+      [systemNoise, emulatorAdb, adbServer],
+      "D:\\Fish-code\\AGY\\Prismux",
+    );
+    expect(partitioned.workspacePorts).toHaveLength(0);
+    expect(partitioned.devicePorts.map((p) => p.port)).toEqual([5037, 5555]);
+    expect(partitioned.externalPorts.map((p) => p.port)).toEqual([135]);
+
+    const zhHtml = renderToStaticMarkup(
+      createElement(PortsStatusPopover, {
+        state: {
+          ports: [systemNoise, emulatorAdb, adbServer],
+          loading: false,
+          error: null,
+          failureStreak: 0,
+          lastScannedAt: 1_700_000_000_000,
+          lastTrigger: "manual",
+          activeIntervalMs: PORTS_ACTIVE_POLL_INTERVAL_MS,
+        },
+        activeWorkspaceRoot: "D:\\Fish-code\\AGY\\Prismux",
+        daemonReady: true,
+        locale: "zh",
+        onRefresh: async () => {},
+        onKillPort: async () => ({ ok: true }),
+        onOpenUrl: () => {},
+      }),
+    );
+    expect(zhHtml).toContain("模拟器与设备端口（2）");
+    expect(zhHtml).toContain("Android 模拟器 · ADB");
+    expect(zhHtml).toContain("ADB 调试服务");
+    expect(zhHtml).not.toContain("在浏览器中打开 http://127.0.0.1:5555");
   });
 });

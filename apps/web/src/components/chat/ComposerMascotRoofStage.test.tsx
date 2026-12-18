@@ -2,11 +2,12 @@
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- unit test resolves sibling source paths
 import * as NodePath from "node:path";
-import { GTProvider, initializeGT } from "gt-react";
+import { ComposerMascotCard } from "@prismux/appearance";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { AgentBrandLogo } from "../../prismux/agentBrand";
 import {
   getMascotRenderSpec,
   MASCOT_ATLAS_FRAME_PX,
@@ -16,8 +17,8 @@ import {
 import type { MascotCatalogEntry } from "./composerMascotHarness";
 import {
   buildMascotAtlasRequestPath,
-  ComposerMascotQuickMenu,
   drawMascotCanvasFrame,
+  resolveMascotBrandId,
   resolveMascotCanvasDrawPlan,
   resolveWalkFacingDirection,
   shouldLazyLoadSeasonalAtlas,
@@ -355,63 +356,69 @@ describe("ComposerMascotRoofStage native seasonal pixel engine", () => {
     ]);
   });
 
-  it("renders all 12 AI model companions cleanly in the compact scrollable 3-column quick menu (no Pi)", () => {
-    initializeGT({ defaultLocale: "zh", locales: ["en", "zh"] });
+  it("removes legacy ComposerMascotQuickMenu popup, routes Pet right-click to Extensions sidebar, and renders all 12 models with brand logos in ComposerMascotCard", () => {
+    const stageSource = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "ComposerMascotRoofStage.tsx"),
+      "utf8",
+    );
+    expect(stageSource).not.toContain("ComposerMascotQuickMenu");
+    expect(stageSource).not.toContain("setMenuOpen");
+    expect(stageSource).toContain("onOpenExtensionsSidebar");
+    expect(stageSource).toContain("requestOpenExtensionsSidebar()");
+
     const html = renderToStaticMarkup(
-      createElement(
-        GTProvider,
-        { locale: "zh", translations: {} },
-        createElement(ComposerMascotQuickMenu, {
-          isZh: true,
-          menuAlignClass: "left-0",
-          activeHarnessId: "kimi",
-          activeHarnessLabel: "Kimi",
-          detectedHarnessLabel: "Kimi",
-          isMascotOverridden: false,
-          targetAccentColor: "#6366F1",
-          catalog: ALL_12_CATALOG_ENTRIES,
-          config: {
-            enabled: true,
-            mode: "peek-first",
-            sizePx: 64,
-            positionXRatio: 0.14,
-            overrideHarnessId: null,
-            seasonalInteractionEnabled: true,
-          },
-          seasonalActive: true,
-          seasonalBadgeZh: "圣诞夜",
-          seasonalBadgeEn: "Christmas",
-          seasonalPropNameZh: "星光发光圣诞树",
-          seasonalPropNameEn: "Glowing Christmas Tree",
-          registeredProp: {
-            propId: "roof:christmas-tree",
-            propKind: "christmas-tree",
-            anchorXRatio: 0.84,
-            labelZh: "星光发光圣诞树",
-            labelEn: "Glowing Christmas Tree",
-          },
-          onSelectAuto: vi.fn(),
-          onSelectMascot: vi.fn(),
-          onSelectMode: vi.fn(),
-          onSelectSize: vi.fn(),
-          onToggleSeasonal: vi.fn(),
-          onPlayWithSeasonalProp: vi.fn(),
-          onResetSpot: vi.fn(),
-          onRest: vi.fn(),
-        }),
-      ),
+      createElement(ComposerMascotCard, {
+        installState: "active",
+        compact: true,
+        detectedHarnessId: "kimi",
+        detectedHarnessLabel: "Kimi",
+        renderBrandIcon: (harnessId, size) =>
+          createElement(AgentBrandLogo, {
+            provider: resolveMascotBrandId(harnessId),
+            size,
+            online: true,
+            breathing: false,
+          }),
+        catalog: ALL_12_CATALOG_ENTRIES,
+        config: {
+          enabled: true,
+          mode: "peek-first",
+          sizePx: 64,
+          positionXRatio: 0.14,
+          overrideHarnessId: null,
+          seasonalInteractionEnabled: true,
+        },
+        seasonalActive: true,
+        seasonalBadgeLabel: "圣诞快乐",
+        seasonalPropLabel: "星光发光圣诞树",
+        canPlayWithSeasonalProp: true,
+        onPlayWithSeasonalProp: vi.fn(),
+        onResetPosition: vi.fn(),
+        onRest: vi.fn(),
+        onPatchConfig: vi.fn(),
+      }),
     );
 
     expect(html).toContain("12 款模型");
-    expect(html).toContain('data-composer-mascot-picker-grid="true"');
-    expect(html).toContain("grid-cols-3");
-    expect(html).toContain("max-h-[164px]");
-    expect(html).toContain("overflow-y-auto");
-    expect(html).toContain("w-[300px]");
+    expect(html).toContain('data-pmx-mascot-grid="1"');
     for (const entry of ALL_12_CATALOG_ENTRIES) {
       expect(html).toContain(`aria-label="${entry.displayName}"`);
     }
+    expect(html).toContain('data-agent-brand="claude-code"');
+    expect(html).toContain('data-agent-brand="gemini"');
+    expect(html).toContain('data-agent-brand="codex"');
+    expect(html).toContain('data-agent-brand="dsh"');
+    expect(html).toContain('data-agent-brand="glm"');
+    expect(html).toContain('data-agent-brand="qwen"');
+    expect(html).toContain('data-agent-brand="grok"');
+    expect(html).toContain('data-agent-brand="minimax"');
+    expect(html).toContain('data-agent-brand="kimi"');
+    expect(html).toContain('data-agent-brand="hunyuan"');
+    expect(html).toContain('data-agent-brand="muse"');
+    expect(html).toContain('data-agent-brand="mimo"');
     expect(html).not.toContain('aria-label="Pi"');
     expect(html).toContain("派去玩「星光发光圣诞树」");
+    expect(html).toContain("重置位置");
+    expect(html).toContain("去休息");
   });
 });

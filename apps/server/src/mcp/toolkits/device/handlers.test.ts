@@ -102,4 +102,43 @@ describe("device tool helpers", () => {
     expect(pngDimensions(png)).toEqual({ width: 1179, height: 2556 });
     expect(pngDimensions(new Uint8Array([1, 2, 3]))).toEqual({ width: 0, height: 0 });
   });
+
+  it("formats Windows PowerShell quickStart commands and accurately reports Play Store vs Root capabilities", () => {
+    const playDevice = {
+      ...device,
+      id: "emulator-5554",
+      platform: "android" as const,
+      name: "prismux_pixel_playstore",
+      version: "Android 15",
+      supportsRoot: false,
+      hasPlayStore: true,
+    };
+    const rootDevice = {
+      ...device,
+      id: "prismux_pixel",
+      platform: "android" as const,
+      name: "prismux_pixel",
+      version: "Android 15",
+      supportsRoot: true,
+      hasPlayStore: false,
+    };
+    const winLauncher = "C:\\Users\\Fish\\.prismux\\device\\targets\\demo\\agent-device.cmd";
+    const text = agentDeviceQuickStart(playDevice, [], winLauncher, undefined, {
+      platform: "win32",
+      otherDevices: [playDevice, rootDevice],
+    });
+    expect(text).toContain(`& "${winLauncher}" snapshot -i`);
+    expect(text).toContain("$env:TEMP\\shot.png");
+    expect(text).toContain("$env:TEMP\\run.mp4");
+    expect(text).not.toContain("/tmp/shot.png");
+    expect(text).toContain("Edition: Google Play (release-signed, non-root");
+    expect(text).toContain("Switch to 'prismux_pixel'");
+    expect(text).toContain("non-root shell on this Google Play image");
+
+    const rootText = agentDeviceQuickStart(rootDevice, [], winLauncher, undefined, {
+      platform: "win32",
+    });
+    expect(rootText).toContain("Edition: Root Dev (google_apis; supports adb root shell");
+    expect(rootText).toContain("root-capable shell on Root Dev local emulators");
+  });
 });

@@ -10,6 +10,7 @@ import type {
   SeasonalParticleKind,
   SeasonalSceneSnapshot,
 } from "@prismux/appearance";
+import { getActiveLocale } from "~/i18n/messages";
 import { observeResize } from "~/lib/observeResize";
 import { SeasonalPropArtwork } from "./SeasonalPropArtworks";
 import { emitRoofParticleLanding } from "./seasonalPhysicsEngine";
@@ -1200,11 +1201,13 @@ export function ComposerSeasonalPropStage({
   const suppressPropBubble =
     bubbleOverride === undefined &&
     (bridge.hasActivePet || bridge.lastInteraction?.actor === "pet");
+  const isZhLocale = getActiveLocale().toLowerCase().startsWith("zh");
   const activeBubble =
     bubbleOverride !== undefined
       ? bubbleOverride
       : !suppressPropBubble && !snapshotOverride && lastSeq > 0 && dismissedBubbleSeq !== lastSeq
-        ? (bridge.lastInteraction?.messageZh ?? null)
+        ? ((isZhLocale ? bridge.lastInteraction?.messageZh : bridge.lastInteraction?.messageEn) ??
+          null)
         : null;
   const showAmbientParticles = intensity === "full" && !snapshotOverride;
 

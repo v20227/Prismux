@@ -326,7 +326,6 @@ const TASKS = [
     key: "textGenerationModelSelection",
     label: msg("Thread titles, voice cleanup, and reasoning translation (default)"),
   },
-  { key: "speechPostProcessingModelSelection", label: msg("Voice transcript cleanup (override)") },
 ] as const;
 
 /**

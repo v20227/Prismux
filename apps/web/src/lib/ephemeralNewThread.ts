@@ -211,10 +211,15 @@ export async function openEphemeralNewSession(
 /**
  * Closes open workspace tabs bound to a settled, archived, or deleted server thread.
  * Respects pinned tabs unless `includePinned: true` is passed (e.g. archive/delete).
+ * Pass `activateFallback: false` when landing on an ephemeral new session so closing
+ * the settled tab never flashes or activates an adjacent sibling tab (e.g. another agent).
  */
 export function closeWorkspaceTabsForThread(
   threadRef: ScopedThreadRef,
-  options?: { readonly includePinned?: boolean | undefined },
+  options?: {
+    readonly includePinned?: boolean | undefined;
+    readonly activateFallback?: boolean | undefined;
+  },
 ): ReadonlyArray<string> {
   return useWorkspaceTabsStore.getState().closeThreadTabs(threadRef, options);
 }

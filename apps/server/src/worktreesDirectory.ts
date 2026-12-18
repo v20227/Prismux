@@ -12,7 +12,14 @@ import { expandHomePath } from "@prismux/provider-core/server/pathExpansion";
 import * as ServerConfig from "./config.ts";
 import * as ServerSettings from "./serverSettings.ts";
 
-export const PROJECT_SIBLING_WORKTREES_DIRNAME = ".prismux-worktrees";
+export const PROJECT_SIBLING_PRISMUX_DIRNAME = ".prismux";
+export const PROJECT_SIBLING_WORKTREES_DIR = [
+  PROJECT_SIBLING_PRISMUX_DIRNAME,
+  "worktrees",
+] as const;
+/** Legacy sibling folder kept for backward-compatible discovery & cleanup of existing worktrees. */
+export const LEGACY_PROJECT_SIBLING_WORKTREES_DIRNAME = ".prismux-worktrees";
+export const PROJECT_SIBLING_WORKTREES_DIRNAME = LEGACY_PROJECT_SIBLING_WORKTREES_DIRNAME;
 export const PROJECT_INSIDE_WORKTREES_DIR = [".prismux", "worktrees"] as const;
 const PROJECT_INSIDE_GIT_EXCLUDE_RULE = "/.prismux/worktrees/";
 
@@ -42,7 +49,17 @@ export function resolveProjectSiblingWorktreesRoot(
   const resolved = path.resolve(projectRoot);
   const parent = path.dirname(resolved);
   if (parent === resolved) return null;
-  return path.join(parent, PROJECT_SIBLING_WORKTREES_DIRNAME);
+  return path.join(parent, ...PROJECT_SIBLING_WORKTREES_DIR);
+}
+
+export function resolveLegacyProjectSiblingWorktreesRoot(
+  projectRoot: string,
+  path: Path.Path,
+): string | null {
+  const resolved = path.resolve(projectRoot);
+  const parent = path.dirname(resolved);
+  if (parent === resolved) return null;
+  return path.join(parent, LEGACY_PROJECT_SIBLING_WORKTREES_DIRNAME);
 }
 
 export function resolveProjectInsideWorktreesRoot(
@@ -149,6 +166,8 @@ export function managedProjectWorktreesDirectories(
   for (const projectRoot of projectRoots) {
     const sibling = resolveProjectSiblingWorktreesRoot(projectRoot, path);
     if (sibling !== null) directories.add(sibling);
+    const legacySibling = resolveLegacyProjectSiblingWorktreesRoot(projectRoot, path);
+    if (legacySibling !== null) directories.add(legacySibling);
     const inside = resolveProjectInsideWorktreesRoot(projectRoot, path);
     if (inside !== null) directories.add(inside);
   }
@@ -186,8 +205,18 @@ function isProjectScopedManagedWorktreePath(candidate: string, path: Path.Path):
   const grandParent = path.dirname(parent);
   if (grandParent === parent) return false;
 
-  // Scheme A: <projectParent>/.prismux-worktrees/<repoName>/<worktreeName>
-  if (path.basename(grandParent) === PROJECT_SIBLING_WORKTREES_DIRNAME) {
+  // Scheme A1 (default): <projectParent>/.prismux/worktrees/<repoName>/<worktreeName>
+  const greatGrandParent = path.dirname(grandParent);
+  if (
+    greatGrandParent !== grandParent &&
+    path.basename(grandParent) === PROJECT_SIBLING_WORKTREES_DIR[1] &&
+    path.basename(greatGrandParent) === PROJECT_SIBLING_WORKTREES_DIR[0]
+  ) {
+    const projectParent = path.dirname(greatGrandParent);
+    return projectParent !== greatGrandParent && !isFilesystemRoot(greatGrandParent, path);
+  }
+  // Scheme A2 (legacy): <projectParent>/.prismux-worktrees/<repoName>/<worktreeName>
+  if (path.basename(grandParent) === LEGACY_PROJECT_SIBLING_WORKTREES_DIRNAME) {
     return !isFilesystemRoot(grandParent, path);
   }
   // Scheme B: <projectRoot>/.prismux/worktrees/<worktreeName>

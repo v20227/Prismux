@@ -8,6 +8,7 @@ import type {
   ListeningPortEntry,
   ListeningPortScope,
   PortAttributionConfidence,
+  PortDeviceRole,
   PortServiceProtocol,
   SystemPortsResponse,
 } from "@prismux/protocol";
@@ -135,6 +136,54 @@ function isContainerProcess(meta?: ProcessMetadata | null): boolean {
   }
   const haystack = `${meta.processName} ${meta.commandLine ?? ""}`;
   return CONTAINER_PROCESS_RE.test(haystack);
+}
+
+/**
+ * Classifies listening ports belonging to mobile emulators, ADB, or Prismux's
+ * local device bridge (`expo-device-hub` / `agent-device`) regardless of whether
+ * they were started by Prismux, an AI agent, or manually by the user.
+ */
+export function classifyDeviceToolchainPort(
+  port: number,
+  meta?: ProcessMetadata | null,
+): PortDeviceRole | null {
+  if (!meta) {
+    return null;
+  }
+  const stem = normalizeProcessStem(meta.processName);
+  const cmdLower = `${meta.executablePath ?? ""} ${meta.commandLine ?? ""}`.toLowerCase();
+
+  if (
+    stem.startsWith("qemu-system") ||
+    stem === "emulator" ||
+    stem === "emulator-headless" ||
+    stem === "emulator-check"
+  ) {
+    if (port === 8554 || (port >= 8554 && port <= 8590)) {
+      return "emulator-grpc";
+    }
+    if (port >= 5554 && port <= 5683) {
+      return port % 2 === 0 ? "emulator-console" : "emulator-adb";
+    }
+    return "emulator-console";
+  }
+  if (stem === "netsimd") {
+    return "emulator-netsim";
+  }
+  if (stem === "adb") {
+    return "adb-server";
+  }
+  if (
+    cmdLower.includes("expo-device-hub") ||
+    cmdLower.includes("serve-emu") ||
+    cmdLower.includes("serve-sim")
+  ) {
+    return "device-hub";
+  }
+  if (cmdLower.includes("agent-device")) {
+    return "agent-device";
+  }
+  return null;
 }
 
 function resolveConnectHost(
@@ -686,6 +735,12 @@ export class PortScannerService {
           reason: `禁止终止 Prismux 核心服务进程「${meta.processName}」（PID ${pid}）。`,
         };
       }
+      if (cmdLower.includes("expo-device-hub") || cmdLower.includes("agent-device")) {
+        return {
+          protected: true,
+          reason: `禁止终止 Prismux 设备桥接服务「${meta.processName}」（PID ${pid}）。请在设备面板中管理模拟器。`,
+        };
+      }
     }
 
     return { protected: false };
@@ -912,7 +967,12 @@ export class PortScannerService {
         }
       }
 
-      const containerFlag = scope === "external" && isContainerProcess(meta);
+      const deviceRole = classifyDeviceToolchainPort(
+        sock.port,
+        meta ?? { pid: sock.pid, processName },
+      );
+      const isDeviceToolchain = deviceRole !== null;
+      const containerFlag = scope === "external" && !isDeviceToolchain && isContainerProcess(meta);
       const protection = this.evaluateKillProtection(
         sock.pid,
         meta ?? { pid: sock.pid, processName },
@@ -937,16 +997,17 @@ export class PortScannerService {
         scope,
         attributionConfidence,
         isContainer: containerFlag,
+        ...(isDeviceToolchain ? { isDeviceToolchain: true, deviceRole } : {}),
         workspace: matchedWorkspace,
         protected: protection.protected,
         ...(protection.reason !== undefined ? { protectedReason: protection.reason } : {}),
       };
     });
 
-    // Orca priority sort: workspace -> container -> external, then port asc, then connectHost, capped at MAX_PORTS
+    // Priority sort: workspace -> emulator/device toolchain -> container -> external, then port asc, capped at MAX_PORTS
     entries.sort((a, b) => {
       const rank = (e: ListeningPortEntry): number =>
-        e.scope === "workspace" ? 0 : e.isContainer ? 1 : 2;
+        e.scope === "workspace" ? 0 : e.isDeviceToolchain ? 1 : e.isContainer ? 2 : 3;
       return (
         rank(a) - rank(b) ||
         a.port - b.port ||

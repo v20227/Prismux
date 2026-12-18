@@ -11,6 +11,11 @@ import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
+import { WalkthroughCard } from "./WalkthroughCard";
+import {
+  extractWalkthroughMarkdownFromText,
+  sanitizeAssistantMessageForProposedPlanDisplay,
+} from "../../proposedPlan";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { checkpointFileTotals } from "@prismux/client-runtime/state/thread-checkpoints";
@@ -51,6 +56,7 @@ const NO_VCS_STATUS = Atom.make(AsyncResult.initial());
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { isWorking } = use(TimelineRowActivityCtx);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
@@ -58,41 +64,130 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem?.item.id,
   );
   const text = liveText ?? row.message.text;
+  const hasRawProposedPlanTag = /<\/?proposed_plan\b/iu.test(text);
+  const sanitizedText = sanitizeAssistantMessageForProposedPlanDisplay(text, {
+    hasProposedPlanCard:
+      (hasRawProposedPlanTag || row.attachedProposedPlan !== undefined) && !row.message.streaming,
+    streaming: Boolean(row.message.streaming),
+  });
   const messageText =
-    text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
+    sanitizedText ||
+    (row.message.streaming ||
+    row.suppressEmptyResponse ||
+    hasRawProposedPlanTag ||
+    row.attachedProposedPlan !== undefined
+      ? ""
+      : gt("(empty response)"));
+
+  const runId = row.projectedItem?.item.runId ?? row.assistantTurnDiffSummary?.runId ?? null;
+  const matchedRun = runId ? ctx.runs.find((run) => run.id === runId) : undefined;
+  const explicitWalkthrough = extractWalkthroughMarkdownFromText(text);
+  const isPlanExecutionTurn =
+    Boolean(matchedRun?.sourcePlanRef?.planId) || row.isPlanExecutionTurn === true;
+  const walkthroughMarkdown = !row.message.streaming
+    ? (row.attachedWalkthroughMarkdown ??
+      explicitWalkthrough ??
+      (isPlanExecutionTurn &&
+      row.attachedProposedPlan === undefined &&
+      (row.assistantTurnDiffSummary !== undefined || row.showAssistantMeta) &&
+      sanitizedText.trim().length > 0
+        ? sanitizedText.trim()
+        : null))
+    : null;
+  const attachedPlan = row.attachedProposedPlan;
+  const attachedPlanImplemented =
+    attachedPlan !== undefined &&
+    (attachedPlan.status === "completed" ||
+      ctx.runs.some(
+        (run) => run.status !== "rolled_back" && run.sourcePlanRef?.planId === attachedPlan.id,
+      ));
 
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>Prismux</MessageAuthorHeading>
-        <div data-thread-find-text="true">
-          <AssistantCitationSource
-            messageId={row.message.id}
-            {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-            itemKey={row.id}
-            request={ctx.citationRequest}
-            listRef={ctx.listRef}
-          >
-            <ChatMarkdown
-              text={messageText}
-              renderInsights
-              cwd={ctx.markdownCwd}
-              agentDirectories={() =>
-                ctx.threadRef && row.projectedItem
-                  ? agentWorkingDirectories(readThreadTurnItems(ctx.threadRef), row.projectedItem)
-                  : []
-              }
+        {messageText ? (
+          <div data-thread-find-text="true">
+            <AssistantCitationSource
+              messageId={row.message.id}
+              {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+              itemKey={row.id}
+              request={ctx.citationRequest}
+              listRef={ctx.listRef}
+            >
+              <ChatMarkdown
+                text={messageText}
+                renderInsights
+                cwd={ctx.markdownCwd}
+                agentDirectories={() =>
+                  ctx.threadRef && row.projectedItem
+                    ? agentWorkingDirectories(readThreadTurnItems(ctx.threadRef), row.projectedItem)
+                    : []
+                }
+                threadRef={ctx.threadRef ?? undefined}
+                isStreaming={Boolean(row.message.streaming)}
+                lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
+                skills={ctx.skills}
+                headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+                onRunShellCommand={ctx.onRunShellCommand}
+                onImageExpand={ctx.onImageExpand}
+              />
+            </AssistantCitationSource>
+          </div>
+        ) : null}
+        {attachedPlan !== undefined ? (
+          <div className="mt-[var(--gap-artifact)]">
+            <ProposedPlanCard
+              planId={attachedPlan.id}
+              planMarkdown={attachedPlan.planMarkdown}
+              environmentId={ctx.activeThreadEnvironmentId}
               threadRef={ctx.threadRef ?? undefined}
-              isStreaming={Boolean(row.message.streaming)}
-              lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-              skills={ctx.skills}
-              headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-              onRunShellCommand={ctx.onRunShellCommand}
-              onImageExpand={ctx.onImageExpand}
+              cwd={ctx.markdownCwd}
+              workspaceRoot={ctx.workspaceRoot}
+              findActive={ctx.findActive}
+              isImplemented={attachedPlanImplemented}
+              isExecuting={ctx.executingPlanId === attachedPlan.id}
+              isWorking={isWorking}
+              canExecute={ctx.canOperateThread}
+              onExecutePlan={
+                ctx.onExecuteProposedPlan
+                  ? () =>
+                      ctx.onExecuteProposedPlan?.({
+                        id: attachedPlan.id,
+                        status: attachedPlan.status,
+                        planMarkdown: attachedPlan.planMarkdown,
+                      })
+                  : undefined
+              }
+              onOpenInSidebar={
+                ctx.onOpenProposedPlanInSidebar
+                  ? () =>
+                      ctx.onOpenProposedPlanInSidebar?.({
+                        id: attachedPlan.id,
+                        planMarkdown: attachedPlan.planMarkdown,
+                      })
+                  : undefined
+              }
             />
-          </AssistantCitationSource>
-        </div>
+          </div>
+        ) : null}
+        {walkthroughMarkdown !== null ? (
+          <div className="mt-[var(--gap-artifact)]">
+            <WalkthroughCard
+              markdown={walkthroughMarkdown}
+              onOpenInSidebar={
+                ctx.onOpenWalkthroughInSidebar
+                  ? () =>
+                      ctx.onOpenWalkthroughInSidebar?.({
+                        title: gt("Walkthrough"),
+                        markdown: walkthroughMarkdown,
+                      })
+                  : undefined
+              }
+            />
+          </div>
+        ) : null}
         {ctx.onOpenTurnDiff ? (
           <AssistantChangedFilesSection
             turnSummary={row.assistantTurnDiffSummary}
@@ -385,16 +480,53 @@ export function ProposedPlanTimelineRow({
   row: Extract<TimelineRow, { kind: "proposed-plan" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { isWorking } = use(TimelineRowActivityCtx);
+  const { proposedPlan } = row;
+  const isImplemented =
+    proposedPlan.status === "completed" ||
+    ctx.runs.some((run) => {
+      const maybeRun = run as {
+        readonly status?: string;
+        readonly sourcePlanRef?: { readonly planId?: string };
+      };
+      return (
+        maybeRun.status !== "rolled_back" && maybeRun.sourcePlanRef?.planId === proposedPlan.id
+      );
+    });
 
   return (
     <div className="min-w-0 px-1 py-0.5">
       <ProposedPlanCard
-        planMarkdown={row.proposedPlan.planMarkdown}
+        planId={proposedPlan.id}
+        planMarkdown={proposedPlan.planMarkdown}
         environmentId={ctx.activeThreadEnvironmentId}
         threadRef={ctx.threadRef ?? undefined}
         cwd={ctx.markdownCwd}
         workspaceRoot={ctx.workspaceRoot}
         findActive={ctx.findActive}
+        isImplemented={isImplemented}
+        isExecuting={ctx.executingPlanId === proposedPlan.id}
+        isWorking={isWorking}
+        canExecute={ctx.canOperateThread}
+        onExecutePlan={
+          ctx.onExecuteProposedPlan
+            ? () =>
+                ctx.onExecuteProposedPlan?.({
+                  id: proposedPlan.id,
+                  status: proposedPlan.status,
+                  planMarkdown: proposedPlan.planMarkdown,
+                })
+            : undefined
+        }
+        onOpenInSidebar={
+          ctx.onOpenProposedPlanInSidebar
+            ? () =>
+                ctx.onOpenProposedPlanInSidebar?.({
+                  id: proposedPlan.id,
+                  planMarkdown: proposedPlan.planMarkdown,
+                })
+            : undefined
+        }
       />
     </div>
   );

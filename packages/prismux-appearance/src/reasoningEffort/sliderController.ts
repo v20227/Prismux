@@ -201,6 +201,10 @@ export function createReasoningSliderController(
             btn.classList.toggle("is-active", active);
             btn.setAttribute("aria-pressed", active ? "true" : "false");
           });
+          const scaleTicks = rootEl.querySelectorAll<HTMLElement>("[data-pmx-re-scale-tick]");
+          scaleTicks.forEach((tick, idx) => {
+            tick.classList.toggle("is-active", idx === snapped);
+          });
         }
         const labelEl = dom.getCurrentLabel();
         if (labelEl) {

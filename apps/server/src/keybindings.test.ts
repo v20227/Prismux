@@ -608,9 +608,15 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     Effect.gen(function* () {
       const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
       const keybindings = yield* Keybindings.Keybindings;
+      const firstChatNewIdx = SharedKeybindings.DEFAULT_KEYBINDINGS.findIndex(
+        (rule) => rule.command === "chat.new" && rule.key === "mod+n",
+      );
+      const defaultsAfterFirstChatNew =
+        SharedKeybindings.DEFAULT_KEYBINDINGS.length - firstChatNewIdx - 1;
+      const fillerToHideFirstChatNew = MAX_KEYBINDINGS_COUNT - defaultsAfterFirstChatNew;
       yield* writeKeybindingsConfig(
         keybindingsConfigPath,
-        Array.from({ length: 210 }, (_, index) => ({
+        Array.from({ length: fillerToHideFirstChatNew }, (_, index) => ({
           key: "mod+alt+f1",
           command: `script.filler-${index}.run` as const,
         })),
@@ -641,9 +647,15 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       Effect.gen(function* () {
         const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
         const keybindings = yield* Keybindings.Keybindings;
+        const firstChatNewIdx = SharedKeybindings.DEFAULT_KEYBINDINGS.findIndex(
+          (rule) => rule.command === "chat.new" && rule.key === "mod+n",
+        );
+        const defaultsFromFirstChatNew =
+          SharedKeybindings.DEFAULT_KEYBINDINGS.length - firstChatNewIdx;
+        const fillerToKeepFirstChatNew = MAX_KEYBINDINGS_COUNT - defaultsFromFirstChatNew;
         yield* writeKeybindingsConfig(
           keybindingsConfigPath,
-          Array.from({ length: 209 }, (_, index) => ({
+          Array.from({ length: fillerToKeepFirstChatNew }, (_, index) => ({
             key: "mod+alt+f1",
             command: `script.filler-${index}.run` as const,
           })),

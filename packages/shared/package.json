@@ -11,6 +11,10 @@
       "types": "./src/chiefWorkspacePath.ts",
       "import": "./src/chiefWorkspacePath.ts"
     },
+    "./windowsToolDiscovery": {
+      "types": "./src/windowsToolDiscovery.ts",
+      "import": "./src/windowsToolDiscovery.ts"
+    },
     "./contextTokens": {
       "types": "./src/contextTokens.ts",
       "import": "./src/contextTokens.ts"
@@ -18,6 +22,10 @@
     "./approvalGuide": {
       "types": "./src/approvalGuide.ts",
       "import": "./src/approvalGuide.ts"
+    },
+    "./permissionPolicy": {
+      "types": "./src/permissionPolicy.ts",
+      "import": "./src/permissionPolicy.ts"
     },
     "./png": {
       "types": "./src/png.ts",

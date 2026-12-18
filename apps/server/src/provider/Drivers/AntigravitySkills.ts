@@ -111,18 +111,35 @@ function parseSkillFrontmatter(
   fileName: string,
   parseYamlDocument: (source: string) => unknown,
 ) {
-  const start = contents.indexOf("---");
+  const normalized = contents.replace(/^\uFEFF/, "");
+  const start = normalized.indexOf("---");
   if (start === -1) return undefined;
-  const end = contents.indexOf("---", start + 3);
+  const end = normalized.indexOf("---", start + 3);
   if (end === -1) return undefined;
+  const rawYaml = normalized.slice(start + 3, end).trim();
+  const parseLenientYaml = (source: string) => {
+    try {
+      return parseYamlDocument(source);
+    } catch {
+      // Repair unquoted `: ` scalars in skill descriptions without disturbing YAML structure.
+      const repaired = source.replace(
+        /^([\w-]+:[ \t]*)([^\r\n]*)/gm,
+        (line, prefix: string, value: string) => {
+          const scalar = value.split(/[ \t]+#/)[0] ?? "";
+          if (!/:[ \t]/.test(scalar) || /^(?:["'[\]{}|>&*!#%@`]|[-?:](?:[ \t]|$))/.test(scalar)) {
+            return line;
+          }
+          return `${prefix}${JSON.stringify(scalar)}${value.slice(scalar.length)}`;
+        },
+      );
+      return parseYamlDocument(repaired);
+    }
+  };
   try {
-    const frontmatter = decodeSkillFrontmatter(
-      parseYamlDocument(contents.slice(start + 3, end).trim()) ?? {},
-    );
-    const name = frontmatter.name || fileName.slice(0, -3);
+    const frontmatter = decodeSkillFrontmatter(parseLenientYaml(rawYaml) ?? {});
+    const name = (frontmatter.name || fileName.slice(0, -3)).trim();
     const description = frontmatter.description?.trim();
-    // Native names are not trimmed. Do not rename one to fit the picker contract.
-    if (!name || name !== name.trim()) return undefined;
+    if (!name) return undefined;
     return { name, ...(description ? { description } : {}) };
   } catch {
     return undefined;
@@ -251,6 +268,11 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     { directory: cliSkills, scope: "user" },
     { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project" },
     { directory: path.resolve(input.cwd, ".agent", "skills"), scope: "project" },
+    // Antigravity native built-in skills shipped under ~/.gemini/antigravity/builtin/skills
+    {
+      directory: path.join(input.userHome, ".gemini", "antigravity", "builtin", "skills"),
+      scope: "system",
+    },
   ];
   const budget: ScanBudget = {
     remainingBytes: MAX_SCAN_BYTES,

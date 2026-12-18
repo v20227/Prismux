@@ -147,17 +147,16 @@ function resolveDraftThreadRef(draftId: string): ScopedThreadRef | null {
 
 function openMobileSimulatorForRef(targetRef: ScopedThreadRef): void {
   const rightPanel = useRightPanelStore.getState();
-  rightPanel.requestMobileSimulatorLaunch();
   const hostRef = rightPanelHostRef(targetRef);
-  const existingPreview = rightPanel.byThreadKey[scopedThreadKey(hostRef)]?.surfaces.find(
-    (surface) => surface.kind === "preview",
+  const existingDevice = rightPanel.byThreadKey[scopedThreadKey(hostRef)]?.surfaces.find(
+    (surface) => surface.kind === "device",
   );
-  if (existingPreview) {
-    rightPanel.activateSurface(hostRef, existingPreview.id);
+  if (existingDevice) {
+    rightPanel.activateSurface(hostRef, existingDevice.id);
     rightPanel.show(hostRef);
     return;
   }
-  rightPanel.openBrowser(hostRef, null);
+  rightPanel.openDevicePicker(hostRef);
 }
 
 /**
@@ -329,8 +328,6 @@ export function usePrismuxTraySync(): void {
           const draftRef = resolveDraftThreadRef(returnTarget.draftId);
           if (draftRef) {
             openMobileSimulatorForRef(draftRef);
-          } else {
-            useRightPanelStore.getState().requestMobileSimulatorLaunch();
           }
           void navigate({
             to: "/draft/$draftId",
@@ -357,12 +354,12 @@ export function usePrismuxTraySync(): void {
         }
       }
 
-      // 4. Queue simulator preset so opening any thread launches Phone Simulator immediately.
-      rightPanel.requestMobileSimulatorLaunch();
+      // 4. Prompt user to open any workspace thread before launching the real Android/iOS emulator panel.
       toastManager.add({
         type: "info",
-        title: "打开对话即可启动内置手机模拟器",
-        description: "选择或新建任意工作区对话，右侧边栏将自动展开并切到手机模拟面板。",
+        title: "打开对话即可启动手机模拟器",
+        description:
+          "选择或新建任意工作区对话，点击右侧边栏「手机模拟」即可启动 Android/iOS 模拟器。",
       });
     }
   });

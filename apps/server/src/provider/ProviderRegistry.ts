@@ -155,11 +155,29 @@ const hasModelCapabilities = (model: ServerProvider["models"][number]): boolean 
 
 const MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER = 16;
 
+function normalizeWorkspaceSnapshotCwd(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (process.platform === "win32") {
+    return trimmed.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+function isSameWorkspaceSnapshotCwd(left: string, right: string): boolean {
+  return (
+    left === right || normalizeWorkspaceSnapshotCwd(left) === normalizeWorkspaceSnapshotCwd(right)
+  );
+}
+
 function dropProviderWorkspaceSnapshot(provider: ServerProvider, cwd: string): ServerProvider {
-  return provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd)
+  return provider.workspaceSnapshots?.some((snapshot) =>
+    isSameWorkspaceSnapshotCwd(snapshot.cwd, cwd),
+  )
     ? {
         ...provider,
-        workspaceSnapshots: provider.workspaceSnapshots.filter((snapshot) => snapshot.cwd !== cwd),
+        workspaceSnapshots: provider.workspaceSnapshots.filter(
+          (snapshot) => !isSameWorkspaceSnapshotCwd(snapshot.cwd, cwd),
+        ),
       }
     : provider;
 }
@@ -169,18 +187,35 @@ export function upsertProviderWorkspaceSnapshot(
   cwd: string,
   scopedSnapshot: ProviderWorkspaceSnapshot,
 ): ServerProvider {
-  const previousSnapshot = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+  const previousSnapshot = provider.workspaceSnapshots?.find((snapshot) =>
+    isSameWorkspaceSnapshotCwd(snapshot.cwd, cwd),
+  );
   const optionDescriptors = scopedSnapshot.optionDescriptors ?? previousSnapshot?.optionDescriptors;
   const models = scopedSnapshot.workspaceModelsPending
     ? previousSnapshot?.models
     : scopedSnapshot.workspaceModels;
+  const preserveCachedAntigravityCommands =
+    scopedSnapshot.slashCommands.length === 0 &&
+    shouldRetainMissingAntigravitySlashCommands(provider) &&
+    provider.slashCommands.length > 0;
+  const resolvedSlashCommands = scopedSnapshot.slashCommandsPending
+    ? previousSnapshot && previousSnapshot.slashCommands.length > 0
+      ? previousSnapshot.slashCommands
+      : scopedSnapshot.slashCommands.length > 0
+        ? scopedSnapshot.slashCommands
+        : provider.slashCommands
+    : preserveCachedAntigravityCommands
+      ? previousSnapshot && previousSnapshot.slashCommands.length > 0
+        ? previousSnapshot.slashCommands
+        : provider.slashCommands
+      : scopedSnapshot.slashCommands;
   const workspaceSnapshot = {
     cwd,
     checkedAt: scopedSnapshot.checkedAt,
-    slashCommands: scopedSnapshot.slashCommandsPending
-      ? (previousSnapshot?.slashCommands ?? scopedSnapshot.slashCommands)
-      : scopedSnapshot.slashCommands,
-    ...(scopedSnapshot.slashCommandsPending ? { slashCommandsPending: true } : {}),
+    slashCommands: resolvedSlashCommands,
+    ...(scopedSnapshot.slashCommandsPending || preserveCachedAntigravityCommands
+      ? { slashCommandsPending: true }
+      : {}),
     skills: scopedSnapshot.skills,
     ...(optionDescriptors === undefined ? {} : { optionDescriptors }),
     ...(models === undefined ? {} : { models }),
@@ -189,7 +224,9 @@ export function upsertProviderWorkspaceSnapshot(
   return {
     ...provider,
     workspaceSnapshots: [
-      ...(provider.workspaceSnapshots ?? []).filter((snapshot) => snapshot.cwd !== cwd),
+      ...(provider.workspaceSnapshots ?? []).filter(
+        (snapshot) => !isSameWorkspaceSnapshotCwd(snapshot.cwd, cwd),
+      ),
       workspaceSnapshot,
     ].slice(-MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER),
   };
@@ -366,8 +403,17 @@ export const mergeProviderSnapshot = (
         modelsPending: true,
       }));
   const nextWorkspaceSnapshots = nextProvider.workspaceSnapshots;
+  const resolvedMachineSlashCommands = shouldRetainMissingOpenCodeMetadata(nextProvider)
+    ? nextProvider.slashCommands.length === 0
+      ? previousProvider.slashCommands
+      : nextProvider.slashCommands
+    : shouldRetainMissingAntigravitySlashCommands(nextProvider) &&
+        nextProvider.slashCommands.length === 0 &&
+        previousProvider.slashCommands.length > 0
+      ? previousProvider.slashCommands
+      : nextProvider.slashCommands;
   // A provider reports only folders its own sessions saw, so registry scans of other folders stay.
-  const workspaceSnapshots =
+  const rawWorkspaceSnapshots =
     nextWorkspaceSnapshots === undefined ||
     !nextProvider.enabled ||
     nextProvider.auth.status === "unauthenticated" ||
@@ -375,10 +421,23 @@ export const mergeProviderSnapshot = (
       ? (nextWorkspaceSnapshots ?? previousWorkspaceSnapshots)
       : [
           ...(previousWorkspaceSnapshots ?? []).filter(
-            ({ cwd }) => !nextWorkspaceSnapshots.some((snapshot) => snapshot.cwd === cwd),
+            ({ cwd }) =>
+              !nextWorkspaceSnapshots.some((snapshot) =>
+                isSameWorkspaceSnapshotCwd(snapshot.cwd, cwd),
+              ),
           ),
           ...nextWorkspaceSnapshots,
         ].slice(-MAX_WORKSPACE_SNAPSHOTS_PER_PROVIDER);
+  const workspaceSnapshots =
+    rawWorkspaceSnapshots &&
+    shouldRetainMissingAntigravitySlashCommands(nextProvider) &&
+    resolvedMachineSlashCommands.length > 0
+      ? rawWorkspaceSnapshots.map((snapshot) =>
+          snapshot.slashCommands.length === 0
+            ? { ...snapshot, slashCommands: resolvedMachineSlashCommands }
+            : snapshot,
+        )
+      : rawWorkspaceSnapshots;
   return {
     ...(savedAccount?.status === "ready" ? nextWithoutMessage : nextProvider),
     ...savedAccount,
@@ -398,17 +457,14 @@ export const mergeProviderSnapshot = (
       : {}),
     ...(shouldRetainMissingOpenCodeMetadata(nextProvider)
       ? {
-          slashCommands:
-            nextProvider.slashCommands.length === 0
-              ? previousProvider.slashCommands
-              : nextProvider.slashCommands,
+          slashCommands: resolvedMachineSlashCommands,
           skills: nextProvider.skills.length === 0 ? previousProvider.skills : nextProvider.skills,
         }
       : shouldRetainMissingAntigravitySlashCommands(nextProvider) &&
           nextProvider.slashCommands.length === 0 &&
           previousProvider.slashCommands.length > 0
         ? {
-            slashCommands: previousProvider.slashCommands,
+            slashCommands: resolvedMachineSlashCommands,
           }
         : {}),
   };
@@ -1186,7 +1242,7 @@ export const layer = Layer.effect(
       readonly rescan?: ProviderInstance;
     }) {
       const workspaceSnapshotOf = (candidate: ServerProvider | undefined) =>
-        candidate?.workspaceSnapshots?.find((s) => s.cwd === input.cwd);
+        candidate?.workspaceSnapshots?.find((s) => isSameWorkspaceSnapshotCwd(s.cwd, input.cwd));
       // What clients saw before the awaited scan, which may already have published the change.
       const heldBeforeWait = input.rescan
         ? workspaceSnapshotOf(

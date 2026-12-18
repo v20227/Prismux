@@ -6,7 +6,9 @@
 import {
   DEFAULT_SEASONAL_ATMOSPHERE_CONFIG,
   normalizeSeasonalAtmosphereConfig,
+  resolveSeasonalInteractionCopy,
   resolveSeasonalSnapshot,
+  type CanonicalPetMascotId,
   type PetAccessoryKind,
   type SeasonalAtmosphereConfig,
   type SeasonalPropKind,
@@ -34,8 +36,12 @@ export interface SeasonalInteractionEvent {
   readonly propKind: SeasonalPropKind;
   readonly actor: SeasonalInteractionActor;
   readonly petHarnessId?: string | null;
+  readonly resolvedPetId: CanonicalPetMascotId | null;
   readonly action: string;
   readonly messageZh: string;
+  readonly messageEn: string;
+  readonly actionLabelZh: string;
+  readonly actionLabelEn: string;
 }
 
 export interface SeasonalContextBuildupState {
@@ -57,6 +63,10 @@ export interface ActiveSeasonalBridgeState {
   readonly lastInteraction: SeasonalInteractionEvent | null;
   /** True when a composer mascot pet is currently mounted and able to own speech bubbles. */
   readonly hasActivePet: boolean;
+  /** Currently displayed composer mascot harness/model ID when an active pet is mounted. */
+  readonly activePetHarnessId: string | null;
+  /** Monotonic sequence incremented to cycle welcome slogans (festival 5-quote pool or regular). */
+  readonly greetingCycleSeq: number;
 }
 
 export interface SeasonalScenePluginApi {
@@ -85,14 +95,24 @@ let contextBuildup: SeasonalContextBuildupState = {
 };
 let registeredProp: SeasonalPropRegistration | null = null;
 let lastInteraction: SeasonalInteractionEvent | null = null;
-const activeMascotKeys = new Set<string>();
+const activeMascotEntries = new Map<string, string | null>();
 let interactionSeq = 0;
-let userMessageCursor = 0;
-let petMessageCursor = 0;
+let greetingCycleSeq = 0;
+const interactionCursors = new Map<string, number>();
 let currentStateCache: ActiveSeasonalBridgeState | null = null;
 let liveContextPercent: number | null = null;
 let previewContextOverridePercent: number | null = null;
-const controlPanelToggleListeners = new Set<(action?: "toggle" | "open" | "close") => void>();
+const openExtensionsSidebarListeners = new Set<() => void>();
+
+function resolveActivePetHarnessId(): string | null {
+  let latest: string | null = null;
+  for (const harnessId of activeMascotEntries.values()) {
+    if (harnessId && harnessId.trim().length > 0) {
+      latest = harnessId;
+    }
+  }
+  return latest;
+}
 
 function buildState(): ActiveSeasonalBridgeState {
   if (currentStateCache) return currentStateCache;
@@ -102,7 +122,9 @@ function buildState(): ActiveSeasonalBridgeState {
     contextBuildup,
     registeredProp,
     lastInteraction,
-    hasActivePet: activeMascotKeys.size > 0,
+    hasActivePet: activeMascotEntries.size > 0,
+    activePetHarnessId: resolveActivePetHarnessId(),
+    greetingCycleSeq,
   };
   return currentStateCache;
 }
@@ -150,7 +172,13 @@ export function updateSeasonalAtmosphereConfig(
     currentConfig.previewOverride === normalized.previewOverride &&
     currentSnapshot.season.id === nextSnapshot.season.id &&
     currentSnapshot.solarTerm.id === nextSnapshot.solarTerm.id &&
-    currentSnapshot.festival?.id === nextSnapshot.festival?.id;
+    currentSnapshot.isSolarTermDay === nextSnapshot.isSolarTermDay &&
+    currentSnapshot.festival?.id === nextSnapshot.festival?.id &&
+    currentSnapshot.localDate.year === nextSnapshot.localDate.year &&
+    currentSnapshot.localDate.month === nextSnapshot.localDate.month &&
+    currentSnapshot.localDate.day === nextSnapshot.localDate.day &&
+    currentSnapshot.localDate.timeZone === nextSnapshot.localDate.timeZone &&
+    currentSnapshot.lunarDate?.labelZh === nextSnapshot.lunarDate?.labelZh;
   if (unchanged) return buildState();
   currentConfig = normalized;
   currentSnapshot = nextSnapshot;
@@ -162,23 +190,74 @@ export function refreshSeasonalClock(now: Date = new Date()): ActiveSeasonalBrid
   return updateSeasonalAtmosphereConfig(currentConfig, now);
 }
 
+/** Advance welcome hero greeting / festival 5-quote pool to the next non-repeating entry. */
+export function cycleSeasonalGreeting(): number {
+  greetingCycleSeq += 1;
+  emit();
+  return greetingCycleSeq;
+}
+
+/** Reset greeting cycle sequence (primarily for deterministic tests). */
+export function resetSeasonalGreetingCycle(): void {
+  if (greetingCycleSeq === 0) return;
+  greetingCycleSeq = 0;
+  emit();
+}
+
+let activePublishedThreadId: string | null = null;
+const seenCompactionKeyByThread = new Map<string, string | null>();
+const MAX_TRACKED_COMPACTION_THREADS = 64;
+
 /**
  * Push live thread context usage percentage from ComposerLiveTelemetryStrip (single source of truth).
- * Sharp downward drops (>= 12 percentage points) emit a compaction shake-off reset event.
+ * Sharp downward drops (>= 12 percentage points) OR a new `compactionEventKey` on the active thread
+ * emit a single deduplicated compaction shake-off reset event immediately.
  */
 export function publishActiveContextPercent(
   percent: number | null | undefined,
-  options?: { readonly forceCompactionPulse?: boolean },
+  options?: {
+    readonly forceCompactionPulse?: boolean;
+    readonly threadId?: string | null | undefined;
+    readonly compactionEventKey?: string | null | undefined;
+  },
 ): void {
   const normalized =
     typeof percent === "number" && Number.isFinite(percent)
       ? Math.max(0, Math.min(100, percent))
       : null;
   liveContextPercent = normalized;
-  if (previewContextOverridePercent !== null && !options?.forceCompactionPulse) {
+
+  let forceCompactionPulse = Boolean(options?.forceCompactionPulse);
+  let suppressHeuristicPulse = false;
+  const threadId = options?.threadId?.trim() || null;
+  const compactionEventKey = options?.compactionEventKey?.trim() || null;
+  if (threadId !== null) {
+    const sameActiveThread = activePublishedThreadId === threadId;
+    const hasSeenThread = seenCompactionKeyByThread.has(threadId);
+    const prevCompactionKey = seenCompactionKeyByThread.get(threadId) ?? null;
+    if (activePublishedThreadId !== null && !sameActiveThread) {
+      suppressHeuristicPulse = true;
+    }
+    if (compactionEventKey !== null) {
+      if (sameActiveThread && hasSeenThread && prevCompactionKey !== compactionEventKey) {
+        forceCompactionPulse = true;
+      }
+      seenCompactionKeyByThread.delete(threadId);
+      seenCompactionKeyByThread.set(threadId, compactionEventKey);
+    } else if (!hasSeenThread) {
+      seenCompactionKeyByThread.set(threadId, null);
+    }
+    if (seenCompactionKeyByThread.size > MAX_TRACKED_COMPACTION_THREADS) {
+      const oldestKey = seenCompactionKeyByThread.keys().next().value;
+      if (oldestKey !== undefined) seenCompactionKeyByThread.delete(oldestKey);
+    }
+    activePublishedThreadId = threadId;
+  }
+
+  if (previewContextOverridePercent !== null && !forceCompactionPulse) {
     return;
   }
-  applyEffectiveContextPercent(normalized, options);
+  applyEffectiveContextPercent(normalized, { forceCompactionPulse, suppressHeuristicPulse });
 }
 
 /**
@@ -204,7 +283,10 @@ export function getSeasonalPreviewContextPercent(): number | null {
 
 function applyEffectiveContextPercent(
   normalized: number | null,
-  options?: { readonly forceCompactionPulse?: boolean },
+  options?: {
+    readonly forceCompactionPulse?: boolean;
+    readonly suppressHeuristicPulse?: boolean;
+  },
 ): void {
   const nextRatio = normalized === null ? 0 : Math.min(1, normalized / 100);
   const prevRatio = contextBuildup.ratio;
@@ -219,7 +301,8 @@ function applyEffectiveContextPercent(
 
   const dropDelta = prevRatio - nextRatio;
   const compacted =
-    Boolean(options?.forceCompactionPulse) || (prevRatio >= 0.16 && dropDelta >= 0.12);
+    Boolean(options?.forceCompactionPulse) ||
+    (!options?.suppressHeuristicPulse && prevRatio >= 0.16 && dropDelta >= 0.12);
 
   contextBuildup = {
     ratio: nextRatio,
@@ -230,24 +313,20 @@ function applyEffectiveContextPercent(
   emit();
 }
 
-export function requestToggleSeasonalControlPanel(
-  action: "toggle" | "open" | "close" = "toggle",
-): void {
-  for (const listener of controlPanelToggleListeners) {
+export function requestOpenExtensionsSidebar(): void {
+  for (const listener of openExtensionsSidebarListeners) {
     try {
-      listener(action);
+      listener();
     } catch {
       // Isolate listener faults
     }
   }
 }
 
-export function subscribeSeasonalControlPanelToggle(
-  listener: (action?: "toggle" | "open" | "close") => void,
-): () => void {
-  controlPanelToggleListeners.add(listener);
+export function subscribeOpenExtensionsSidebar(listener: () => void): () => void {
+  openExtensionsSidebarListeners.add(listener);
   return () => {
-    controlPanelToggleListeners.delete(listener);
+    openExtensionsSidebarListeners.delete(listener);
   };
 }
 
@@ -266,18 +345,29 @@ export function registerSeasonalRoofProp(prop: SeasonalPropRegistration | null):
 }
 
 /**
- * Registers or unregisters an active composer mascot instance so `ComposerSeasonalPropStage`
- * transfers speech bubble ownership to the pet when mounted.
+ * Registers or unregisters an active composer mascot instance (along with its currently displayed
+ * pet/model ID) so `ComposerSeasonalPropStage` transfers speech bubble ownership to the pet and
+ * every interaction path adapts quotes immediately to the active pet.
  */
-export function registerActiveComposerMascot(active: boolean, instanceKey = "default"): void {
-  const prevHasActive = activeMascotKeys.size > 0;
+export function registerActiveComposerMascot(
+  active: boolean,
+  instanceKey = "default",
+  petHarnessId?: string | null,
+): void {
+  const prevHasActive = activeMascotEntries.size > 0;
+  const prevActivePetId = resolveActivePetHarnessId();
   if (active) {
-    activeMascotKeys.add(instanceKey);
+    const normalizedPetId =
+      typeof petHarnessId === "string" && petHarnessId.trim().length > 0
+        ? petHarnessId.trim()
+        : null;
+    activeMascotEntries.set(instanceKey, normalizedPetId);
   } else {
-    activeMascotKeys.delete(instanceKey);
+    activeMascotEntries.delete(instanceKey);
   }
-  const nextHasActive = activeMascotKeys.size > 0;
-  if (prevHasActive !== nextHasActive) {
+  const nextHasActive = activeMascotEntries.size > 0;
+  const nextActivePetId = resolveActivePetHarnessId();
+  if (prevHasActive !== nextHasActive || prevActivePetId !== nextActivePetId) {
     emit();
   }
 }
@@ -291,14 +381,21 @@ export function triggerSeasonalPropInteraction(input: {
   if (!currentSnapshot.active) return null;
   const targetPropKind = registeredProp?.propKind ?? currentSnapshot.propKind;
   const targetPropId = input.propId ?? registeredProp?.propId ?? `roof:${targetPropKind}`;
-  const pool =
-    input.actor === "pet" && currentSnapshot.petMessagesZh.length > 0
-      ? currentSnapshot.petMessagesZh
-      : currentSnapshot.clickMessagesZh;
-  const messageZh =
-    input.actor === "pet"
-      ? (pool[petMessageCursor++ % Math.max(1, pool.length)] ?? currentSnapshot.greetingZh)
-      : (pool[userMessageCursor++ % Math.max(1, pool.length)] ?? currentSnapshot.greetingZh);
+  const effectivePetHarnessId =
+    input.petHarnessId !== undefined ? input.petHarnessId : resolveActivePetHarnessId();
+  const sceneKey = currentSnapshot.festival
+    ? `festival:${currentSnapshot.festival.id}`
+    : `solar-term:${currentSnapshot.solarTerm.id}`;
+  const cursorKey = `${input.actor}:${effectivePetHarnessId ?? "standalone"}:${sceneKey}`;
+  const cursor = interactionCursors.get(cursorKey) ?? 0;
+  interactionCursors.set(cursorKey, cursor + 1);
+
+  const copy = resolveSeasonalInteractionCopy({
+    snapshot: currentSnapshot,
+    actor: input.actor,
+    petHarnessId: effectivePetHarnessId,
+    cursor,
+  });
 
   interactionSeq += 1;
   const evt: SeasonalInteractionEvent = {
@@ -307,9 +404,13 @@ export function triggerSeasonalPropInteraction(input: {
     propId: targetPropId,
     propKind: targetPropKind,
     actor: input.actor,
-    ...(input.petHarnessId !== undefined ? { petHarnessId: input.petHarnessId } : {}),
+    ...(effectivePetHarnessId !== null ? { petHarnessId: effectivePetHarnessId } : {}),
+    resolvedPetId: copy.resolvedPetId,
     action: input.action ?? (input.actor === "pet" ? "play" : "tap"),
-    messageZh,
+    messageZh: copy.messageZh,
+    messageEn: copy.messageEn,
+    actionLabelZh: copy.actionLabelZh,
+    actionLabelEn: copy.actionLabelEn,
   };
   lastInteraction = evt;
   emit();

@@ -11,7 +11,12 @@ import {
 import * as http from "node:http";
 import * as https from "node:https";
 import { join, resolve } from "node:path";
-import { inspectWslDistroDependencies } from "./environment.js";
+import { inspectLinuxNativeDependencies, inspectWslDistroDependencies } from "./environment.js";
+import {
+  buildLinuxWorkdirGuardLines,
+  execLinuxBashScript,
+  type LinuxWorkdirName,
+} from "./linuxHostExec.js";
 import {
   isNonSymlinkDirectory,
   isPathStrictlyInside,
@@ -559,9 +564,15 @@ export function buildWslProvisionScript(options: {
   installLinuxQq: boolean;
   repairLinuxQqLibs?: boolean;
   installNeroNet: boolean;
+  workdirName?: LinuxWorkdirName;
 }): string {
+  const workdirName: LinuxWorkdirName = options.workdirName ?? ".prismux-qq-wsl";
+  const guardLines =
+    workdirName === ".prismux-qq-wsl"
+      ? buildWslWorkdirGuardLines()
+      : buildLinuxWorkdirGuardLines(workdirName);
   const lines: string[] = [
-    ...buildWslWorkdirGuardLines(),
+    ...guardLines,
     'mkdir -p "${WORKDIR:?}/neronet" "${WORKDIR:?}/data" "${WORKDIR:?}/logs" "${WORKDIR:?}/downloads"',
   ];
 
@@ -591,7 +602,7 @@ export function buildWslProvisionScript(options: {
       "  exit 35",
       "fi",
       'chmod +x "${WORKDIR:?}/neronet/start.sh" "${WORKDIR:?}/neronet/stop.sh" 2>/dev/null || true',
-      "echo '[prismux] NeroNet Linux runtime verified at ~/.prismux-qq-wsl/neronet.'",
+      `echo '[prismux] NeroNet Linux runtime verified at ~/${workdirName}/neronet.'`,
     );
   }
 
@@ -1059,5 +1070,207 @@ export async function provisionWslDependencies(options: {
     ok: true,
     message: `WSL (${distro}) 全部依赖已补齐并复核通过，可直接启动 WSL2 实例！`,
     wslReport: verified,
+  };
+}
+
+export async function provisionLinuxNativeDependencies(options: {
+  runtimeDataDir?: string;
+  neronet: NeroNetRuntimeManager;
+  logs: QqLogRingBuffer;
+  hasNode24: boolean;
+  hasXvfb: boolean;
+  hasCaptureTool?: boolean;
+  hasLinuxQq: boolean;
+  linuxQqMissingLibs?: readonly string[];
+  hasNeroNet: boolean;
+  onProgress?: (percent: number, message: string, phase?: NeroNetInstallProgress["phase"]) => void;
+}): Promise<{
+  ok: boolean;
+  message: string;
+  manualHint?: string;
+  linuxReport?: WslDependencyReport;
+}> {
+  if (process.platform !== "linux") {
+    throw new Error("原生 Linux 一键依赖部署仅适用于 Linux 宿主机。");
+  }
+
+  let localTarballPath: string | null = null;
+  if (!options.hasNeroNet) {
+    const platformKey = options.hasNode24 ? "linux-x64" : "linux-x64-with-node";
+    options.logs.push(
+      "info",
+      "linux-provision",
+      `正在加速下载并 SHA-256 校验 NeroNet (${platformKey})…`,
+    );
+    const installed = await options.neronet.installPlatformRuntime(platformKey, {
+      skipExtract: true,
+      keepActiveOnFinish: true,
+      progressScale: { minPercent: 5, maxPercent: 42 },
+    });
+    localTarballPath = installed.archivePath;
+  }
+
+  const runNativeBash = async (script: string, timeoutMs = 480_000) => {
+    const { stdout, stderr } = await execLinuxBashScript({
+      transport: { kind: "native", workdirName: ".prismux-qq-linux" },
+      script,
+      timeoutMs,
+      maxBufferBytes: 10 * 1024 * 1024,
+      onOutputLine: (line, stream) => {
+        options.logs.push(stream === "stderr" ? "warn" : "info", "linux-provision", line);
+        if (line.includes("[prismux]")) {
+          options.onProgress?.(
+            line.includes("Installing official Linux QQ")
+              ? 82
+              : line.includes("Checking xvfb")
+                ? 76
+                : 88,
+            line.replace(/^\[prismux\]\s*/, ""),
+            "extracting",
+          );
+        }
+      },
+    });
+    return { stdout, stderr };
+  };
+
+  if (!options.hasNeroNet && localTarballPath) {
+    options.onProgress?.(46, "正在解压并校验 NeroNet 至 ~/.prismux-qq-linux…", "extracting");
+    const userScript = buildWslProvisionScript({
+      wslNeroNetTarballPath: localTarballPath,
+      linuxQqDebUrl: null,
+      installXvfb: false,
+      installLinuxQq: false,
+      installNeroNet: true,
+      workdirName: ".prismux-qq-linux",
+    });
+    await runNativeBash(userScript, 180_000);
+    options.neronet.cleanupConsumedArchive(localTarballPath);
+    options.logs.push("info", "linux-provision", "已验证 NeroNet 解压成功并自动清理临时压缩包。");
+  }
+
+  let linuxQqDebUrl: string | null = null;
+  let localDebPath: string | null = null;
+  const linuxDepsTmpDir = options.runtimeDataDir
+    ? resolve(options.runtimeDataDir, "tmp", "linux-deps")
+    : resolve(options.neronet.getRuntimeRoot(), "downloads");
+  const onlyMissingQqSharedLibs =
+    !options.hasLinuxQq && (options.linuxQqMissingLibs?.length ?? 0) > 0;
+
+  try {
+    if (!options.hasLinuxQq && !onlyMissingQqSharedLibs) {
+      options.onProgress?.(50, "正在解析官方 Linux QQ (.deb) 下载地址…", "downloading");
+      const debInfo = await resolveOfficialLinuxQqDebDownload();
+      linuxQqDebUrl = urlHasFileExtension(debInfo.downloadUrl, ".deb") ? debInfo.downloadUrl : null;
+      if (linuxQqDebUrl) {
+        try {
+          mkdirSync(linuxDepsTmpDir, { recursive: true });
+          const targetDeb = resolve(linuxDepsTmpDir, "linuxqq-x64.deb");
+          const partDeb = `${targetDeb}.part`;
+          rmSync(partDeb, { force: true });
+          await downloadFileAccelerated(linuxQqDebUrl, partDeb, {
+            onProgress: ({ downloadedBytes, totalBytes, speedBytesPerSec }) => {
+              const frac = totalBytes > 0 ? Math.min(1, downloadedBytes / totalBytes) : 0.4;
+              const pct = Math.round(52 + frac * 22);
+              const speedStr = formatTransferSpeed(speedBytesPerSec);
+              const sizeStr =
+                totalBytes > 0
+                  ? `${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}`
+                  : formatMegabytes(downloadedBytes);
+              options.onProgress?.(
+                pct,
+                `正在加速下载官方 Linux QQ（${sizeStr}${speedStr ? ` · ${speedStr}` : ""}）…`,
+                "downloading",
+              );
+            },
+          });
+          if (existsSync(targetDeb)) rmSync(targetDeb, { force: true });
+          renameSync(partDeb, targetDeb);
+          localDebPath = targetDeb;
+        } catch (dlErr) {
+          options.logs.push(
+            "warn",
+            "linux-provision",
+            `预下载 Linux QQ 失败，将回退至 curl 下载：${extractExecErrorDetail(dlErr)}`,
+          );
+          localDebPath = null;
+        }
+      }
+    }
+
+    const needXvfbOrCapture = !options.hasXvfb || options.hasCaptureTool === false;
+    const needLinuxQqInstall =
+      !options.hasLinuxQq && !onlyMissingQqSharedLibs && Boolean(localDebPath || linuxQqDebUrl);
+    const needLinuxQqLibRepair =
+      onlyMissingQqSharedLibs || needLinuxQqInstall || options.hasLinuxQq;
+
+    if (needXvfbOrCapture || needLinuxQqInstall || needLinuxQqLibRepair) {
+      options.onProgress?.(
+        76,
+        `正在本机安装与校验 Xvfb / 截图组件${needLinuxQqInstall ? "与官方 Linux QQ" : "及 Linux QQ 运行库"}…`,
+        "extracting",
+      );
+      const sysScript = buildWslProvisionScript({
+        wslNeroNetTarballPath: null,
+        linuxQqDebUrl,
+        wslLinuxQqDebPath: localDebPath,
+        installXvfb: needXvfbOrCapture,
+        installLinuxQq: needLinuxQqInstall,
+        repairLinuxQqLibs: needLinuxQqLibRepair,
+        installNeroNet: false,
+        workdirName: ".prismux-qq-linux",
+      });
+      try {
+        await runNativeBash(sysScript, 300_000);
+      } catch (err) {
+        const combined = extractExecErrorDetail(err);
+        options.logs.push("warn", "linux-provision", combined);
+        if (combined.includes("NEED_SUDO_FOR_APT") || combined.includes("NEED_SUDO_FOR_QQ")) {
+          const debCmd = linuxQqDebUrl
+            ? ` && curl -fL ${shellQuotePosix(linuxQqDebUrl)} -o /tmp/prismux-linuxqq.deb && (sudo dpkg -i /tmp/prismux-linuxqq.deb || sudo apt-get install -f -y --no-install-recommends) && rm -f /tmp/prismux-linuxqq.deb`
+            : "";
+          const cmdHint = `sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb scrot xdotool curl ca-certificates && (sudo apt-get install -y --no-install-recommends libasound2t64 || sudo apt-get install -y --no-install-recommends libasound2)${debCmd}`;
+          const postReport = await inspectLinuxNativeDependencies();
+          return {
+            ok: false,
+            message:
+              "NeroNet 已部署至 ~/.prismux-qq-linux；安装系统级软件包（Xvfb / Linux QQ）需要 sudo 权限，请复制下方命令在终端执行一次即可。",
+            manualHint: cmdHint,
+            linuxReport: postReport,
+          };
+        }
+        throw new Error(combined);
+      }
+    }
+  } finally {
+    if (localDebPath && existsSync(localDebPath)) {
+      rmSync(localDebPath, { force: true });
+      rmSync(`${localDebPath}.part`, { force: true });
+      if (options.runtimeDataDir) {
+        removeDirIfEmpty(linuxDepsTmpDir, options.runtimeDataDir);
+        removeDirIfEmpty(resolve(options.runtimeDataDir, "tmp"), options.runtimeDataDir);
+      }
+    }
+  }
+
+  options.onProgress?.(96, "正在复核本机 Linux 依赖就绪状态…", "verifying");
+  const verified = await inspectLinuxNativeDependencies();
+  const missing: string[] = [];
+  if (!verified.hasNeroNet) missing.push("NeroNet Linux 运行时");
+  if (!verified.hasXvfb || !verified.hasCaptureTool) missing.push("Xvfb 虚拟屏幕 / 截图组件");
+  if (!verified.hasLinuxQq) missing.push("官方 Linux QQ");
+
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      message: `Linux 原生依赖部署已结束，但复核仍缺少：${missing.join("、")}。请查看日志或使用上方手动命令补齐。`,
+      linuxReport: verified,
+    };
+  }
+
+  return {
+    ok: true,
+    message: "本机 Linux 全部依赖已补齐并复核通过，可直接启动原生无头实例！",
+    linuxReport: verified,
   };
 }

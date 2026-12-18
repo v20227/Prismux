@@ -194,9 +194,11 @@ export function useSideQuestionController(input: UseSideQuestionControllerInput)
         record.question,
         deriveSideQuestionTitle(record.question),
       );
-      const btwRuntimeMode = resolveBtwRuntimeMode();
+      const parentShell = readThreadShell(scopeThreadRef(environmentId, threadId));
+      const btwRuntimeMode = resolveBtwRuntimeMode(parentShell?.runtimeMode);
       const guardedContext = attachBtwReadOnlyGuardrailContext(undefined, {
         contextSummary: record.contextSummary,
+        runtimeMode: btwRuntimeMode,
       });
       const modelSelection = input.readModelSelection?.();
 

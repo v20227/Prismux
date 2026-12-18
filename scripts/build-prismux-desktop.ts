@@ -241,12 +241,13 @@ function findProducedInstallerExe(stageDir: string): string {
     .sort((a, b) => a.localeCompare(b));
 
   const preferred =
+    entries.find((name) => /^prismux-.*-win-.*\.exe$/i.test(name)) ??
     entries.find((name) => /^prismux-setup-.*\.exe$/i.test(name)) ??
     entries.find((name) => /setup.*\.exe$/i.test(name)) ??
     entries[0];
 
   if (!preferred) {
-    throw new Error(`No Prismux-Setup-*.exe artifact found in ${stageDir}`);
+    throw new Error(`No Prismux-*-win-*.exe installer artifact found in ${stageDir}`);
   }
   return join(stageDir, preferred);
 }

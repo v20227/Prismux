@@ -59,6 +59,13 @@ import { MessageSquareIcon, TerminalIcon } from "lucide-react";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
+import {
+  buildPlanExecutionPrompt,
+  collectProposedPlanIds,
+  resolveProposedPlanForSidebar,
+  shouldAutoOpenPlanSidebar,
+} from "./chat/planReview.logic";
+import { proposedPlanTitle } from "@prismux/core-shared/proposedPlanText";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -96,8 +103,11 @@ import { cancelHeldComposerSend, useComposerSendHeld } from "./chat/preparingCom
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
-import { ChatBannerLane } from "./chat/ChatBannerLane";
-import { isChiefWorkspaceProject } from "./sidebar/sidebarWorkspaceGrouping";
+import { maybeShowInitialTitleBlockedToast } from "./threadTitleRegenerationToast";
+import {
+  isChiefProtectedThread,
+  isChiefWorkspaceProject,
+} from "./sidebar/sidebarWorkspaceGrouping";
 import { ChiefWorkspaceBanner } from "../prismux/ChiefWorkspaceBanner";
 import * as Schema from "effect/Schema";
 import {
@@ -131,7 +141,6 @@ import {
   deriveThreadActivityRun,
   deriveLatestThreadRun,
   deriveThreadStructureRuntime,
-  limitRecoveryOwnsSnooze,
 } from "@prismux/client-runtime/state/thread-execution";
 import {
   resolveWorkflowOpening,
@@ -321,6 +330,7 @@ import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { threadEnvironment } from "../state/threads";
 import {
   resolveProviderSkillsForCwd,
+  resolveProviderSlashCommandsForCwd,
   resolveProvidersForCwd,
 } from "@prismux/client-runtime/providerSkills";
 import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../state/vcs";
@@ -343,6 +353,7 @@ import {
   useThreadStatus,
   useThreadHistory,
   readThreadShell,
+  readThreadVisibleTurnItems,
   useQuietThreadShell,
   useThreadCheckpointSummaries,
   useThreadShells,
@@ -406,13 +417,19 @@ import {
   shouldShowEnvironmentIndicator,
 } from "./BranchToolbar.logic";
 import {
+  buildBlockingProviderComposerBannerItem,
+  dismissProviderStatusBannerForSession,
   getProviderStatusDismissalKey,
+  isBlockingProviderStatus,
+  pushNonBlockingProviderWarningToast,
   shouldShowProviderStatusBanner,
   useProviderStatusBannerDismissed,
 } from "./chat/ProviderStatusBanner";
 import {
+  dismissThreadErrorBannerForSession,
   getThreadErrorBannerKey,
   isThreadErrorBannerDismissedForSession,
+  pushThreadErrorToast,
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { orderProviderInstanceEntries } from "./chat/ProviderModelPicker.logic";
@@ -431,7 +448,11 @@ import { ComposerSurface } from "./chat/ComposerSurface";
 import { ComposerLiveTelemetryStrip } from "./chat/ComposerLiveTelemetryStrip";
 import { useSessionCallTelemetry } from "./chat/useSessionCallTelemetry";
 import { resolveThreadSyncPhase } from "../threadSync";
-import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
+import {
+  buildPrismuxFreshCompactionPrompt,
+  hasAvailableCompactionProvider,
+  resolveCompactExecutionStrategy,
+} from "./chat/compaction.logic";
 import {
   deriveLatestContextWindowSnapshot,
   hasDismissedResumeCompaction,
@@ -1150,8 +1171,13 @@ export default function ChatView(props: ChatViewProps) {
   const isBtwThread = isBtwSideThread(activeThread);
   const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
     .settings.defaultRuntimeMode;
+  const btwParentRuntimeModeCeiling = isBtwThread
+    ? (sideChatParent?.runtimeMode ?? activeThread?.runtimeMode ?? defaultRuntimeMode)
+    : undefined;
   const runtimeMode = isBtwThread
-    ? resolveBtwRuntimeMode()
+    ? resolveBtwRuntimeMode(btwParentRuntimeModeCeiling, {
+        requestedRuntimeMode: composerRuntimeMode ?? activeThread?.runtimeMode,
+      })
     : (composerRuntimeMode ??
       (isServerThread ? activeThread?.runtimeMode : undefined) ??
       defaultRuntimeMode);
@@ -1202,13 +1228,6 @@ export default function ChatView(props: ChatViewProps) {
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
       : null;
-  // The recovery banner offers Wake now for a snooze it set.
-  const limitRecoveryHoldsSnooze = limitRecoveryOwnsSnooze({
-    runId: limitRecoveryRun?.runId,
-    resetAt: serverRuntime?.usageLimitResetAt,
-    recovery: activeThreadShell?.limitRecovery,
-    snoozedUntil: activeThreadShell?.snoozedUntil,
-  });
   const timelineThreadError =
     limitRecoveryRun !== null && visibleThreadError === serverRuntime?.lastError
       ? null
@@ -1946,6 +1965,7 @@ export default function ChatView(props: ChatViewProps) {
     lockedInstanceId: lockedProvider
       ? (activeRuntime?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null)
       : null,
+    cwd: gitCwd,
   });
   const [resumeCompactionPermanentlyDismissed, setResumeCompactionPermanentlyDismissed] =
     useLocalStorage(
@@ -1987,7 +2007,65 @@ export default function ChatView(props: ChatViewProps) {
   )
     ? activeProviderStatus
     : null;
-  const hasTimelineTopBanner = Boolean(timelineThreadError) || visibleProviderStatus !== null;
+  const blockingProviderStatus = isBlockingProviderStatus(visibleProviderStatus)
+    ? visibleProviderStatus
+    : null;
+  const nonBlockingProviderStatus =
+    visibleProviderStatus !== null && blockingProviderStatus === null
+      ? visibleProviderStatus
+      : null;
+
+  // Route transient thread errors into the unified 8s bottom-right notification center
+  // instead of pinning a floating overlay across the top of the conversation timeline.
+  const pushedThreadErrorKeyRef = useRef<string | null>(null);
+  const activeThreadErrorClass = threadErrorIsServerRuntimeError
+    ? (serverRuntime?.lastErrorClass ?? null)
+    : null;
+  const activeThreadErrorCode = threadErrorIsServerRuntimeError
+    ? (serverRuntime?.lastErrorCode ?? null)
+    : null;
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- forwards transient thread runtime errors to the unified bottom-right toast center
+  useEffect(() => {
+    if (!timelineThreadError || !threadErrorBannerKey || !activeThreadId) {
+      pushedThreadErrorKeyRef.current = null;
+      return;
+    }
+    if (pushedThreadErrorKeyRef.current === threadErrorBannerKey) return;
+    pushedThreadErrorKeyRef.current = threadErrorBannerKey;
+    pushThreadErrorToast({
+      bannerKey: threadErrorBannerKey,
+      error: timelineThreadError,
+      errorClass: activeThreadErrorClass,
+      errorCode: activeThreadErrorCode,
+      threadRef: activeThreadRef,
+      onDismiss: () => {
+        setThreadError(activeThreadId, null);
+        dismissThreadErrorBannerForSession(threadErrorBannerKey);
+        setThreadErrorBannerDismissTick((tick) => tick + 1);
+      },
+    });
+  }, [
+    activeThreadErrorClass,
+    activeThreadErrorCode,
+    activeThreadId,
+    activeThreadRef,
+    setThreadError,
+    threadErrorBannerKey,
+    timelineThreadError,
+  ]);
+
+  // Surface gentle one-time guidance when initial automatic thread titling hits a deterministic policy block.
+  const lastTitleRegeneration = activeThreadShell?.source.lastTitleRegeneration;
+  const initialTitleBlockedReason =
+    lastTitleRegeneration?.status === "unchanged"
+      ? (lastTitleRegeneration.blockedReason ?? null)
+      : null;
+  const initialTitleBlockedRequestId = lastTitleRegeneration?.requestId ?? null;
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- notifies user once per policy block reason when initial auto-titling is blocked
+  useEffect(() => {
+    if (!initialTitleBlockedReason || !initialTitleBlockedRequestId) return;
+    maybeShowInitialTitleBlockedToast(initialTitleBlockedReason, initialTitleBlockedRequestId);
+  }, [initialTitleBlockedReason, initialTitleBlockedRequestId]);
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
   const activeWorkspaceRoot = activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
@@ -2185,6 +2263,235 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
+  const [executingPlanId, setExecutingPlanId] = useState<
+    import("@prismux/core-contracts").PlanId | null
+  >(null);
+  const activePlanSurfaceId =
+    renderedRightPanelSurface?.kind === "plan" ? renderedRightPanelSurface.planId : undefined;
+  const resolvedSidebarPlan = resolveProposedPlanForSidebar({
+    plans: serverProjection?.plans,
+    turnItems: serverProjection?.turnItems,
+    runs: serverProjection?.runs,
+    preferredPlanId: activePlanSurfaceId,
+  });
+  const latestThreadProposedPlan = resolveProposedPlanForSidebar({
+    plans: serverProjection?.plans,
+    turnItems: serverProjection?.turnItems,
+    runs: serverProjection?.runs,
+  });
+  const planBaselineByThreadKeyRef = useRef<Map<string, Set<string>>>(new Map());
+  // Auto-open the right sidebar to the Plan review surface as soon as a newly produced plan is ready.
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- tracks per-thread hydration baseline and triggers one-shot right-sidebar reveal when a newly generated plan finishes
+  useEffect(() => {
+    if (embedded || !isServerThread || !activeThreadRef || !activeThreadKey || !serverProjection) {
+      return;
+    }
+    let baseline = planBaselineByThreadKeyRef.current.get(activeThreadKey);
+    if (baseline === undefined) {
+      baseline = collectProposedPlanIds(serverProjection.plans, serverProjection.turnItems);
+      planBaselineByThreadKeyRef.current.set(activeThreadKey, baseline);
+      return;
+    }
+    const panelState = useRightPanelStore.getState().byThreadKey[scopedThreadKey(activeThreadRef)];
+    const autoOpenedPlanIds = panelState?.autoOpenedPlanIds ?? [];
+    const dismissedPlanIds = panelState?.dismissedPlanIds ?? [];
+    if (
+      !shouldAutoOpenPlanSidebar({
+        plan: latestThreadProposedPlan,
+        baselinePlanIds: baseline,
+        autoOpenedPlanIds,
+        dismissedPlanIds,
+        isWorking,
+      }) ||
+      latestThreadProposedPlan === null
+    ) {
+      return;
+    }
+    const didOpen = useRightPanelStore.getState().openPlan(
+      activeThreadRef,
+      {
+        planId: latestThreadProposedPlan.id,
+        title: latestThreadProposedPlan.title ?? undefined,
+      },
+      true,
+    );
+    if (didOpen && inSplitWorkspace) {
+      useRightPanelStore.getState().setSplitGlobalWallpaperOpen(false);
+      useRightPanelStore.getState().setSplitDockOpen(true);
+    }
+  }, [
+    activeThreadKey,
+    activeThreadRef,
+    embedded,
+    inSplitWorkspace,
+    isServerThread,
+    isWorking,
+    latestThreadProposedPlan,
+    serverProjection,
+  ]);
+  const openProposedPlanInSidebarStable = useStableCallback(
+    (plan: {
+      readonly id?: import("@prismux/core-contracts").PlanId | undefined;
+      readonly planMarkdown: string;
+    }) => {
+      if (!activeThreadRef) return;
+      useRightPanelStore.getState().openPlan(
+        activeThreadRef,
+        {
+          ...(plan.id !== undefined ? { planId: plan.id } : {}),
+          title: proposedPlanTitle(plan.planMarkdown) ?? undefined,
+          artifactKind: "plan",
+        },
+        false,
+      );
+      if (inSplitWorkspace) {
+        useRightPanelStore.getState().setSplitGlobalWallpaperOpen(false);
+        useRightPanelStore.getState().setSplitDockOpen(true);
+      }
+    },
+  );
+  const openWalkthroughInSidebarStable = useStableCallback(
+    (input: { readonly title?: string | undefined; readonly markdown: string }) => {
+      if (!activeThreadRef) return;
+      useRightPanelStore.getState().openPlan(
+        activeThreadRef,
+        {
+          title: input.title ?? gt("Walkthrough"),
+          artifactKind: "walkthrough",
+          walkthroughMarkdown: input.markdown,
+        },
+        false,
+      );
+      if (inSplitWorkspace) {
+        useRightPanelStore.getState().setSplitGlobalWallpaperOpen(false);
+        useRightPanelStore.getState().setSplitDockOpen(true);
+      }
+    },
+  );
+  const executeProposedPlanStable = useStableCallback(
+    async (plan: {
+      readonly id: import("@prismux/core-contracts").PlanId;
+      readonly status: "draft" | "active" | "completed" | "superseded" | "stale";
+      readonly planMarkdown: string;
+    }) => {
+      if (
+        !isServerThread ||
+        activeThreadId === null ||
+        !canOperateThread ||
+        isWorking ||
+        executingPlanId !== null
+      ) {
+        return;
+      }
+      setExecutingPlanId(plan.id);
+      try {
+        if (activeThread?.interactionMode === "plan") {
+          await setThreadInteractionMode({
+            environmentId,
+            input: {
+              threadId: activeThreadId,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+            },
+          });
+        }
+        if (composerDraftTarget) {
+          useComposerDraftStore
+            .getState()
+            .setInteractionMode(composerDraftTarget, DEFAULT_INTERACTION_MODE);
+        }
+        const result = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId: activeThreadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: buildPlanExecutionPrompt(plan.planMarkdown),
+              attachments: [],
+            },
+            ...(reportedModelSelection ? { modelSelection: reportedModelSelection } : {}),
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            ...(plan.status === "active"
+              ? { sourceProposedPlan: { threadId: activeThreadId, planId: plan.id } }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt("Failed to execute plan"),
+              description:
+                error instanceof Error ? error.message : gt("Could not start plan execution."),
+            }),
+          );
+        }
+      } catch (error) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Failed to execute plan"),
+            description:
+              error instanceof Error ? error.message : gt("Could not start plan execution."),
+          }),
+        );
+      }
+      setExecutingPlanId((current) => (current === plan.id ? null : current));
+    },
+  );
+  // Global Ctrl+Enter / Cmd+Enter shortcut to execute the latest unimplemented Implementation Plan
+  // (mirrors AGY Desktop's "Proceed Ctrl+↵" CTA while never stealing Enter when typing text in composer).
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- subscribes to window keydown for plan shortcut
+  useEffect(() => {
+    if (
+      embedded ||
+      !isServerThread ||
+      !canOperateThread ||
+      isWorking ||
+      executingPlanId !== null ||
+      latestThreadProposedPlan === null ||
+      latestThreadProposedPlan.implemented ||
+      latestThreadProposedPlan.streaming
+    ) {
+      return;
+    }
+    const handlePlanProceedShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      if (event.key !== "Enter" || (!event.ctrlKey && !event.metaKey)) return;
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement) {
+        const isEditable =
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "INPUT" ||
+          activeEl.isContentEditable;
+        if (isEditable) {
+          const textContent =
+            activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement
+              ? activeEl.value
+              : (activeEl.textContent ?? "");
+          if (textContent.trim().length > 0) return;
+        }
+      }
+      event.preventDefault();
+      void executeProposedPlanStable({
+        id: latestThreadProposedPlan.id,
+        status: latestThreadProposedPlan.status,
+        planMarkdown: latestThreadProposedPlan.planMarkdown,
+      });
+    };
+    window.addEventListener("keydown", handlePlanProceedShortcut);
+    return () => window.removeEventListener("keydown", handlePlanProceedShortcut);
+  }, [
+    canOperateThread,
+    embedded,
+    executeProposedPlanStable,
+    executingPlanId,
+    isServerThread,
+    isWorking,
+    latestThreadProposedPlan,
+  ]);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
 
   const {
@@ -2692,6 +2999,7 @@ export default function ChatView(props: ChatViewProps) {
     activateRightPanelSurfaceStable,
     addDeviceSurfaceStable,
     addWallpaperSurfaceStable,
+    openExtensionsSidebarStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,
     addPullRequestSurfaceStable,
@@ -2746,7 +3054,6 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().openSessionAssets(activeThreadRef);
   });
   const {
-    acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
     attentionNow,
     workNow,
@@ -2773,8 +3080,6 @@ export default function ChatView(props: ChatViewProps) {
     threadDetailRef: routeThreadDetailRef,
     activeThreadKey,
     activeThreadShell,
-    activeLatestRun,
-    limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,
     runtimeMode,
@@ -2818,13 +3123,14 @@ export default function ChatView(props: ChatViewProps) {
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
     providerStatuses,
   );
+  const freshContextCapable = serverConfig?.environment.capabilities.freshContext === true;
   const compactThreadUnavailable =
     !canOperateThread ||
     !activeThread ||
     !activeThreadHasCompactableConversation ||
     !activeProject ||
     !isServerThread ||
-    !manualCompactionProviderAvailable ||
+    (!manualCompactionProviderAvailable && !freshContextCapable) ||
     isWorking ||
     isRevertingCheckpoint ||
     threadDetailLoading ||
@@ -2834,8 +3140,7 @@ export default function ChatView(props: ChatViewProps) {
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0;
   const compactDisabled = compactThreadUnavailable;
-  const freshSessionAvailable =
-    activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;
+  const freshSessionAvailable = activeMessageCount > 0 && freshContextCapable;
   const freshSessionArmed = useFreshSessionArmed(routeThreadKey);
   const freshSessionPending = freshSessionAvailable && freshSessionArmed;
   // The context window is the current conversation's, so neither a handoff destination nor
@@ -2851,6 +3156,7 @@ export default function ChatView(props: ChatViewProps) {
     !resumeCompactionPermanentlyDismissed &&
     !nativeResumeCompactionDismissed &&
     !compactDisabled &&
+    manualCompactionProviderAvailable &&
     !hasHeldQueuedRuns &&
     multipleModelSelections === null &&
     shouldOfferResumeCompaction({
@@ -2924,7 +3230,6 @@ export default function ChatView(props: ChatViewProps) {
           settled: activeThreadShell.settledOverride === "settled",
           requestPending: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
           recovery: activeThreadShell.limitRecovery ?? null,
-          snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
           onChange: async (limitRecovery) => {
             const result = await updateThreadMetadata({
@@ -3006,8 +3311,21 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
+    const blockingProviderItems: ComposerBannerStackItem[] =
+      blockingProviderStatus !== null && activeThread?.environmentId
+        ? [
+            buildBlockingProviderComposerBannerItem({
+              environmentId: activeThread.environmentId,
+              status: blockingProviderStatus,
+              onOpenProviderSetup: (instanceId) => openProviderSetupStable(instanceId),
+              onDismiss: () => dismissProviderStatusBannerForSession(providerStatusDismissalKey),
+              resolve: messages,
+            }),
+          ]
+        : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...blockingProviderItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -3020,6 +3338,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...blockingProviderItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -3097,6 +3416,23 @@ export default function ChatView(props: ChatViewProps) {
     }
   });
 
+  const isChiefProtectedActiveThread = isChiefProtectedThread({
+    threadId: activeThreadId,
+    project: activeProject,
+    worktreePath: activeThreadShell?.worktreePath,
+  });
+  const notifyChiefComposerShortcutBlocked = (title: string) => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title,
+        description: gt(
+          "Chief Secretary is a permanent system workspace and cannot switch host, workspace, branch, or worktree.",
+        ),
+      }),
+    );
+  };
+
   useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread && ownsGlobalSideEffects,
     embedded: embedded || (inSplitWorkspace && !isPaneFocused),
@@ -3115,6 +3451,38 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
+      ...(isChiefProtectedActiveThread
+        ? {
+            "composer.workspace": ({ event }) => {
+              if (!event.repeat) {
+                notifyChiefComposerShortcutBlocked(
+                  gt("Cannot switch workspace in Chief Secretary session"),
+                );
+              }
+            },
+            "composer.branch": ({ event }) => {
+              if (!event.repeat) {
+                notifyChiefComposerShortcutBlocked(
+                  gt("Cannot switch branch in Chief Secretary session"),
+                );
+              }
+            },
+            "composer.previousWorktree": ({ event }) => {
+              if (!event.repeat) {
+                notifyChiefComposerShortcutBlocked(
+                  gt("Cannot switch worktree in Chief Secretary session"),
+                );
+              }
+            },
+            "composer.host": ({ event }) => {
+              if (!event.repeat) {
+                notifyChiefComposerShortcutBlocked(
+                  gt("Cannot switch host in Chief Secretary session"),
+                );
+              }
+            },
+          }
+        : {}),
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
       },
@@ -3124,6 +3492,12 @@ export default function ChatView(props: ChatViewProps) {
         openThreadFind(activeThreadKey);
       },
       "composer.cycleHost": ({ event }) => {
+        if (isChiefProtectedActiveThread) {
+          if (!event.repeat) {
+            notifyChiefComposerShortcutBlocked(gt("Cannot switch host in Chief Secretary session"));
+          }
+          return;
+        }
         if (!canChangeEnvironment) return false;
         if (event.repeat) return;
         const currentId = readPendingEnvironmentChange()?.environmentId ?? environmentId;
@@ -3380,46 +3754,70 @@ export default function ChatView(props: ChatViewProps) {
       composerDraftTarget,
       setThreadError,
     });
-  const onUndoLastTurn = () => {
-    if (!supportsConversationRollback) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title: gt("No turn available to undo"),
-          description: gt("Reverting conversation history is unavailable on this thread."),
-        }),
-      );
-      return false;
+  const onActivatePlanMode = () => {
+    if (activeThread && isBtwSideThread(activeThread)) return;
+    if (composerDraftTarget) {
+      useComposerDraftStore.getState().setInteractionMode(composerDraftTarget, "plan");
     }
-    const revertMap = deriveRevertTurnCountByUserMessageId({
-      timelineEntries,
-      checkpoints: turnDiffSummaries,
-      threadStartCheckpointAvailable,
-      availableRevertTurnCounts,
-    });
-    for (let index = timelineEntries.length - 1; index >= 0; index -= 1) {
-      const entry = timelineEntries[index];
-      if (!entry || entry.kind !== "message" || entry.message.role !== "user") continue;
-      const targetTurnCount = revertMap.get(entry.message.id);
-      if (typeof targetTurnCount === "number") {
-        onRevertTimelineTurnStable(targetTurnCount, entry.message.id);
-        return true;
-      }
+    if (isServerThread && activeThreadId !== null && activeThread?.interactionMode !== "plan") {
+      void setThreadInteractionMode({
+        environmentId,
+        input: {
+          threadId: activeThreadId,
+          interactionMode: "plan",
+        },
+      });
     }
     toastManager.add(
       stackedThreadToast({
         type: "info",
-        title: gt("No turn available to undo"),
-        description: gt("Send a message first before using /undo."),
+        title: "已进入规划模式",
+        description: "接下来发送的消息将以只读调研方式生成可执行方案，确认后再动手实施。",
       }),
     );
-    return false;
   };
-  const onUndoLastTurnStable = useStableCallback(onUndoLastTurn);
-  const onCompactContext = () => {
+  const onActivatePlanModeStable = useStableCallback(onActivatePlanMode);
+  const onCompactContext = (instructions?: string) => {
     if (compactDisabled) return;
-    void sendStandaloneCommand("/compact", gt("Failed to compact context."));
+    const trimmedInstructions = instructions?.trim() ?? "";
+    const strategy = resolveCompactExecutionStrategy({
+      driverKind: selectedProvider,
+      nativeCompactionAvailable: manualCompactionProviderAvailable,
+      freshContextAvailable: freshContextCapable,
+    });
+    if (strategy === "native-bare") {
+      if (trimmedInstructions.length > 0) {
+        toastManager.add({
+          type: "info",
+          title: gt("Running standard native context compaction"),
+          description: gt(
+            "This driver's native compaction API does not accept custom focus instructions; running standard /compact instead.",
+          ),
+        });
+      }
+      void sendStandaloneCommand("/compact", gt("Failed to compact context."));
+      return;
+    }
+    if (strategy === "native-with-instructions") {
+      const commandText =
+        trimmedInstructions.length > 0 ? `/compact ${trimmedInstructions}` : "/compact";
+      void sendStandaloneCommand(commandText, gt("Failed to compact context."));
+      return;
+    }
+    if (strategy === "prismux-fresh-context") {
+      const liveVisibleItems = routeThreadDetailRef
+        ? readThreadVisibleTurnItems(routeThreadDetailRef).map((entry) => entry.item)
+        : [];
+      const digestPrompt = buildPrismuxFreshCompactionPrompt({
+        items: liveVisibleItems,
+        instructions: trimmedInstructions || undefined,
+      });
+      void sendStandaloneCommand(digestPrompt, gt("Failed to compact context."), {
+        freshContext: true,
+      });
+    }
   };
+  const onComposerCompactContextStable = useStableCallback(onCompactContext);
 
   const {
     getModelDisabledReason,
@@ -3447,6 +3845,25 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
+
+  // Route non-blocking provider warnings into the 6s bottom-right notification center.
+  const pushedProviderWarningKeyRef = useRef<string | null>(null);
+  // oxlint-disable-next-line prismux/no-unreasoned-state-sync -- forwards non-blocking provider warnings to the unified bottom-right toast center
+  useEffect(() => {
+    if (!nonBlockingProviderStatus || !providerStatusDismissalKey) {
+      pushedProviderWarningKeyRef.current = null;
+      return;
+    }
+    if (pushedProviderWarningKeyRef.current === providerStatusDismissalKey) return;
+    pushedProviderWarningKeyRef.current = providerStatusDismissalKey;
+    pushNonBlockingProviderWarningToast({
+      dismissalKey: providerStatusDismissalKey,
+      status: nonBlockingProviderStatus,
+      onOpenProviderSetup: openProviderSetupStable,
+      onDismiss: () => dismissProviderStatusBannerForSession(providerStatusDismissalKey),
+      resolve: messages,
+    });
+  }, [messages, nonBlockingProviderStatus, openProviderSetupStable, providerStatusDismissalKey]);
   const { onResume, isResuming } = useComposerResume({
     environmentId,
     routeThreadKey,
@@ -3538,10 +3955,18 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
-    acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
-    onUndoLastTurn: onUndoLastTurnStable,
+    compactDisabled,
+    onCompactContext: onComposerCompactContextStable,
+    onActivatePlanMode: onActivatePlanModeStable,
+    selectedProviderDisplayName: selectedProviderEntry?.displayName,
+    selectedProviderSlashCommands: activeProviderStatus
+      ? resolveProviderSlashCommandsForCwd(activeProviderStatus, gitCwd)
+      : [],
+    selectedProviderSkills: activeProviderStatus
+      ? resolveProviderSkillsForCwd(activeProviderStatus, gitCwd)
+      : [],
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -3565,7 +3990,6 @@ export default function ChatView(props: ChatViewProps) {
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
   const onComposerResumeStable = useStableCallback(onResume);
-  const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
   const pendingGuestMessageIds =
     serverProjection?.thread.guestShare?.messages.flatMap((message) =>
@@ -4181,6 +4605,15 @@ export default function ChatView(props: ChatViewProps) {
           },
           onCopyPath: copyRightPanelFilePathStable,
         }}
+        planReview={{
+          plan: resolvedSidebarPlan,
+          cwd: gitCwd ?? undefined,
+          workspaceRoot: activeWorkspaceRoot,
+          isWorking,
+          isExecuting: resolvedSidebarPlan !== null && executingPlanId === resolvedSidebarPlan.id,
+          canOperate: canOperateThread,
+          onExecutePlan: executeProposedPlanStable,
+        }}
       />
     )
   ) : null;
@@ -4321,23 +4754,6 @@ export default function ChatView(props: ChatViewProps) {
             />
           </div>
         ) : null}
-        <ChatBannerLane
-          environmentId={activeThread.environmentId}
-          providerStatus={visibleProviderStatus}
-          providerStatusDismissalKey={providerStatusDismissalKey}
-          onOpenProviderSetup={openProviderSetupStable}
-          threadId={activeThread.id}
-          threadError={timelineThreadError}
-          threadErrorClass={
-            threadErrorIsServerRuntimeError ? (serverRuntime?.lastErrorClass ?? null) : null
-          }
-          threadErrorCode={
-            threadErrorIsServerRuntimeError ? (serverRuntime?.lastErrorCode ?? null) : null
-          }
-          threadErrorBannerKey={threadErrorBannerKey}
-          setThreadError={setThreadError}
-          setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
-        />
         {showCliPreferenceBanner && continueInTerminalPlan ? (
           <div className="w-full px-3 pt-2 sm:px-5">
             <div
@@ -4470,6 +4886,10 @@ export default function ChatView(props: ChatViewProps) {
               onRevertToTurnCount={onRevertTimelineTurnStable}
               onUseArtifactTemplate={insertArtifactTemplateStable}
               onSendAppMessage={sendAppMessageStable}
+              onExecuteProposedPlan={executeProposedPlanStable}
+              onOpenProposedPlanInSidebar={openProposedPlanInSidebarStable}
+              onOpenWalkthroughInSidebar={openWalkthroughInSidebarStable}
+              executingPlanId={executingPlanId}
               isRevertingCheckpoint={isRevertingCheckpoint}
               onImageExpand={onExpandTimelineImageStable}
               onFileOpen={openFileAttachmentStable}
@@ -4489,7 +4909,7 @@ export default function ChatView(props: ChatViewProps) {
               onFooterGrow={onTimelineFooterGrowStable}
               hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
               emptyPlaceholderInset={composerReservedHeight}
-              topFadeEnabled={!hasTimelineTopBanner}
+              topFadeEnabled={true}
               {...(threadHistoryControls === undefined
                 ? {}
                 : { historyControls: threadHistoryControls })}
@@ -4625,6 +5045,7 @@ export default function ChatView(props: ChatViewProps) {
                         ) : null}
                         {!composerMounted ? null : (
                           <ChatComposer
+                            onOpenExtensionsSidebar={openExtensionsSidebarStable}
                             canOperateThread={canOperateThread}
                             reportedModelSelection={reportedModelSelection}
                             multipleModelSelections={multipleModelSelections}
@@ -4726,7 +5147,8 @@ export default function ChatView(props: ChatViewProps) {
                             respondingRequestIds={respondingRequestIds}
                             runtimeMode={runtimeMode}
                             defaultRuntimeMode={defaultRuntimeMode}
-                            readOnlyBtwLock={isBtwThread}
+                            btwMode={isBtwThread}
+                            btwParentRuntimeModeCeiling={btwParentRuntimeModeCeiling}
                             isChiefWorkspace={
                               isChiefWorkspaceProject(activeProject) ||
                               activeThread.id.startsWith("chief-main-")
@@ -4936,6 +5358,7 @@ export default function ChatView(props: ChatViewProps) {
             {threadPanelOpen && !rightPanelMaximized ? (
               <Suspense fallback={null}>
                 <SessionOverviewPanel
+                  key={`${activeThread.environmentId}:${activeThread.id}`}
                   floating
                   paneId={currentPaneId}
                   onBeforePanelAction={inSplitWorkspace ? focusOwnPaneStable : undefined}
@@ -4972,7 +5395,7 @@ export default function ChatView(props: ChatViewProps) {
                       renderedRightPanelSurface.attachment === undefined
                     )
                   }
-                  gitCwd={gitCwd}
+                  gitCwd={gitStatusCwd}
                   workspaceMutationId={workspaceRevision.revision}
                   isGitRepo={isGitRepo}
                   envLocked={envLocked}
@@ -5296,7 +5719,7 @@ export default function ChatView(props: ChatViewProps) {
           sessionAssetsAvailable={activeThreadRef !== null}
           pullRequestAvailable={activeThreadRef !== null}
           pullRequestsAvailable={activeThreadRef !== null}
-          deviceAvailable={deviceSupportEnabled && activeThreadRef !== null}
+          deviceAvailable={activeThreadRef !== null}
           wallpaperAvailable={activeThreadRef !== null}
           sideChatAvailable={activeThreadRef !== null}
           sideChatDisabledReason={sideChatDisabledReason}

@@ -34,6 +34,8 @@ import {
 import { TypographySection } from "../../components/settings/TypographySettings";
 import { showPrismuxBootSplashPreview } from "../PrismuxBootSplash";
 import { usePrismuxRuntime } from "../PrismuxRuntimeProvider";
+import { useSeasonalAtmosphereLiveBridge } from "../seasonal/useSeasonalAtmosphereLiveBridge";
+import { ComposerMascotSettingsCard } from "./ComposerMascotSettingsCard";
 
 function isSamePickerSlot(a: ActiveColorPickerSlot | null, b: ActiveColorPickerSlot): boolean {
   if (!a || a.kind !== b.kind) return false;
@@ -53,6 +55,7 @@ export const APPEARANCE_TAB_IDS = {
   theme: "theme",
   glass: "glass",
   typography: "typography",
+  extensions: "extensions",
 } as const;
 
 export const APPEARANCE_TAB_HASH_ANCHORS = {
@@ -60,11 +63,8 @@ export const APPEARANCE_TAB_HASH_ANCHORS = {
     "prismux-appearance",
     "color-scheme",
     "theme",
-    "panel-animations",
-    "thinking-indicator",
-    "reasoning-slider",
-    "seasonal-atmosphere",
     "boot-splash",
+    "panel-animations",
   ] as const,
   glass: ["liquid-glass", "glass-zones", "sidebar-corners"] as const,
   typography: [
@@ -78,6 +78,13 @@ export const APPEARANCE_TAB_HASH_ANCHORS = {
     "font-smoothing",
     "word-wrap",
   ] as const,
+  extensions: [
+    "appearance-extensions",
+    "seasonal-atmosphere",
+    "composer-mascot",
+    "thinking-indicator",
+    "reasoning-slider",
+  ] as const,
 } as const;
 
 const MemoizedThemeHeroCard = memo(ThemeHeroCard);
@@ -85,6 +92,7 @@ const MemoizedThemePaletteCard = memo(ThemePaletteCard);
 const MemoizedThinkingIndicatorCard = memo(ThinkingIndicatorCard);
 const MemoizedReasoningSliderCard = memo(ReasoningSliderCard);
 const MemoizedSeasonalAtmosphereCard = memo(SeasonalAtmosphereCard);
+const MemoizedComposerMascotSettingsCard = memo(ComposerMascotSettingsCard);
 const MemoizedBootSplashCard = memo(BootSplashCard);
 
 const WallpaperStatusStrip = memo(function WallpaperStatusStrip() {
@@ -124,16 +132,22 @@ const WallpaperStatusStrip = memo(function WallpaperStatusStrip() {
   );
 });
 
-/** 3-tab Prismux appearance settings hub (`theme`, `glass`, `typography`). */
+/** 4-tab Prismux appearance settings hub (`theme`, `glass`, `typography`, `extensions`). */
 export function PrismuxAppearanceIntegration({
   themeAdvancedSlot,
 }: {
   readonly themeAdvancedSlot?: ReactNode;
 } = {}) {
   const gt = useGT();
+  const navigate = useNavigate();
   const { appearance, setAppearance, thinkingGifUrls, uploadThinkingGif, resetThinkingGif } =
     usePrismuxRuntime();
+  const seasonalLiveBridge = useSeasonalAtmosphereLiveBridge();
   const [pickerReq, setPickerReq] = useState<ColorPickerOpenRequest | null>(null);
+
+  const handleOpenPluginCenter = useCallback(() => {
+    void navigate({ to: "/settings/plugins" });
+  }, [navigate]);
 
   const handleAppearanceChange = useCallback(
     (next: AppearanceConfig) => {
@@ -247,7 +261,7 @@ export function PrismuxAppearanceIntegration({
   const tabs: ReadonlyArray<SettingsSegmentedTabItem> = [
     {
       id: APPEARANCE_TAB_IDS.theme,
-      label: gt("Theme & colors"),
+      label: gt("Theme & motion"),
       hashAnchors: APPEARANCE_TAB_HASH_ANCHORS.theme,
       content: (
         <div id="prismux-appearance" className="flex flex-col gap-5">
@@ -261,26 +275,6 @@ export function PrismuxAppearanceIntegration({
             activeSlot={pickerReq?.slot ?? null}
             onOpenColorPicker={handleOpenColorPicker}
           />
-
-          <div id="thinking-indicator">
-            <MemoizedThinkingIndicatorCard
-              config={appearance}
-              onChange={handleAppearanceChange}
-              thinkingGifUrls={thinkingGifUrls}
-              defaultThinkingIconSrc={PRTS_NEURON_ICON_DATA_URL}
-              defaultThinkingStaticSrc={PRTS_NEURON_STATIC_DATA_URL}
-              onUploadThinkingGif={uploadThinkingGif}
-              onResetThinkingGif={resetThinkingGif}
-            />
-          </div>
-
-          <div id="reasoning-slider">
-            <MemoizedReasoningSliderCard config={appearance} onChange={handleAppearanceChange} />
-          </div>
-
-          <div id="seasonal-atmosphere">
-            <MemoizedSeasonalAtmosphereCard config={appearance} onChange={handleAppearanceChange} />
-          </div>
 
           <div id="boot-splash">
             <MemoizedBootSplashCard
@@ -296,7 +290,7 @@ export function PrismuxAppearanceIntegration({
     },
     {
       id: APPEARANCE_TAB_IDS.glass,
-      label: gt("Liquid glass & corners"),
+      label: gt("Glass & corners"),
       hashAnchors: APPEARANCE_TAB_HASH_ANCHORS.glass,
       content: (
         <div id="liquid-glass" className="flex flex-col gap-5">
@@ -334,6 +328,47 @@ export function PrismuxAppearanceIntegration({
           </div>
 
           <TypographySection onClearAppearanceFontOverride={handleClearAppearanceFontOverride} />
+        </div>
+      ),
+    },
+    {
+      id: APPEARANCE_TAB_IDS.extensions,
+      label: gt("Extensions", { $context: "appearance settings tab" }),
+      hashAnchors: APPEARANCE_TAB_HASH_ANCHORS.extensions,
+      content: (
+        <div
+          id="appearance-extensions"
+          data-pmx-appearance-extensions="1"
+          className="flex flex-col gap-5"
+        >
+          <div id="seasonal-atmosphere">
+            <MemoizedSeasonalAtmosphereCard
+              config={appearance}
+              onChange={handleAppearanceChange}
+              liveBridge={seasonalLiveBridge}
+            />
+          </div>
+
+          <MemoizedComposerMascotSettingsCard
+            id="composer-mascot"
+            onOpenPluginCenter={handleOpenPluginCenter}
+          />
+
+          <div id="thinking-indicator">
+            <MemoizedThinkingIndicatorCard
+              config={appearance}
+              onChange={handleAppearanceChange}
+              thinkingGifUrls={thinkingGifUrls}
+              defaultThinkingIconSrc={PRTS_NEURON_ICON_DATA_URL}
+              defaultThinkingStaticSrc={PRTS_NEURON_STATIC_DATA_URL}
+              onUploadThinkingGif={uploadThinkingGif}
+              onResetThinkingGif={resetThinkingGif}
+            />
+          </div>
+
+          <div id="reasoning-slider">
+            <MemoizedReasoningSliderCard config={appearance} onChange={handleAppearanceChange} />
+          </div>
         </div>
       ),
     },

@@ -709,5 +709,294 @@ describe("Daemon performance, caching, guardrails & WizTree StorageQuotaService"
       scopedProbeJson.providers.map((p) => p.providerId),
       ["codex"],
     );
+
+    // Owner GET / PUT / POST auto-cleanup routes
+    const autoCfgGet = await fetch(`${ready.httpUrl}/v1/system/storage/auto-cleanup`, { headers });
+    assert.equal(autoCfgGet.status, 200);
+    const autoCfgPut = await fetch(`${ready.httpUrl}/v1/system/storage/auto-cleanup`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        orphanAttachmentRetentionDays: 21,
+        archivedArtifactRetentionDays: 45,
+      }),
+    });
+    assert.equal(autoCfgPut.status, 200);
+    const autoCfgPutJson = (await autoCfgPut.json()) as {
+      ok: boolean;
+      config: { orphanAttachmentRetentionDays: number; archivedArtifactRetentionDays: number };
+    };
+    assert.equal(autoCfgPutJson.config.orphanAttachmentRetentionDays, 21);
+    assert.equal(autoCfgPutJson.config.archivedArtifactRetentionDays, 45);
+
+    const autoRunRes = await fetch(`${ready.httpUrl}/v1/system/storage/auto-cleanup/run`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(autoRunRes.status, 200);
+    const autoRunJson = (await autoRunRes.json()) as { ok: boolean; ranAt: string };
+    assert.equal(autoRunJson.ok, true);
+    assert.ok(autoRunJson.ranAt.length > 0);
+  });
+
+  test("StorageQuotaService tracks Prismux blind spots, 6-Agent safety redlines, Project assets, Surge deltas & Auto-Cleanup guardrails", async () => {
+    const sandbox = makeTempDir("pmx-storage-extended-");
+    const baseDir = join(sandbox, "prismux-base");
+    const fakeClaude = join(sandbox, "fake-claude");
+    const fakeAgyBrain = join(sandbox, "fake-agy-brain");
+    const fakePi = join(sandbox, "fake-pi");
+    const projectsParent = join(sandbox, "workspace");
+    const repoRoot = join(projectsParent, "demo-app");
+
+    // 1. Prismux C-drive previously blind-spotted directories
+    mkdirSync(join(baseDir, "caches"), { recursive: true });
+    mkdirSync(join(baseDir, "userdata", "wsl-server-tree"), { recursive: true });
+    mkdirSync(join(baseDir, "tools", "chrome-headless-shell"), { recursive: true });
+    mkdirSync(join(baseDir, "plugin-data", "qq"), { recursive: true });
+    mkdirSync(join(baseDir, "attachments"), { recursive: true });
+    mkdirSync(join(baseDir, "models", "reasoning-translate"), { recursive: true });
+    writeFileSync(join(baseDir, "caches", "http.bin"), Buffer.alloc(4096));
+    writeFileSync(join(baseDir, "userdata", "wsl-server-tree", "dist.js"), Buffer.alloc(3072));
+    writeFileSync(
+      join(baseDir, "tools", "chrome-headless-shell", "chrome.exe"),
+      Buffer.alloc(8192),
+    );
+    writeFileSync(join(baseDir, "plugin-data", "qq", "index.bin"), Buffer.alloc(2048));
+    writeFileSync(join(baseDir, "attachments", "img-1.png"), Buffer.alloc(5000));
+    writeFileSync(join(baseDir, "models", "reasoning-translate", "model.onnx"), Buffer.alloc(9000));
+
+    // 2. Agent directories with disposable, managed, and protected files
+    mkdirSync(join(fakeClaude, "debug"), { recursive: true });
+    mkdirSync(join(fakeClaude, "projects"), { recursive: true });
+    mkdirSync(join(fakeClaude, "skills", "my-skill"), { recursive: true });
+    writeFileSync(join(fakeClaude, "debug", "trace.log"), Buffer.alloc(6000));
+    writeFileSync(join(fakeClaude, "projects", "session.jsonl"), Buffer.alloc(7000));
+    writeFileSync(join(fakeClaude, "settings.json"), '{"theme":"dark"}');
+    writeFileSync(join(fakeClaude, "skills", "my-skill", "SKILL.md"), "# skill");
+
+    const nowMs = Date.parse("2026-12-17T12:00:00.000Z");
+    const activeBrainDir = join(fakeAgyBrain, "conv-active");
+    const oldBrainDir = join(fakeAgyBrain, "conv-old");
+    mkdirSync(join(activeBrainDir, ".system_generated", "logs"), { recursive: true });
+    mkdirSync(join(oldBrainDir, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(join(activeBrainDir, "plan.md"), Buffer.alloc(2000));
+    writeFileSync(join(activeBrainDir, ".system_generated", "logs", "t.jsonl"), Buffer.alloc(1500));
+    writeFileSync(join(oldBrainDir, "plan.md"), Buffer.alloc(3000));
+    const twoDaysAgo = new Date(nowMs - 48 * 60 * 60 * 1000);
+    utimesSync(oldBrainDir, twoDaysAgo, twoDaysAgo);
+
+    mkdirSync(join(fakePi, "agent", "sessions"), { recursive: true });
+    writeFileSync(join(fakePi, "agent", "sessions", "s1.jsonl"), Buffer.alloc(4000));
+    writeFileSync(join(fakePi, "agent", "auth.json"), '{"token":"secret"}');
+
+    // 3. Registered project with .prismux/worktrees, legacy .prismux-worktrees, .prismux/artifacts, .work
+    mkdirSync(join(repoRoot, ".work"), { recursive: true });
+    mkdirSync(join(projectsParent, ".prismux", "worktrees", "demo-app", "wt-clean"), {
+      recursive: true,
+    });
+    mkdirSync(join(projectsParent, ".prismux-worktrees", "demo-app", "wt-legacy"), {
+      recursive: true,
+    });
+    mkdirSync(join(projectsParent, ".prismux", "artifacts", "demo-app", "thread-archived"), {
+      recursive: true,
+    });
+    writeFileSync(join(repoRoot, ".work", "scratch.tmp"), Buffer.alloc(2500));
+    writeFileSync(
+      join(projectsParent, ".prismux", "worktrees", "demo-app", "wt-clean", "a.ts"),
+      Buffer.alloc(3500),
+    );
+    writeFileSync(
+      join(projectsParent, ".prismux-worktrees", "demo-app", "wt-legacy", "b.ts"),
+      Buffer.alloc(1800),
+    );
+    const archivedPlanPath = join(
+      projectsParent,
+      ".prismux",
+      "artifacts",
+      "demo-app",
+      "thread-archived",
+      "plan.md",
+    );
+    writeFileSync(archivedPlanPath, Buffer.alloc(2200));
+    const fortyDaysAgo = new Date(nowMs - 40 * 24 * 60 * 60 * 1000);
+    utimesSync(
+      join(projectsParent, ".prismux", "artifacts", "demo-app", "thread-archived"),
+      fortyDaysAgo,
+      fortyDaysAgo,
+    );
+
+    // Seed statev2.sqlite with registered project + archived thread
+    const stateDbPath = join(baseDir, "userdata", "statev2.sqlite");
+    const stateDb = new DatabaseSync(stateDbPath);
+    stateDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT);
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, archived_at TEXT, deleted_at TEXT, updated_at TEXT);
+    `);
+    stateDb
+      .prepare("INSERT INTO projection_projects VALUES (?, ?, ?, NULL)")
+      .run("proj-1", "demo-app", repoRoot);
+    stateDb
+      .prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, NULL, ?)")
+      .run("thread-archived", "proj-1", fortyDaysAgo.toISOString(), fortyDaysAgo.toISOString());
+    stateDb.close();
+
+    // Seed a prior-day snapshot to verify 7-day surge detection (>50 MiB growth simulated via large file or delta check)
+    writeFileSync(
+      join(baseDir, "userdata", "storage-snapshots.json"),
+      JSON.stringify([
+        {
+          date: "2026-12-15",
+          entries: { "local-tools": 0 },
+        },
+      ]),
+    );
+    // Make local-tools > 5 MiB so it crosses the "rising" threshold
+    writeFileSync(
+      join(baseDir, "tools", "chrome-headless-shell", "huge.pak"),
+      Buffer.alloc(6 * 1024 * 1024),
+    );
+
+    const svc = new StorageQuotaService({
+      dataDir: baseDir,
+      electronUserDataDir: join(sandbox, "no-electron"),
+      updaterLocalCacheDir: join(sandbox, "no-updater"),
+      tempCacheDirs: [],
+      legacyT3Dir: null,
+      agentHomes: {
+        claude: fakeClaude,
+        antigravity: fakeAgyBrain,
+        pi: fakePi,
+        dsh: null,
+        codex: null,
+        opencode: null,
+      },
+      now: () => nowMs,
+    });
+
+    const inv = await svc.getInventory({ refresh: true });
+    // Verify Prismux blind-spot fixes
+    assert.ok(inv.categories.some((c) => c.id === "wsl-cache" && c.tier === "disposable"));
+    assert.ok(inv.categories.some((c) => c.id === "local-tools" && c.cleanable));
+    assert.ok(inv.categories.some((c) => c.id === "plugin-data" && c.cleanable));
+    assert.ok(inv.categories.some((c) => c.id === "attachments" && c.cleanable));
+    assert.ok(inv.categories.some((c) => c.id === "local-models" && c.cleanable));
+
+    // Verify Surge Highlights detected the +6 MiB local-tools jump
+    assert.ok(
+      inv.surgingHighlights.some(
+        (h) => h.id === "local-tools" && h.delta7dBytes >= 6 * 1024 * 1024,
+      ),
+    );
+
+    // Verify 6-Agent tracker & hardcoded protected redlines
+    const claudeCat = inv.agentCategories.find((c) => c.id === "agent:claude");
+    assert.ok(claudeCat !== undefined);
+    const claudeDebug = claudeCat.children?.find((c) => c.name === "debug");
+    const claudeSettings = claudeCat.children?.find((c) => c.name === "settings.json");
+    const claudeSkills = claudeCat.children?.find((c) => c.name === "skills");
+    assert.equal(claudeDebug?.tier, "disposable");
+    assert.equal(claudeSettings?.tier, "protected");
+    assert.equal(claudeSettings?.cleanable, false);
+    assert.equal(claudeSkills?.tier, "protected");
+
+    const piCat = inv.agentCategories.find((c) => c.id === "agent:pi");
+    const piAuth = piCat?.children?.find((c) => c.name === "agent/auth.json");
+    const piSessions = piCat?.children?.find((c) => c.name === "agent/sessions");
+    assert.equal(piAuth?.tier, "protected");
+    assert.equal(piSessions?.tier, "managed");
+
+    const agyCat = inv.agentCategories.find((c) => c.id === "agent:antigravity");
+    const agyActive = agyCat?.children?.find((c) => c.name.includes("conv-active"));
+    const agyOld = agyCat?.children?.find((c) => c.name === "conv-old");
+    assert.equal(agyActive?.tier, "protected", "recent <6h Antigravity brain must be protected");
+    assert.equal(agyOld?.tier, "managed");
+
+    // Attempt to delete protected agent items -> MUST BE REFUSED!
+    const refuseAgent = await svc.clean({
+      targetIds: [claudeSettings!.id, piAuth!.id, agyActive!.id],
+    });
+    assert.ok(refuseAgent.errors.length >= 3);
+    assert.equal(existsSync(join(fakeClaude, "settings.json")), true);
+    assert.equal(existsSync(join(fakePi, "agent", "auth.json")), true);
+    assert.equal(existsSync(activeBrainDir), true);
+
+    // Cleaning disposable agent debug cache succeeds cleanly
+    const cleanDebug = await svc.clean({ targetIds: [claudeDebug!.id] });
+    assert.equal(cleanDebug.errors.length, 0);
+    assert.equal(existsSync(join(fakeClaude, "debug")), false);
+    assert.equal(existsSync(join(fakeClaude, "settings.json")), true);
+
+    // Verify Project assets tracker discovered worktrees, legacy worktrees, artifacts & .work
+    assert.equal(inv.projectCategories.length, 1);
+    const projCat = inv.projectCategories[0]!;
+    assert.equal(projCat.name, "demo-app");
+    assert.ok(projCat.children?.some((c) => c.name.includes(".prismux/worktrees")));
+    assert.ok(projCat.children?.some((c) => c.name.includes(".prismux-worktrees")));
+    assert.ok(projCat.children?.some((c) => c.name.includes(".prismux/artifacts")));
+    assert.ok(projCat.children?.some((c) => c.name.includes(".work")));
+
+    // Verify Auto-Cleanup prunes archived (>30d) Plan artifact folder safely!
+    const autoResult = await svc.runAutoCleanupNow();
+    assert.equal(autoResult.ok, true);
+    assert.ok(autoResult.actionsExecuted.includes("archived-artifacts-cleanup"));
+    assert.equal(
+      existsSync(join(projectsParent, ".prismux", "artifacts", "demo-app", "thread-archived")),
+      false,
+    );
+
+    // Verify session media (recordings/screenshots/device-files) managed cleanup & TTL while preserving Plans!
+    const activeThreadDir = join(
+      projectsParent,
+      ".prismux",
+      "artifacts",
+      "demo-app",
+      "thread-active",
+    );
+    mkdirSync(join(activeThreadDir, "plans"), { recursive: true });
+    mkdirSync(join(activeThreadDir, "recordings"), { recursive: true });
+    mkdirSync(join(activeThreadDir, "screenshots"), { recursive: true });
+    mkdirSync(join(activeThreadDir, "device-files"), { recursive: true });
+    const activePlanFile = join(activeThreadDir, "plans", "plan-1.implementation_plan.md");
+    const oldRecFile = join(activeThreadDir, "recordings", "device-old.mp4");
+    const freshRecFile = join(activeThreadDir, "recordings", "device-fresh.mp4");
+    const oldShotFile = join(activeThreadDir, "screenshots", "browser-old.png");
+    const pulledFile = join(activeThreadDir, "device-files", "trace.json");
+    writeFileSync(activePlanFile, "# Active Plan\nkeep me");
+    writeFileSync(oldRecFile, Buffer.alloc(4096));
+    writeFileSync(freshRecFile, Buffer.alloc(3072));
+    writeFileSync(oldShotFile, Buffer.alloc(2048));
+    writeFileSync(pulledFile, '{"ok":true}');
+    const twentyDaysAgo = new Date(nowMs - 20 * 24 * 60 * 60 * 1000);
+    utimesSync(oldRecFile, twentyDaysAgo, twentyDaysAgo);
+    utimesSync(oldShotFile, twentyDaysAgo, twentyDaysAgo);
+
+    const invWithMedia = await svc.getInventory({ refresh: true });
+    const projWithMedia = invWithMedia.projectCategories.find((c) => c.name === "demo-app");
+    const mediaGroup = projWithMedia?.children?.find(
+      (c) => c.cleanAction === "clean-session-media",
+    );
+    assert.ok(mediaGroup !== undefined, "project must expose dedicated clean-session-media node");
+    assert.ok(mediaGroup.bytes >= 4096 + 3072 + 2048);
+
+    // Auto-cleanup with default 14d sessionMediaRetentionDays removes old media only, preserves fresh media & Plan!
+    const mediaAutoRes = await svc.runAutoCleanupNow();
+    assert.ok(mediaAutoRes.actionsExecuted.includes("session-media-cleanup"));
+    assert.equal(existsSync(oldRecFile), false);
+    assert.equal(existsSync(oldShotFile), false);
+    assert.equal(existsSync(freshRecFile), true);
+    assert.equal(existsSync(activePlanFile), true);
+
+    // Explicit manual clean-session-media clears remaining recordings & pulled files while keeping Plan intact!
+    const manualMediaClean = await svc.clean({ actions: ["clean-session-media"] });
+    assert.equal(manualMediaClean.errors.length, 0);
+    assert.equal(existsSync(freshRecFile), false);
+    assert.equal(existsSync(pulledFile), false);
+    assert.equal(
+      existsSync(activePlanFile),
+      true,
+      "Plans must never be deleted by clean-session-media",
+    );
   });
 });

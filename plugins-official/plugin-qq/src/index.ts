@@ -1245,7 +1245,7 @@ export class QqPluginRuntime {
     if (!options?.initialConfig?.wsUrl && isLikelyEphemeralLoopbackWsUrl(this.config.wsUrl)) {
       const settings = this.controller.getSettings();
       const healedPort =
-        settings.activeMode === "wsl-linux"
+        settings.activeMode === "wsl-linux" || settings.activeMode === "linux-native"
           ? settings.wslWsPort
           : settings.activeMode === "win-isolated"
             ? settings.winIsolatedWsPort
