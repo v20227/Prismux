@@ -83,11 +83,11 @@ describe("DeviceBootstrapService helpers", () => {
     const prevFfmpeg = process.env.SERVE_EMU_FFMPEG;
     const prevPath = process.env.PATH;
     try {
-      applyProcessAndroidEnvironment("D:\\TestSdk", null, "D:\\Tools\\ffmpeg.exe");
+      applyProcessAndroidEnvironment("D:\\TestSdk", null, "D:\\Tools\\ffmpeg.exe", "win32");
       expect(process.env.ANDROID_HOME).toBe("D:\\TestSdk");
       expect(process.env.ANDROID_SDK_ROOT).toBe("D:\\TestSdk");
       expect(process.env.SERVE_EMU_FFMPEG).toBe("D:\\Tools\\ffmpeg.exe");
-      expect(process.env.PATH).toContain(NodePath.join("D:\\TestSdk", "platform-tools"));
+      expect(process.env.PATH).toContain(NodePath.win32.join("D:\\TestSdk", "platform-tools"));
     } finally {
       if (prevHome === undefined) delete process.env.ANDROID_HOME;
       else process.env.ANDROID_HOME = prevHome;

@@ -628,6 +628,11 @@ it.layer(
         ]);
         assert.deepStrictEqual(status.slashCommands.slice(1), [
           {
+            name: "review",
+            description: "Review local changes, a branch diff, a commit, or custom instructions",
+            input: { hint: "[--base <branch> | --commit <sha> | <instructions>]" },
+          },
+          {
             name: "goal",
             description: "Set a goal Codex keeps working toward until it is done",
             input: { hint: "Objective, or pause, resume, clear" },

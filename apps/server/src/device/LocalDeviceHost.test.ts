@@ -592,7 +592,7 @@ describe("Android SDK availability", () => {
       expect(reason).toContain("older, unsupported version");
       expect(reason).toContain(root);
       expect(reason).toContain(
-        "Install Android SDK Command-line Tools (latest) in Android Studio's SDK Manager under SDK Tools.",
+        "Install Android SDK Command-line Tools (latest) in Android Studio's SDK Manager under SDK Tools, or run one-click setup in Prismux.",
       );
     }),
   );

@@ -334,20 +334,21 @@ export function applyProcessAndroidEnvironment(
 ): void {
   const isWin = platform === "win32";
   const sep = isWin ? ";" : ":";
+  const pathOps = isWin ? NodePath.win32 : NodePath.posix;
   process.env.ANDROID_HOME = sdkRoot;
   process.env.ANDROID_SDK_ROOT = sdkRoot;
   const extraDirs = [
-    NodePath.join(sdkRoot, "platform-tools"),
-    NodePath.join(sdkRoot, "emulator"),
-    NodePath.join(sdkRoot, "cmdline-tools", "latest", "bin"),
+    pathOps.join(sdkRoot, "platform-tools"),
+    pathOps.join(sdkRoot, "emulator"),
+    pathOps.join(sdkRoot, "cmdline-tools", "latest", "bin"),
   ];
   if (javaHome) {
     process.env.JAVA_HOME = javaHome;
-    extraDirs.push(NodePath.join(javaHome, "bin"));
+    extraDirs.push(pathOps.join(javaHome, "bin"));
   }
-  if (ffmpegBinary && NodePath.isAbsolute(ffmpegBinary)) {
+  if (ffmpegBinary && pathOps.isAbsolute(ffmpegBinary)) {
     process.env.SERVE_EMU_FFMPEG = ffmpegBinary;
-    extraDirs.push(NodePath.dirname(ffmpegBinary));
+    extraDirs.push(pathOps.dirname(ffmpegBinary));
   }
   const currentPath = process.env.PATH ?? process.env.Path ?? "";
   const existingParts = currentPath.split(sep).filter(Boolean);
