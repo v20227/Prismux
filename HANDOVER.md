@@ -4,15 +4,15 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 
 ## 1. 项目与仓库地图
 
-| 项             | 位置/状态                                                                                                                            |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `9966b7050` = v0.6.0-rc.3（仅 Windows 发布，macOS 通道预留未发布）            |
-| Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                     |
-| 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                          |
-| 当前分支       | `local/dev-accumulated`，领先上游 **100**、落后 **0**（已合上游至 v0.6.0-rc.3），工作区干净                                          |
-| 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                            |
-| DMG 备份       | `~/Downloads/Prismux-0.6.0-rc.2-mac-arm64.dmg`（219 MB，SHA-256 `3c679cce072a57b1d908c1b2b1a8373426c0909ef4994764ae4ada18775914b5`） |
-| 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                                    |
+| 项             | 位置/状态                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `761644068` = v1.0.4（正式版，官方同步发 Win/macOS/Linux 包）            |
+| Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                |
+| 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                     |
+| 当前分支       | `local/dev-accumulated`，领先上游 **105**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
+| 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                       |
+| DMG 备份       | `~/Downloads/Prismux-1.0.4-mac-arm64.dmg`（221 MB，SHA-256 `633df0bbaf505156049dba84f3d426ddb4b6c3090911617b68bbbc8c7354d4ac`） |
+| 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                               |
 
 ## 2. 硬约束（接手前必读）
 
@@ -120,19 +120,51 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
   orchestration-v2 147 文件 3316 过 / 3 跳过 / 0 败；daemon 291 项（282 过 / 0 败 / 9 跳）。
 - 注：0.6.0-rc.3 的 DMG 尚未重打；下次需要时 `pnpm build:desktop && pnpm dist:desktop:dmg` 并替换 Downloads 旧包。
 
+### 3.3 合并上游 v1.0.4（2026-12-19）
+
+- 上游从 v0.6.0-RC.3 跳至正式版 v1.0.4（69 个提交、537 文件，含设备模拟器全链路、
+  Plan 模式与斜杠命令、双通道更新、Worktree 池；官方首次同步发 macOS `.dmg`）。
+  上游已合入我们的 PR #42（`eaac5440e`），Mac 三修复不再重复。
+- 试合并（`git merge-tree`）显示 27 个重叠文件里只有 5 个冲突：
+  desktop prismux.ts/测试取上游超集版；`updater.ts` 保留我们
+  `pluginAutoUpgradeEnabled: false`（上游 v1 默认 true，与零冷启动外联红线冲突）
+  并入其双通道机器；`ClaudeAdapterV2.test.ts` 保留拆分版并把上游 +9 行
+  contextUsage 断言搬进 `wake-usage` 分片；`provider-acp/adapter.ts` 把上游
+  `providerRequestKind` 新签名移植进 `AcpToolProjection.ts`（调用点已自动合并）。
+  其余重叠文件婚合干净，试合并树已核对双方关键标记共存。
+- 上游 v1.0.4 自身的 server 类型检查有 25 个错误（其 CI 不跑 server tsgo，
+  已用纯上游工作树验证同为红色）：本次全部修到 0（Orchestrator 的
+  ContextHandoffService 引用/两处 Pick checkpoints、Claude interactionMode、
+  Codex startTurn 包装、RpcInstrumentation 补 device.manage、
+  settledOverride "open"→"active" 更名对齐、DeviceControlState 死条件、
+  DeviceFullControl 的 tryPromise/try 改写、AndroidAvdManager 定时器说明、
+  DeviceService 两处 Effect.fn），单跑验证无行为变化。
+- 合并后 orch 目录 5 个失败全部定位（纯上游同样复现）：Antigravity Plan
+  policyMode 无守卫 setMode 致开会话失败（已按同函数容错模式修生产代码，
+  并顺带修 close 时 releaseLaunchers 被门控的真 bug）；`/compact ` 前缀语义
+  与 handoff 预算 16k→32k 是上游有意变更（更测试期望）；ACP replay notes
+  期望缺 Plan artifact 后缀（在 ReplayRuntimeInstructions 对 acpRegistry
+  驱动追加 `<any>` 前缀容忍）。全量另有 4 处上游不一致（ffmpeg 平台路径、
+  SDK 文案标点、MCP 工具清单预算 46382→57412、Codex review 斜杠命令）已一并修复。
+- 门禁/指标（合并后最终态）：server/daemon/web/provider-acp `effect-tsgo` 0 error；
+  守卫 83/83；daemon 294 项（285 过 / 0 败 / 9 跳）；orchestration-v2 3326 过 / 3 跳过 / 0 败；
+  全量子集 572 文件 9262 过 / 1 负载偶发（见 §4）。DMG 为本地未签名构建
+  `Prismux-1.0.4-mac-arm64.dmg`（221 MB，SHA 见 §1），已安装实机验证
+  （热启动 3.26s 到 3773 就绪、响应 200、argv 无令牌），Downloads 只留当前版。
+
 ## 4. 验证证据（macOS arm64 本机实测）
 
-| 项                             | 结果                                                                                                                                                                                                                           |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| server 子集（CI 同款，1 排除） | 受控双跑（无并发，2026-12-15）：**9214 过 / 30 跳过 / 0 败** 两次一致，318.4s / 382.5s，中位 350.4s。对照：parallel1 287.4s、parallel3 293.4s（521 文件）；拆分后 563 文件，每文件固定开销增加 + 机器方差导致墙钟上升约 17–22% |
-| 入禁文件数                     | 521（总 522，仅排除 1 个，见第 5 节）                                                                                                                                                                                          |
-| 类型检查                       | server、provider-acp 均 0 error / 0 warning                                                                                                                                                                                    |
-| 测试并行与拆分                 | 7 个巨型测试文件拆为 38 个文件（Claude wake/ProviderSwitch/GitVcsDriverCore/GitManager/ClaudeReplay/RemoteDelegation/storageCleanup），逐文件计数与拆分前一致（提交 `7cd17d93a` 起）                                           |
-| CI 分片                        | `macos-server-tests` 三分片矩阵（`WeightedShardSequencer` + 实测权重 363 条）；本地分片验证精确不重不漏                                                                                                                        |
-| 0.6.0 整机基线                 | 冷启动到 3773 就绪：首次安装 6.14s（冷缓存）、热启动 3.22s；空闲 RSS ~473MB（稳态，启动瞬时峰值 ~1.17GB）、空闲 CPU 单核口径 ~4.4%；DMG SHA 见 §1                                                                              |
-| 守卫 `pnpm test:scripts`       | 82/82                                                                                                                                                                                                                          |
-| provider-acp 全包              | 116/116                                                                                                                                                                                                                        |
-| DMG 实机                       | 已安装启动：Electron + server（3773 返回 200）+ daemon + resource-monitor，daemon argv 无令牌；SHA 见第 1 节                                                                                                                   |
+| 项                             | 结果                                                                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| server 子集（CI 同款，1 排除） | v1.0.4 合并后全量并行（572 文件，9314 用例）：9253 过 / 4 上游不一致失败 → 修复后复跑 **9262 过 / 1 负载偶发（serverSettings symlink，单跑 82/82×2）/ 0 其余失败**，303.1s           |
+| 入禁文件数                     | 521（总 522，仅排除 1 个，见第 5 节）                                                                                                                                                |
+| 类型检查                       | server、provider-acp 均 0 error / 0 warning                                                                                                                                          |
+| 测试并行与拆分                 | 7 个巨型测试文件拆为 38 个文件（Claude wake/ProviderSwitch/GitVcsDriverCore/GitManager/ClaudeReplay/RemoteDelegation/storageCleanup），逐文件计数与拆分前一致（提交 `7cd17d93a` 起） |
+| CI 分片                        | `macos-server-tests` 三分片矩阵（`WeightedShardSequencer` + 实测权重 363 条）；本地分片验证精确不重不漏                                                                              |
+| 0.6.0 整机基线                 | 冷启动到 3773 就绪：首次安装 6.14s（冷缓存）、热启动 3.22s；空闲 RSS ~473MB（稳态，启动瞬时峰值 ~1.17GB）、空闲 CPU 单核口径 ~4.4%；DMG SHA 见 §1                                    |
+| 守卫 `pnpm test:scripts`       | 82/82                                                                                                                                                                                |
+| provider-acp 全包              | 116/116                                                                                                                                                                              |
+| DMG 实机                       | 已安装启动：Electron + server（3773 返回 200）+ daemon + resource-monitor，daemon argv 无令牌；SHA 见第 1 节                                                                         |
 
 常用验证命令（在 `~/Prismux-dev` 下）：
 
