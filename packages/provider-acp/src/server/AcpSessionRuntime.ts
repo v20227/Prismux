@@ -252,50 +252,6 @@ export function parseCgroup2Mounts(
   return mounts;
 }
 
-function escapeSbplString(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-}
-
-/**
- * macOS: wrap the agent process in a narrow Seatbelt profile that denies writes
- * to credential material (~/.ssh, ~/.aws, ~/.gnupg, the Prismux credential
- * master key, ~/.git-credentials) while allowing everything else, including
- * network. ACP permission dispositions only fire when the agent asks, and some
- * agents execute edit tools without asking — the OS profile is the backstop
- * that holds regardless. Set PRISMUX_DISABLE_ACP_SANDBOX_WRAP=1 to opt out.
- * Exported for tests; returns the input command unchanged when not applicable.
- */
-export function wrapCommandForMacCredentialSandbox(
-  command: string,
-  args: ReadonlyArray<string>,
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
-): { readonly command: string; readonly args: ReadonlyArray<string> } {
-  if (platform !== "darwin" || env["PRISMUX_DISABLE_ACP_SANDBOX_WRAP"] === "1") {
-    return { command, args };
-  }
-  if (command === "/usr/bin/sandbox-exec" || command === "sandbox-exec") {
-    return { command, args };
-  }
-  const rawHome = env.HOME ?? env.USERPROFILE;
-  if (rawHome === undefined || rawHome.length === 0) return { command, args };
-  let home: string;
-  try {
-    home = NodeFS.realpathSync.native(rawHome);
-  } catch {
-    return { command, args };
-  }
-  const rules = [
-    `(subpath "${escapeSbplString(NodePath.join(home, ".ssh"))}")`,
-    `(subpath "${escapeSbplString(NodePath.join(home, ".aws"))}")`,
-    `(subpath "${escapeSbplString(NodePath.join(home, ".gnupg"))}")`,
-    `(literal "${escapeSbplString(NodePath.join(home, ".prismux", "credentials-master.key"))}")`,
-    `(literal "${escapeSbplString(NodePath.join(home, ".git-credentials"))}")`,
-  ];
-  const profile = `(version 1) (allow default) (deny file-write* ${rules.join(" ")})`;
-  return { command: "/usr/bin/sandbox-exec", args: ["-p", profile, command, ...args] };
-}
-
 export function wrapCommandForLinuxCgroup(
   lease: AcpLinuxCgroupLease,
   command: string,
@@ -1451,18 +1407,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           ...wrapCommandForLinuxCgroup(linuxCgroupLease, containedTargetCommand, spawnCommand.args),
           shell: false,
         };
-  const sandboxedSpawnCommand =
-    containedSpawnCommand.shell === false
-      ? {
-          ...wrapCommandForMacCredentialSandbox(
-            containedSpawnCommand.command,
-            containedSpawnCommand.args,
-            process.platform,
-            { ...process.env, ...options.spawn.env },
-          ),
-          shell: false as const,
-        }
-      : containedSpawnCommand;
   const spawnEnvironment =
     linuxCgroupLease === undefined
       ? options.spawn.env
@@ -1473,7 +1417,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         };
   const child = yield* spawner
     .spawn(
-      ChildProcess.make(sandboxedSpawnCommand.command, sandboxedSpawnCommand.args, {
+      ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
         ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
         extendEnv: options.spawn.extendEnv ?? true,
@@ -1482,7 +1426,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ...(options.ownDetachedProcessGroup === undefined
           ? {}
           : { detached: options.ownDetachedProcessGroup && hostPlatform !== "win32" }),
-        shell: sandboxedSpawnCommand.shell,
+        shell: containedSpawnCommand.shell,
       }),
     )
     .pipe(

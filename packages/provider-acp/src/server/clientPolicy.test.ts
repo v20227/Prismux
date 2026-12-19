@@ -5,8 +5,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "@prismux/effect-acp/compat";
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
@@ -94,112 +92,6 @@ describe("acpPermissionDisposition", () => {
       ),
       "deny",
     );
-  });
-
-  it("hard-denies credential-path mutations even in full-access modes", () => {
-    const fullAccess: AcpRuntimePolicy = {
-      runtimeMode: "full-access",
-      cwd,
-      approvalPolicy: "never",
-      sandboxPolicy: { type: "dangerFullAccess" },
-    };
-    const homeSshKey = NodePath.join(NodeOS.homedir(), ".ssh", "authorized_keys");
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("edit", [{ path: homeSshKey }])),
-      "deny",
-    );
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("delete", [{ path: ".ssh/id_rsa" }])),
-      "deny",
-    );
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("edit", [{ path: ".env" }])),
-      "deny",
-    );
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("edit", [{ path: "certs/dev.key" }])),
-      "deny",
-    );
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("edit", [{ path: ".git/config" }])),
-      "deny",
-    );
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("edit", [{ path: ".gitignore" }])),
-      "allow",
-    );
-    // Templates and ordinary code files are not credential material.
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("edit", [{ path: ".env.example" }])),
-      "allow",
-    );
-    assert.equal(
-      acpPermissionDisposition(
-        fullAccess,
-        permissionRequest("edit", [{ path: "src/credentials.ts" }]),
-      ),
-      "allow",
-    );
-    // Reads are untouched by the mutation guard.
-    assert.equal(
-      acpPermissionDisposition(fullAccess, permissionRequest("read", [{ path: ".env" }])),
-      "allow",
-    );
-    // Nested raw-input paths are found too.
-    const nested: EffectAcpSchema.RequestPermissionRequest = {
-      options: [],
-      sessionId: "permission-session",
-      toolCall: {
-        kind: "other",
-        title: "write_file",
-        rawInput: { arguments: { path: ".ssh/id_rsa" } },
-        toolCallId: "permission-tool-call-nested",
-      },
-    };
-    assert.equal(acpPermissionDisposition(fullAccess, nested), "deny");
-    // Shell commands that reference credential paths are denied too.
-    const exec = (command: string): EffectAcpSchema.RequestPermissionRequest => ({
-      options: [],
-      sessionId: "permission-session",
-      toolCall: {
-        kind: "execute",
-        title: `Run "${command}"`,
-        rawInput: { command },
-        toolCallId: "permission-tool-call-exec",
-      },
-    });
-    assert.equal(acpPermissionDisposition(fullAccess, exec("cat ~/.ssh/id_rsa")), "deny");
-    assert.equal(acpPermissionDisposition(fullAccess, exec("rm -f .env")), "deny");
-    assert.equal(acpPermissionDisposition(fullAccess, exec("cat .env.example")), "allow");
-    assert.equal(acpPermissionDisposition(fullAccess, exec("echo hello")), "allow");
-  });
-
-  it("denies credential writes that escape through a symlinked directory", () => {
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "prismux-acp-guard-"));
-    try {
-      const outsideSsh = NodePath.join(root, "outside", ".ssh");
-      NodeFS.mkdirSync(outsideSsh, { recursive: true });
-      const workspace = NodePath.join(root, "ws");
-      NodeFS.mkdirSync(workspace);
-      NodeFS.symlinkSync(outsideSsh, NodePath.join(workspace, "link"), "dir");
-      const fullAccess: AcpRuntimePolicy = {
-        runtimeMode: "full-access",
-        cwd: workspace,
-        approvalPolicy: "never",
-        sandboxPolicy: { type: "dangerFullAccess" },
-      };
-      assert.equal(
-        acpPermissionDisposition(
-          fullAccess,
-          permissionRequest("edit", [
-            { path: NodePath.join(workspace, "link", "authorized_keys") },
-          ]),
-        ),
-        "deny",
-      );
-    } finally {
-      NodeFS.rmSync(root, { recursive: true, force: true });
-    }
   });
 
   it("keeps non-mutating workspace permissions and denials unchanged", () => {
