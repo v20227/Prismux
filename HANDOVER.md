@@ -1,6 +1,6 @@
 # Prismux 本地开发交接文档
 
-_更新：2026-12-14（macOS arm64 本机实测口径）_
+_更新：2026-12-20（macOS arm64 本机实测口径）_
 
 ## 1. 项目与仓库地图
 
@@ -9,10 +9,11 @@ _更新：2026-12-14（macOS arm64 本机实测口径）_
 | 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `761644068` = v1.0.4（正式版，官方同步发 Win/macOS/Linux 包）            |
 | Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                |
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                     |
-| 当前分支       | `local/dev-accumulated`，领先上游 **105**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
+| 当前分支       | `local/dev-accumulated`，领先上游 **110**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                       |
 | DMG 备份       | `~/Downloads/Prismux-1.0.4-mac-arm64.dmg`（221 MB，SHA-256 `633df0bbaf505156049dba84f3d426ddb4b6c3090911617b68bbbc8c7354d4ac`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                               |
+| 本地差异清洗   | `docs/audits/local-cleaning-2026-12-20.md`（274 文件六类清单：全为有意工作，无可还原残留；含 5 文件格式漂移说明）               |
 
 ## 2. 硬约束（接手前必读）
 
