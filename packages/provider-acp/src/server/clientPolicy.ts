@@ -335,6 +335,147 @@ const PLAN_ARTIFACT_BRAIN_FILE_RE =
   /[\\/]\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/](?:implementation_plan|walkthrough)\.md$/i;
 const PLAN_ARTIFACT_MANAGED_FILE_RE = /\.md$/i;
 
+// Hard-deny mutating operations that target credential material, whatever the
+// runtime mode says. This mirrors the daemon PreToolUse credential guard for
+// ACP-driven sessions, whose tool calls never pass through the daemon hook bus:
+// a full-access approval must never be able to rewrite ~/.ssh, an .env file, or
+// a private key that happens to sit inside the workspace.
+const PROTECTED_CREDENTIAL_BASENAMES = new Set([
+  ".git-credentials",
+  ".npmrc",
+  ".pypirc",
+  "credentials-master.key",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
+  "id_rsa",
+]);
+
+const PROTECTED_CREDENTIAL_EXTENSIONS = [".pem", ".key", ".pfx", ".p12"];
+
+const PROTECTED_PATH_KEYS = new Set([
+  "path",
+  "file_path",
+  "filepath",
+  "file",
+  "filename",
+  "target",
+  "target_file",
+  "targetfile",
+  "dir",
+  "directory",
+  "cwd",
+  "workdir",
+]);
+
+function isProtectedCredentialBasename(basename: string): boolean {
+  const lower = basename.toLowerCase();
+  if (lower === ".env") return true;
+  if (
+    lower.startsWith(".env.") &&
+    lower !== ".env.example" &&
+    lower !== ".env.sample" &&
+    lower !== ".env.template"
+  ) {
+    return true;
+  }
+  if (PROTECTED_CREDENTIAL_BASENAMES.has(lower)) return true;
+  return PROTECTED_CREDENTIAL_EXTENSIONS.some((extension) => lower.endsWith(extension));
+}
+
+function hasProtectedCredentialSegment(absolutePath: string): boolean {
+  const segments = absolutePath.replaceAll("\\", "/").split("/").filter(Boolean);
+  // .git internals are denied for the same reason credential paths are: agents
+  // must never rewrite repository metadata directly instead of using git itself.
+  if (
+    segments.some((segment) => segment.toLowerCase() === ".ssh" || segment.toLowerCase() === ".git")
+  ) {
+    return true;
+  }
+  return isProtectedCredentialBasename(segments.at(-1) ?? "");
+}
+
+function expandHomePrefix(path: string): string {
+  if (path !== "~" && !path.startsWith("~/") && !path.startsWith("~\\")) return path;
+  const home = process.env.HOME ?? process.env.USERPROFILE;
+  if (home === undefined || home.length === 0) return path;
+  return path === "~" ? home : `${home}${path.slice(1)}`;
+}
+
+function isProtectedCredentialTarget(rawPath: string, cwd: string | null): boolean {
+  const resolved = resolveAcpPermissionPath(expandHomePrefix(rawPath.trim()), cwd);
+  if (resolved === undefined) return false;
+  const candidates = [NodePath.resolve(resolved)];
+  const canonical = acpCanonicalPathForContainment(resolved);
+  if (canonical !== undefined) candidates.push(canonical);
+  return candidates.some(hasProtectedCredentialSegment);
+}
+
+/** Bounded recursive collection of path-valued keys from a tool call's raw input. */
+function collectProtectedCheckPaths(value: unknown, out: string[], depth: number): void {
+  if (out.length >= 64 || depth > 4) return;
+  if (Array.isArray(value)) {
+    for (const item of value.slice(0, 32)) collectProtectedCheckPaths(item, out, depth + 1);
+    return;
+  }
+  const record = unknownRecord(value);
+  if (record === undefined) return;
+  for (const [key, item] of Object.entries(record)) {
+    if (
+      PROTECTED_PATH_KEYS.has(key.toLowerCase()) &&
+      typeof item === "string" &&
+      item.trim().length > 0
+    ) {
+      const trimmed = item.trim();
+      if (!out.includes(trimmed)) out.push(trimmed);
+    } else if (item !== null && typeof item === "object") {
+      collectProtectedCheckPaths(item, out, depth + 1);
+    }
+  }
+}
+
+function operationTargetsProtectedCredential(
+  runtimePolicy: AcpRuntimePolicy,
+  operation: AcpPolicyOperation,
+): boolean {
+  const toolKind = operation.kind ?? "other";
+  const classified = classifyToolOperationCapability({
+    kind: operation.kind,
+    title: operation.title,
+    rawInput: operation.rawInput,
+  });
+  const mutating =
+    isAcpMutationKind(toolKind) ||
+    (!isAcpReadKind(toolKind) && classified.capability !== "read_observe");
+  if (!mutating) return false;
+
+  const cwd =
+    typeof runtimePolicy.cwd === "string" && runtimePolicy.cwd.trim().length > 0
+      ? (resolveAcpPermissionPath(runtimePolicy.cwd, process.cwd()) ?? null)
+      : null;
+  const paths = extractOperationTargetPaths(operation);
+  collectProtectedCheckPaths(operation.rawInput, paths, 0);
+  if (toolKind === "execute") {
+    const commandLine = extractOperationCommandLine(operation);
+    if (commandLine !== null) {
+      for (const token of commandLine.split(/[\s"'`;&|()<>]+/)) {
+        const trimmed = token.trim();
+        if (trimmed.length === 0) continue;
+        const basename = trimmed.split(/[\\/]/).at(-1) ?? trimmed;
+        if (
+          trimmed.includes("/") ||
+          trimmed.includes("\\") ||
+          isProtectedCredentialBasename(basename) ||
+          basename.toLowerCase().startsWith(".env")
+        ) {
+          if (!paths.includes(trimmed)) paths.push(trimmed);
+        }
+      }
+    }
+  }
+  return paths.some((path) => isProtectedCredentialTarget(path, cwd));
+}
+
 function extractOperationTargetPaths(operation: AcpPolicyOperation): string[] {
   const paths: string[] = [];
   if (Array.isArray(operation.locations)) {
@@ -465,12 +606,18 @@ export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
-  const base = acpOperationDisposition(runtimePolicy, {
+  const operation: AcpPolicyOperation = {
     kind: request.toolCall.kind,
     locations: request.toolCall.locations,
     title: request.toolCall.title,
     rawInput: request.toolCall.rawInput,
-  });
+  };
+  const base = acpOperationDisposition(runtimePolicy, operation);
+  // Credential targets are denied before any mode-based allowance (including
+  // chief-workspace full-access) can turn the request into an approval prompt.
+  if (base !== "deny" && operationTargetsProtectedCredential(runtimePolicy, operation)) {
+    return "deny";
+  }
   // Chief Secretary Dedicated Mode: Chief Workspace runs with full-access open for smooth
   // autonomy, EXCEPT genuinely catastrophic / extreme high-risk operations which pause for
   // desktop + QQ private chat approval.
