@@ -200,12 +200,13 @@ pnpm build:desktop && pnpm dist:desktop:dmg                    # DMG 构建（�
 | —       | apps/web（777 文件）未入 CI                 | 已知缺口                                                                                                                                                                                                                               |
 | —       | `pnpm i18n:check` 基线红                    | desktop `sv.json` 缺键，与本轮改动无关，待单独清理                                                                                                                                                                                     |
 
-已知偶发（全量负载下）：`selfUpdate` 清理竞态（ENOTEMPTY）、`PeerLinks` 连接竞态、`ProviderSwitch` 完成时序、`serverSettings` symlink 监听重载（全量 10 并发下 120s 超时，单跑 82/82）——定向与干净复跑均绿；**被中断的全量运行会在共享 tmpdir 留下残留 task folder，复跑前先清理** `/private/var/folders/p5/tmgtznnd3zsfymkwp8b875zh0000gn/T/.prismux-worktrees`。并行首跑（subset-parallel1）9214 过 / 30 跳过 / 0 败，串行基线的 WSL 两例未复现。
+已知偶发（全量负载下）：`selfUpdate` 清理竞态（ENOTEMPTY）、`PeerLinks` 连接竞态、`ProviderSwitch` 完成时序、`serverSettings` symlink 监听重载（全量 10 并发下 120s 超时，单跑 82/82）——定向与干净复跑均绿；**被中断的全量运行会在共享 tmpdir 留下残留 task folder，复跑前先清理** `$TMPDIR/.prismux-worktrees`。并行首跑（subset-parallel1）9214 过 / 30 跳过 / 0 败，串行基线的 WSL 两例未复现。
 
 ## 6. 本机环境备忘
 
-- `agy` CLI 已装好：`~/.gemini/bin/agy`（v1.5.30）+ `~/.local/bin/agy` 符号链接（Prismux 服务 PATH 含 `~/.local/bin`、不含 `~/.gemini/bin`，靠符号链接被检测到）。若 Prismux 里仍显示未安装，重启 app 刷新环境缓存，或在供应商设置填自定义路径 `/Users/mima0000/.gemini/bin/agy`。
+- `agy` CLI 已装好：`~/.gemini/bin/agy`（v1.5.30）+ `~/.local/bin/agy` 符号链接（Prismux 服务 PATH 含 `~/.local/bin`、不含 `~/.gemini/bin`，靠符号链接被检测到）。若 Prismux 里仍显示未安装，重启 app 刷新环境缓存，或在供应商设置填自定义路径 `~/.gemini/bin/agy`。
 - Playwright 浏览器已装（chromium headless shell 1248，与 playwright-core 1.64.1 匹配），CI 作业已加安装步骤。
+- 仓库脱敏（公开 fork）：除本文档曾出现过的本机用户名路径（已改为 `~` 相对写法）外，无真实凭据入库——扫描命中均为测试夹具假值（假 API Key/令牌串、合成密码）；另有两处上游遗留的测试私钥夹具（`apps/server/src/peer/fixtures/localhost-key.pem` 与 `outboundHttp.test.ts` 内联 TEST_KEY），仅供本地回环 TLS 测试、非生产身份，勿用于真实用途。
 - 本机 tmpdir 有 `/var → /private/var` 符号链接，路径比较类测试已按 canonical 口径修复；新写路径比较时注意两边同口径。
 - 残留孤儿进程：被中途停掉的子集运行可能留下 `acp-mock-agent` 等子进程，接手时先 `ps` 检查清理。
 
@@ -223,11 +224,11 @@ pnpm build:desktop && pnpm dist:desktop:dmg                    # DMG 构建（�
 ```bash
 cd ~/Prismux-dev
 git status --short                 # 应干净
-git rev-list --left-right --count HEAD...origin/main   # 期望 46  0（ fetch 后）
+git rev-list --left-right --count HEAD...origin/main   # 期望落后 0（领先数以 fetch 后为准）
 git fetch origin main              # 确认上游主线无新提交再继续
-cat /private/var/folders/p5/tmgtznnd3zsfymkwp8b875zh0000gn/T/opencode/server-ci-excludes.txt  # 应为 1 行
+grep -A3 'EXCLUDES=(' .github/workflows/pr-ci.yml  # 应为 1 行排除项
 export PATH="$PWD/node_modules/.bin:$PATH" VP_GIT_HOOKS=0
-pnpm test:scripts                  # 82/82
+pnpm test:scripts                  # 83/83
 ```
 
 与上游对齐口径：上游只有 `main`（当前基线）、`feat/ui-apple-motion-glass`（PR #38 已关闭的陈旧分叉分支）、`fix/google-ultra-compliance`（PR #40 已合并的陈旧分支）；不要把这两条分叉 500+ 提交的旧分支拉入本地主线。
