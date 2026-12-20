@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import process from "node:process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { writeJsonAtomic } from "../utils/atomicWrite.js";
 import {
   isDispatchCallerKind,

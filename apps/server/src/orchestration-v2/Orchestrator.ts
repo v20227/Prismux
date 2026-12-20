@@ -43,10 +43,8 @@ import {
   type OrchestrationV2ServerCommand,
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
-  type PullRequestWatchUntil,
   type OrchestrationV2AppThread,
   type OrchestrationV2ContextHandoff,
-  type OrchestrationV2ContextSourcePoint,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ContextTransferResolution,
   type OrchestrationV2ConversationMessage,
@@ -71,7 +69,6 @@ import {
   repositoryRewindCheckpoint,
   parseGoalCommand,
   primaryWorkspaceId,
-  orchestrationV2RunWorkStartedAt,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderInteractionMode,
@@ -91,8 +88,7 @@ import * as KeyedLock from "@prismux/core-shared/KeyedLock";
 import { modelSelectionsEqual } from "@prismux/core-shared/model";
 import { expandAssistantCitationsForProvider } from "@prismux/core-shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
-import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
-import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
+import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { countActiveSubagentTasks, evaluateSubagentSpawnGate } from "./SubagentSpawnGate.ts";
@@ -263,11 +259,9 @@ import {
 } from "./OrchestratorCommands.ts";
 import {
   contextSourcePointForRun,
-  conversationProviderThread,
   dispatchProviderThread,
   hasRunningDelegatedTasks,
   isHandoffSourceRun,
-  latestStableRun,
   providerThreadForRun,
   providerThreadPredatesBoundary,
   providerTurnForRun,

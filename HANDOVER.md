@@ -9,7 +9,7 @@ _更新：2026-12-20（macOS arm64 本机实测口径）_
 | 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `761644068` = v1.0.4（正式版，官方同步发 Win/macOS/Linux 包）            |
 | Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                |
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                     |
-| 当前分支       | `local/dev-accumulated`，领先上游 **112**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
+| 当前分支       | `local/dev-accumulated`，领先上游 **113**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                       |
 | DMG 备份       | `~/Downloads/Prismux-1.0.4-mac-arm64.dmg`（221 MB，SHA-256 `633df0bbaf505156049dba84f3d426ddb4b6c3090911617b68bbbc8c7354d4ac`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                               |

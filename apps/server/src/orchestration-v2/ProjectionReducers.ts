@@ -6,7 +6,6 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
 } from "@prismux/core-contracts";
 import {
   applyOrchestrationV2ThreadVisit,

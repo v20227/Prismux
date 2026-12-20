@@ -5,7 +5,7 @@ import {
 } from "@prismux/core-contracts";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as DateTime from "effect/DateTime";
-import * as Schema from "effect/Schema";
+
 import { classifyToolOperationCapability } from "@prismux/core-shared/permissionPolicy";
 import { mcpToolResultOutput } from "@prismux/core-shared/toolOutput";
 

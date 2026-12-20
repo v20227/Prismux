@@ -19,7 +19,6 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2UserInputQuestion,
-  type OrchestrationV2WebSearchResult,
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
   type ProviderInstanceId,
@@ -41,12 +40,7 @@ import { HTML_RENDER_TOOL_NAME } from "@prismux/core-shared/htmlRender";
 import { modelSelectionsEqual } from "@prismux/core-shared/model";
 import { type SelfInvocation, selfInvocationArgs } from "@prismux/core-shared/nodeRuntime";
 import { resolvePrismuxMcpToolId } from "@prismux/core-shared/prismuxMcpToolPresentation";
-import {
-  compactDynamicToolOutput,
-  htmlRenderFromToolItem,
-  mcpToolResultOutput,
-} from "@prismux/core-shared/toolOutput";
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@prismux/core-shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -74,10 +68,7 @@ import type * as EffectAcpSchema from "@prismux/effect-acp/compat";
 
 import { formatReadToolLabel, formatSearchToolLabel } from "@prismux/core-shared/toolActivity";
 import { isWorkspaceImagePreviewPath } from "@prismux/core-shared/mediaPreview";
-import {
-  buildContextInjectionTurnItem,
-  type TrackedContextInjectionPayload,
-} from "@prismux/provider-core/server/contextInjectionTracker";
+import { buildContextInjectionTurnItem } from "@prismux/provider-core/server/contextInjectionTracker";
 import {
   createTurnStepTimingTracker,
   type TurnStepTimingTracker,
@@ -110,7 +101,6 @@ import {
   type AcpSessionModeState,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
-import { classifyToolOperationCapability } from "@prismux/core-shared/permissionPolicy";
 import {
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
@@ -162,10 +152,7 @@ import {
 import * as ProviderAdapter from "@prismux/provider-core/server/ProviderAdapter";
 import {
   addAcpUsage,
-  resolveAcpPromptInputTokens,
   acpPerTurnPromptUsage,
-  asNonNegUsageInt,
-  readUsageCounter,
   extractAcpUsageUpdateCounters,
   buildAcpProviderTurnTokenUsage,
   enrichAcpContextUsage,
@@ -177,7 +164,6 @@ import type {
   AcpTurnContextInjection,
   AcpNativeSubagentUsageSnapshot,
   AcpTurnUsageSample,
-  AcpTurnLiveStatus,
   AcpTurnUsageWatcher,
 } from "./AcpUsage.ts";
 import {

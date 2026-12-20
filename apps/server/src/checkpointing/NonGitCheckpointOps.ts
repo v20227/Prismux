@@ -4,11 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import {
-  VcsCheckpointStorageError,
-  type CheckpointRef,
-  type VcsError,
-} from "@prismux/core-contracts";
+import { VcsCheckpointStorageError, type VcsError } from "@prismux/core-contracts";
 import * as Effect from "effect/Effect";
 
 import {

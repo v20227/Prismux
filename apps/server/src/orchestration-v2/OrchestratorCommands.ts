@@ -1,8 +1,6 @@
 import {
-  type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
-  type MessageId,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2ServerCommand,

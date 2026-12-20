@@ -1,16 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { writeJsonAtomic } from "../utils/atomicWrite.js";
 import {
@@ -64,7 +55,6 @@ import type {
   GitHubSyncConfig,
   MergeableMemoryRecord,
   S3SyncConfig,
-  SyncChannelKind,
   SyncDomainMatrix,
   SyncVaultEngine,
   SyncVaultPayload,
