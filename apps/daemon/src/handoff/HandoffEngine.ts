@@ -35,7 +35,7 @@ export type HandoffSummarizer = (input: {
   fallbackSummary: HandoffSummary;
 }) => Promise<Partial<HandoffSummary> | HandoffSummary>;
 
-export type HandoffThreadLauncher = (input: {
+type HandoffThreadLauncher = (input: {
   readonly title: string;
   readonly prompt: string;
   readonly workspaceRoot?: string | undefined;

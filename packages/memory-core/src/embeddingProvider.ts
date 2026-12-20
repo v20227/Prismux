@@ -8,7 +8,7 @@ export interface EmbeddingProvider {
   embed(texts: readonly string[]): Promise<Float32Array[]>;
 }
 
-export interface OpenAiCompatibleEmbeddingProviderOptions {
+interface OpenAiCompatibleEmbeddingProviderOptions {
   readonly baseUrl: string;
   readonly apiKey?: string;
   readonly model: string;

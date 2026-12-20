@@ -7,12 +7,12 @@ import * as DateTime from "effect/DateTime";
 // Claude token accounting and auto-compaction thresholds, extracted from
 // ClaudeAdapterV2.ts (pure functions; no SDK, process, or service dependencies).
 
-export interface ClaudeCacheCreation {
+interface ClaudeCacheCreation {
   readonly ephemeral_1h_input_tokens: number;
   readonly ephemeral_5m_input_tokens: number;
 }
 
-export function claudePromptCacheTtlMs(
+function claudePromptCacheTtlMs(
   cacheCreation: ClaudeCacheCreation | null | undefined,
 ): number | undefined {
   if (!cacheCreation) return undefined;
@@ -21,7 +21,7 @@ export function claudePromptCacheTtlMs(
   return undefined;
 }
 
-export const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
+const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
 
 export function isClaudeEnvTruthy(value: string | undefined): boolean {
   return value !== undefined && ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());

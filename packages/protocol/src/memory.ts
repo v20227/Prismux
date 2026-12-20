@@ -115,8 +115,8 @@ export function formatQqGroupNamespace(groupId: string): `social/qq-group-${stri
   return `${QQ_GROUP_NAMESPACE_PREFIX}${groupId}`;
 }
 
-export const PLUGIN_SCOPE_PREFIX = "plugin:" as const;
-export const PLUGIN_SCOPE_RE = /^plugin:[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const PLUGIN_SCOPE_PREFIX = "plugin:" as const;
+const PLUGIN_SCOPE_RE = /^plugin:[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 /** Parses a verified `plugin:<pluginId>` caller scope, or `null` when invalid. */
 export function parsePluginScope(scope: string): string | null {
@@ -124,10 +124,6 @@ export function parsePluginScope(scope: string): string | null {
     return null;
   }
   return scope.slice(PLUGIN_SCOPE_PREFIX.length);
-}
-
-export function isPluginScope(scope: string): scope is `plugin:${string}` {
-  return PLUGIN_SCOPE_RE.test(scope);
 }
 
 export function formatPluginScope(pluginId: string): `plugin:${string}` {

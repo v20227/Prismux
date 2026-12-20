@@ -65,7 +65,7 @@ export function upsertProviderTurn(
   });
 }
 
-export function preserveRunRecordedFields(
+function preserveRunRecordedFields(
   current: OrchestrationV2Run | undefined,
   next: OrchestrationV2Run,
 ): OrchestrationV2Run {
@@ -84,7 +84,7 @@ export function preserveRunRecordedFields(
   };
 }
 
-export function preserveCompletionDelivery(
+function preserveCompletionDelivery(
   current: OrchestrationV2Subagent | undefined,
   next: OrchestrationV2Subagent,
 ): OrchestrationV2Subagent {

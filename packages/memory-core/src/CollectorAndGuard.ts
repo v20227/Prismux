@@ -47,7 +47,7 @@ export interface ScopedQueryConstraints {
   timeoutMs: number;
 }
 
-export type McpCircuitState = "closed" | "open" | "half-open";
+type McpCircuitState = "closed" | "open" | "half-open";
 
 export interface McpTimeoutBreakerStats {
   activeCount: number;
@@ -59,7 +59,7 @@ export interface McpTimeoutBreakerStats {
   rejectedCount: number;
 }
 
-export interface McpTimeoutBreakerOptions {
+interface McpTimeoutBreakerOptions {
   /** Consecutive failures (timeouts + errors) that open the circuit. Default 3. */
   failureThreshold?: number;
   /** How long the circuit stays open before a half-open probe is allowed. Default 30_000ms. */

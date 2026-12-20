@@ -206,7 +206,7 @@ export const SETTLED_EFFECT_RETENTION = Duration.days(7);
  * instead of blocking the thread forever. The claiming worker heartbeats at
  * `EFFECT_LEASE_HEARTBEAT_INTERVAL` while executing.
  */
-export const EFFECT_LEASE_DURATION = Duration.seconds(60);
+const EFFECT_LEASE_DURATION = Duration.seconds(60);
 export const EFFECT_LEASE_HEARTBEAT_INTERVAL = Duration.seconds(20);
 const PRUNE_BATCH_SIZE = 500;
 

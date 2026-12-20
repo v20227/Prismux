@@ -13,7 +13,7 @@ import type {
   HandoffTranscriptMessage,
 } from "./HandoffEngine.js";
 
-export interface HeadlessHandoffSummarizerDeps {
+interface HeadlessHandoffSummarizerDeps {
   readonly getActiveProviderModel: () => {
     readonly provider: ChiefProviderKind;
     readonly model?: string | undefined;
@@ -28,7 +28,7 @@ export interface HeadlessHandoffSummarizerDeps {
 const DEFAULT_SUMMARIZER_TIMEOUT_MS = 30_000;
 const MAX_TRANSCRIPT_CHARS = 12_000;
 
-export function buildHandoffSummarizationPrompt(input: {
+function buildHandoffSummarizationPrompt(input: {
   readonly request: HandoffExecutionRequest;
   readonly transcript: ReadonlyArray<HandoffTranscriptMessage>;
   readonly fallbackSummary: HandoffSummary;
@@ -50,7 +50,7 @@ export function buildHandoffSummarizationPrompt(input: {
   ].join("\n");
 }
 
-export function parseHandoffSummarizerOutput(output: string): Partial<HandoffSummary> {
+function parseHandoffSummarizerOutput(output: string): Partial<HandoffSummary> {
   const start = output.indexOf("{");
   const end = output.lastIndexOf("}");
   if (start < 0 || end <= start) {

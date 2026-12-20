@@ -61,10 +61,9 @@ export function claudeResumeSessionAt(
   return end === messages.length ? undefined : messages[end - 1]?.uuid;
 }
 
-export const isSyntheticClaudeTurnId = (nativeTurnId: string): boolean =>
-  nativeTurnId.startsWith("turn:");
+const isSyntheticClaudeTurnId = (nativeTurnId: string): boolean => nativeTurnId.startsWith("turn:");
 
-export const claudeTurnCursor = (turn: OrchestrationV2ProviderTurn): string | null => {
+const claudeTurnCursor = (turn: OrchestrationV2ProviderTurn): string | null => {
   const ref = turn.nativeTurnRef;
   return ref !== null &&
     ref.driver === CLAUDE_PROVIDER &&

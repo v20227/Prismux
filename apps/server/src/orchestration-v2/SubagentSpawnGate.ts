@@ -4,7 +4,7 @@
 export const MAX_ACTIVE_SUBAGENT_TASKS_PER_PARENT = 10;
 export const MAX_SUBAGENT_DEPTH = 3;
 
-export type SubagentSpawnGateDecision =
+type SubagentSpawnGateDecision =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly reason: string };
 

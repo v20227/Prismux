@@ -53,7 +53,7 @@ export function nonEmptyText(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
 }
 
-export function decodeByteText(value: unknown): string | undefined {
+function decodeByteText(value: unknown): string | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
   if (!value.every((entry) => typeof entry === "number" && Number.isInteger(entry))) {
     return undefined;
@@ -164,7 +164,7 @@ export function structuredFileChanges(toolCall: AcpToolCallState) {
   });
 }
 
-export const ACP_V1_DIFF_MAX_EDITS = 1_000;
+const ACP_V1_DIFF_MAX_EDITS = 1_000;
 
 export function acpToolCallSnippetEdit(content: unknown) {
   if (!Array.isArray(content)) return undefined;
@@ -343,7 +343,7 @@ export function acpBackendWebSearch(
   return { query, results: [...urls].map((url) => ({ url })) };
 }
 
-export function trimCitationUrl(raw: string): string {
+function trimCitationUrl(raw: string): string {
   let url = raw;
   for (;;) {
     const trimmed = url.replace(/[.,;:]+$/u, "");
