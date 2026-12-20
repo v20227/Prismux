@@ -9,7 +9,7 @@ _更新：2026-12-20（macOS arm64 本机实测口径）_
 | 上游           | `Fish-under-sea/Prismux`（remote 名 `origin`），主线在 `761644068` = v1.0.4（正式版，官方同步发 Win/macOS/Linux 包）            |
 | Fork           | `v20227/Prismux`（remote 名 `fork`），远端没有任何新增分支或提交                                                                |
 | 规范开发树     | **`~/Prismux-dev`**（不要再往 `~/Prismux-mac-work` 开发，它是最初构建副本）                                                     |
-| 当前分支       | `local/dev-accumulated`，领先上游 **110**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
+| 当前分支       | `local/dev-accumulated`，领先上游 **111**、落后 **0**（已合上游至 v1.0.4），工作区干净                                          |
 | 已安装应用     | `/Applications/Prismux.app`（最终链构建，已实机启动验证）                                                                       |
 | DMG 备份       | `~/Downloads/Prismux-1.0.4-mac-arm64.dmg`（221 MB，SHA-256 `633df0bbaf505156049dba84f3d426ddb4b6c3090911617b68bbbc8c7354d4ac`） |
 | 逐项对账真相源 | `docs/audits/pdf-reconciliation-2026-12-14.md`（PDF 16 项对照 + R1–R12 残余台账）                                               |
@@ -22,6 +22,7 @@ _更新：2026-12-20（macOS arm64 本机实测口径）_
 3. 提交规范：精确路径暂存，**严禁 `git add .`**；禁入库物（凭据、构建产物、`docs/specs/*`）见 `AGENTS.md`。
 4. 所有 `pnpm`/`vp` 命令前固定 `export PATH="$PWD/node_modules/.bin:$PATH" VP_GIT_HOOKS=0`（防 hooks 写脏 `core.hookspath`）。
 5. 上游 PR 现状（只读信息）：#42 OPEN（我们的 Mac 三修复，内容已在本地 `48cee46`）；#43 已关闭撤回（内容在本地 `351e4fb`，补丁备份在 `~/Downloads/Prismux-security-fix-withdrawn.patch`）。
+6. **注释不写废话**（对齐 T3 开发模式）：默认不写，只写代码表达不了的三类——外部怪癖、不变量/约束、为什么不选另一条路；一组最多 4 行，超长背景进 `docs/audits/` 决策记录，代码里只留约束加链接；禁章节分隔线、复述下一行、测试步骤标签、裸 TODO/无链 `#123`、成块注释掉的旧代码。已由 `prismux/no-low-value-comments`（error）+ `pnpm lint` 执法，本文档同理只写现状与约束，不追加过程叙事。
 
 ## 3. 已经做了什么（46 个本地提交，领先上游）
 
